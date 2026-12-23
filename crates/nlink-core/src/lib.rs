@@ -8,6 +8,7 @@
 
 pub mod acl;
 pub mod id;
+pub mod policy;
 pub mod service;
 
 /// 크레이트 버전(작업공간 버전과 같다).
