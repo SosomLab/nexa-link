@@ -146,6 +146,7 @@ async fn endpoint(home_dir: &Path, settings: &Settings) -> Result<IrohTransport,
         stream_receive_window: settings.stream_window_bytes,
         send_window: settings.send_window_bytes,
         congestion: settings.congestion,
+        idle_timeout_secs: Some(settings.idle_timeout_secs),
     };
     IrohTransport::bind(secret, opts)
         .await

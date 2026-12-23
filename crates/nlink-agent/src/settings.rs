@@ -64,6 +64,8 @@ pub const KEY_STREAM_WINDOW: &str = "quic.stream_window_bytes";
 pub const KEY_SEND_WINDOW: &str = "quic.send_window_bytes";
 /// 혼잡 제어 방식.
 pub const KEY_CONGESTION: &str = "quic.congestion";
+/// 상대가 조용할 때 연결을 끊기까지의 초.
+pub const KEY_IDLE_TIMEOUT: &str = "quic.idle_timeout_secs";
 
 /// 모든 설정 키 — 파일 출력 순서이기도 하다.
 pub const KEYS: &[KeyInfo] = &[
@@ -136,6 +138,11 @@ pub const KEYS: &[KeyInfo] = &[
         accepts: "default | cubic | newreno | bbr",
         about: "congestion control: default is the transport's own choice (cubic); cubic and newreno grow until packets are lost and tend to fill the bottleneck queue; bbr estimates bandwidth and delay and aims to keep that queue short",
     },
+        KeyInfo {
+        key: KEY_IDLE_TIMEOUT,
+        accepts: "10..=300",
+        about: "seconds without anything from the peer before the tunnel is considered dead (a peer that vanishes without closing is noticed after about this long; keep-alives go out every 5 seconds)",
+    },
     KeyInfo {
         key: KEY_NET_BIND,
         accepts: "comma-separated ip:port list (empty = any address, any port)",
@@ -181,6 +188,8 @@ pub struct Settings {
     pub send_window_bytes: Option<u64>,
     /// 혼잡 제어 방식.
     pub congestion: Congestion,
+    /// 상대가 조용할 때 연결을 끊기까지의 초.
+    pub idle_timeout_secs: u32,
     /// 기본 로컬 포트가 쓰이는 중일 때 시도할 포트 수.
     pub port_tries: u16,
     /// 재연결 시도 사이의 최대 대기 초(0 = 끔).
@@ -213,6 +222,7 @@ impl Default for Settings {
             send_window_bytes: None,
             // 대량 전송 중에도 작은 왕복이 덜 밀리는 쪽(A-5 · 실측은 docs/journal 2026-12-24 §17).
             congestion: Congestion::Bbr,
+            idle_timeout_secs: 20,
             port_tries: 10,
             reconnect_max_secs: 30,
             bind: Vec::new(),
@@ -311,6 +321,7 @@ impl Settings {
             KEY_SEND_WINDOW => {
                 window(value, 16_384, 134_217_728_u64).map(|v| self.send_window_bytes = v)
             }
+            KEY_IDLE_TIMEOUT => number(value, 10, 300).map(|v| self.idle_timeout_secs = v),
             KEY_CONGESTION => match value {
                 "default" => Some(Congestion::TransportDefault),
                 "cubic" => Some(Congestion::Cubic),
@@ -392,6 +403,7 @@ impl Settings {
             KEY_NET_INITIAL_MTU => self.initial_mtu.to_string(),
             KEY_STREAM_WINDOW => self.stream_window_bytes.unwrap_or(0).to_string(),
             KEY_SEND_WINDOW => self.send_window_bytes.unwrap_or(0).to_string(),
+            KEY_IDLE_TIMEOUT => self.idle_timeout_secs.to_string(),
             KEY_CONGESTION => match self.congestion {
                 Congestion::TransportDefault => "default",
                 Congestion::Cubic => "cubic",
@@ -476,6 +488,7 @@ mod tests {
             stream_window_bytes: Some(262_144),
             send_window_bytes: None,
             congestion: Congestion::Bbr,
+            idle_timeout_secs: 45,
             port_tries: 3,
             reconnect_max_secs: 0,
             bind: vec![

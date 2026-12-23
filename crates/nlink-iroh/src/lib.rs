@@ -65,6 +65,11 @@ pub struct BindOptions {
     pub send_window: Option<u64>,
     /// 혼잡 제어 방식([`Congestion`]). 기본은 전송 기본값(noq: CUBIC).
     pub congestion: Congestion,
+    /// 상대에게서 아무것도 오지 않을 때 연결을 끊기까지의 초. `None`이면 라이브러리 기본(30초).
+    ///
+    /// 상대가 닫는다는 말 없이 사라졌을 때(전원 · 망 단절) 이 시간이 지나야 끊긴 줄 안다. 유지 신호는
+    /// 라이브러리가 5초마다 보내므로, 그보다 넉넉히 길어야 멀쩡한 연결이 끊기지 않는다.
+    pub idle_timeout_secs: Option<u32>,
 }
 
 /// 새 32바이트 비밀키를 만든다(운영체제 난수). 저장은 호출자 몫이다.
@@ -130,6 +135,7 @@ impl IrohTransport {
             || opts.stream_receive_window.is_some()
             || opts.send_window.is_some()
             || opts.congestion != Congestion::TransportDefault
+            || opts.idle_timeout_secs.is_some()
         {
             // iroh 기본 전송 설정(홀펀칭 · 멀티패스용 조정 포함)에서 시작해 준 값만 바꾼다.
             let mut cfg = QuicTransportConfig::builder();
@@ -144,6 +150,12 @@ impl IrohTransport {
             }
             if let Some(window) = opts.send_window {
                 cfg = cfg.send_window(window);
+            }
+            if let Some(secs) = opts.idle_timeout_secs {
+                // 밀리초 VarInt — u32 초 × 1000은 VarInt 범위 안이다.
+                let ms = VarInt::from_u64(u64::from(secs) * 1000)
+                    .map_err(|_| other("idle timeout out of range"))?;
+                cfg = cfg.max_idle_timeout(Some(ms.into()));
             }
             {
                 use noq_proto::congestion::{Bbr3Config, CubicConfig, NewRenoConfig};

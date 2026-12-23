@@ -32,6 +32,7 @@ const REVIEWED_KEYS: &[&str] = &[
     "quic.stream_window_bytes",
     "quic.send_window_bytes",
     "quic.congestion",
+    "quic.idle_timeout_secs",
 ];
 
 #[test]
