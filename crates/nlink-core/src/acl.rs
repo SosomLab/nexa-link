@@ -19,6 +19,21 @@ pub enum Decision {
     DenyService,
 }
 
+/// 접근 판정 포트 — 제공 측은 요청마다 이것에 묻는다.
+///
+/// 고정 목록([`AccessList`])도, 실행 중에 바뀌는 출처(파일 · 제어 통로)도 같은 자리에 꽂는다.
+/// 구현은 판정할 수 없을 때(출처를 읽지 못함 등) 반드시 거절해야 한다.
+pub trait Access: Send + Sync + core::fmt::Debug {
+    /// `peer`가 `service`에 붙어도 되는가.
+    fn decide(&self, peer: &PeerId, service: Service) -> Decision;
+}
+
+impl Access for AccessList {
+    fn decide(&self, peer: &PeerId, service: Service) -> Decision {
+        AccessList::decide(self, peer, service)
+    }
+}
+
 /// 허용 목록.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AccessList {

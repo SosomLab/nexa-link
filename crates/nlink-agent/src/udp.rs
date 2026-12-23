@@ -275,6 +275,7 @@ where
             reply,
             outcome: None,
             datagrams: Some(flow.stats),
+            revoked: false,
         });
     };
 
@@ -481,7 +482,7 @@ mod tests {
         tokio::spawn(serve(
             Arc::clone(&b),
             Arc::new(ServeConfig {
-                acl,
+                acl: Arc::new(acl),
                 tunnel,
                 audit: serve_log.clone(),
             }),

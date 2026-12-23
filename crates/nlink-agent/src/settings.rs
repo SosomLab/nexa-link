@@ -38,6 +38,8 @@ pub const KEY_RELAY_BUF: &str = "relay.buf_bytes";
 pub const KEY_HEADER_TIMEOUT: &str = "tunnel.header_timeout_secs";
 /// 대상 서비스 연결 대기 초.
 pub const KEY_TARGET_TIMEOUT: &str = "tunnel.target_connect_timeout_secs";
+/// 열린 세션의 허용 여부를 다시 확인하는 간격(초).
+pub const KEY_ACL_RECHECK: &str = "acl.recheck_secs";
 /// UDP 흐름을 닫는 유휴 초.
 pub const KEY_UDP_IDLE: &str = "udp.flow_idle_secs";
 /// 데이터그램 송신 대기열 바이트.
@@ -67,6 +69,11 @@ pub const KEYS: &[KeyInfo] = &[
     KeyInfo { key: KEY_RELAY_BUF, accepts: "1024..=1048576", about: "bytes buffered per direction per stream" },
     KeyInfo { key: KEY_HEADER_TIMEOUT, accepts: "1..=120", about: "seconds to wait for a tunnel request header" },
     KeyInfo { key: KEY_TARGET_TIMEOUT, accepts: "1..=120", about: "seconds to wait for the local target service" },
+        KeyInfo {
+        key: KEY_ACL_RECHECK,
+        accepts: "1..=3600",
+        about: "seconds between allow-list checks of open sessions; a revoked device is cut off within this time",
+    },
     KeyInfo {
         key: KEY_UDP_IDLE,
         accepts: "5..=3600",
@@ -116,6 +123,8 @@ pub struct Settings {
     pub target_connect_timeout_secs: u64,
     /// UDP 흐름 유휴(초).
     pub udp_flow_idle_secs: u64,
+    /// 열린 세션의 허용 재확인 간격(초).
+    pub acl_recheck_secs: u64,
     /// 데이터그램 송신 대기열(바이트).
     pub udp_send_buffer_bytes: usize,
     /// 경로 MTU 탐색 전 UDP 페이로드 크기.
@@ -139,6 +148,7 @@ impl Default for Settings {
             header_timeout_secs: tunnel.header_timeout.as_secs(),
             target_connect_timeout_secs: tunnel.target_connect_timeout.as_secs(),
             udp_flow_idle_secs: tunnel.udp_flow_idle.as_secs(),
+            acl_recheck_secs: tunnel.acl_recheck.as_secs(),
             udp_send_buffer_bytes: 65_536,
             initial_mtu: 1280,
             port_tries: 10,
@@ -200,6 +210,7 @@ impl Settings {
                 number(value, 1, 120).map(|v| self.target_connect_timeout_secs = v)
             }
             KEY_UDP_IDLE => number(value, 5, 3600).map(|v| self.udp_flow_idle_secs = v),
+            KEY_ACL_RECHECK => number(value, 1, 3600).map(|v| self.acl_recheck_secs = v),
             KEY_UDP_SEND_BUF => {
                 number(value, 4096, 4_194_304).map(|v| self.udp_send_buffer_bytes = v)
             }
@@ -266,6 +277,7 @@ impl Settings {
             KEY_HEADER_TIMEOUT => self.header_timeout_secs.to_string(),
             KEY_TARGET_TIMEOUT => self.target_connect_timeout_secs.to_string(),
             KEY_UDP_IDLE => self.udp_flow_idle_secs.to_string(),
+            KEY_ACL_RECHECK => self.acl_recheck_secs.to_string(),
             KEY_UDP_SEND_BUF => self.udp_send_buffer_bytes.to_string(),
             KEY_PORT_TRIES => self.port_tries.to_string(),
             KEY_NET_INITIAL_MTU => self.initial_mtu.to_string(),
@@ -309,6 +321,7 @@ impl Settings {
             header_timeout: Duration::from_secs(self.header_timeout_secs),
             target_connect_timeout: Duration::from_secs(self.target_connect_timeout_secs),
             udp_flow_idle: Duration::from_secs(self.udp_flow_idle_secs),
+            acl_recheck: Duration::from_secs(self.acl_recheck_secs),
         }
     }
 }
@@ -336,6 +349,7 @@ mod tests {
             header_timeout_secs: 3,
             target_connect_timeout_secs: 9,
             udp_flow_idle_secs: 120,
+            acl_recheck_secs: 2,
             udp_send_buffer_bytes: 8192,
             initial_mtu: 1300,
             port_tries: 3,

@@ -50,6 +50,13 @@ impl Audit for ConsoleAudit {
     fn stream_closed(&self, r: &StreamReport) {
         let service = r.service.map_or_else(|| "-".to_owned(), |s| s.to_string());
         let reply = r.reply.map_or_else(|| "-".to_owned(), |x| format!("{x:?}"));
+        if r.revoked {
+            eprintln!(
+                "revoked peer={} service={service} (access withdrawn while open)",
+                r.peer.short()
+            );
+            return;
+        }
         match r.outcome {
             Some(o) => eprintln!(
                 "stream peer={} service={service} reply={reply} sent={} received={} end={:?}",
@@ -256,24 +263,64 @@ pub(crate) fn ssh_config(
     Ok(())
 }
 
+/// 실행 중에 바뀌는 허용 목록 — 판정할 때마다 파일을 다시 읽는다.
+///
+/// 판정은 연결 요청(스트림 열기 · UDP 흐름 열기)마다 한 번뿐이고 파일은 작다. 변경 감시(시각 ·
+/// 크기 비교)는 놓치는 경우가 생기므로 쓰지 않는다 — 회수가 반영되지 않는 것은 보호의 실패다.
+/// 파일을 읽지 못하거나 형식이 틀리면 파일 몫은 전부 거절한다(`--allow`로 준 것만 남는다).
+#[derive(Debug)]
+struct LiveAcl {
+    home_dir: std::path::PathBuf,
+    extra: AccessList,
+    /// 읽기 실패를 이미 알렸는가(같은 경고를 요청마다 되풀이하지 않게).
+    broken: std::sync::atomic::AtomicBool,
+}
+
+impl nlink_core::acl::Access for LiveAcl {
+    fn decide(&self, peer: &PeerId, service: Service) -> nlink_core::acl::Decision {
+        use nlink_core::acl::Decision;
+        use std::sync::atomic::Ordering;
+        if self.extra.decide(peer, service) == Decision::Allow {
+            return Decision::Allow;
+        }
+        match home::load_acl(&self.home_dir) {
+            Ok(file) => {
+                self.broken.store(false, Ordering::Relaxed);
+                file.decide(peer, service)
+            }
+            Err(e) => {
+                if !self.broken.swap(true, Ordering::Relaxed) {
+                    eprintln!("warning: allow list unreadable, refusing everyone in it: {e}");
+                }
+                Decision::DenyUnknownPeer
+            }
+        }
+    }
+}
+
 /// `expose` — 허용된 기기에게 이 PC의 서비스를 연다.
 pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Result<(), String> {
     let settings = settings(home_dir, common)?;
-    // 허용 목록 = 파일 ∪ 이번 실행의 --allow(파일은 바꾸지 않는다).
-    let merged = format!("{}{}", acl_file(home_dir)?.to_text(), extra.to_text());
-    let acl = AccessList::parse(&merged).map_err(|e| format!("allow list: {e}"))?;
+    // 허용 목록 = 파일 ∪ 이번 실행의 --allow(파일은 바꾸지 않는다). 파일은 요청마다 다시 읽으므로
+    // 실행 중의 allow · revoke가 다음 요청부터 반영된다. 시작할 때 한 번 읽어 오류를 일찍 알린다.
+    let nobody = acl_file(home_dir)?.is_empty() && extra.is_empty();
+    let acl = LiveAcl {
+        home_dir: home_dir.to_owned(),
+        extra,
+        broken: std::sync::atomic::AtomicBool::new(false),
+    };
     runtime()?.block_on(async {
         let transport = Arc::new(endpoint(home_dir, &settings).await?);
         println!("id {}", transport.local_id());
         for addr in transport.local_addr().direct {
             println!("listen {addr}");
         }
-        if acl.is_empty() {
+        if nobody {
             eprintln!("warning: nobody is allowed yet (run 'nexa-link allow <peer-id> <service>')");
         }
         println!("ready");
         let cfg = ServeConfig {
-            acl,
+            acl: Arc::new(acl),
             tunnel: settings.tunnel(),
             audit: Arc::new(CONSOLE),
         };

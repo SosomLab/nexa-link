@@ -13,7 +13,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use nlink_core::acl::{AccessList, Decision};
+use nlink_core::acl::{Access, Decision};
 use nlink_core::id::PeerId;
 use nlink_core::policy::{decide, Action, EndReason, PathPolicy, PathTimers, Phase, Route};
 use nlink_core::service::Service;
@@ -47,6 +47,8 @@ pub struct TunnelConfig {
     pub target_connect_timeout: Duration,
     /// UDP 흐름이 이만큼 조용하면 닫는다(양쪽).
     pub udp_flow_idle: Duration,
+    /// 제공 측이 열린 세션의 허용 여부를 다시 확인하는 간격 — 회수가 열린 세션에 닿는 최대 시간.
+    pub acl_recheck: Duration,
 }
 
 impl Default for TunnelConfig {
@@ -58,6 +60,7 @@ impl Default for TunnelConfig {
             header_timeout: Duration::from_secs(10),
             target_connect_timeout: Duration::from_secs(5),
             udp_flow_idle: Duration::from_secs(60),
+            acl_recheck: Duration::from_secs(5),
         }
     }
 }
@@ -75,6 +78,8 @@ pub struct StreamReport {
     pub outcome: Option<RelayOutcome>,
     /// 데이터그램 통계(UDP 흐름이었을 때).
     pub datagrams: Option<FlowStats>,
+    /// 열려 있던 중에 허용이 회수돼 제공 측이 끊었다.
+    pub revoked: bool,
 }
 
 /// 터널에서 일어난 일을 받는 쪽(로그 · 화면). 기본 구현은 아무것도 하지 않는다.
@@ -216,8 +221,8 @@ pub async fn watch_path<C: Connection>(
 /// 제공 측 설정.
 #[derive(Clone, Debug)]
 pub struct ServeConfig {
-    /// 누가 무엇에 붙을 수 있는지. 비어 있으면 아무도 붙지 못한다.
-    pub acl: AccessList,
+    /// 누가 무엇에 붙을 수 있는지 — 요청(스트림 · UDP 흐름)마다 묻는다.
+    pub acl: Arc<dyn Access>,
     /// 터널 설정.
     pub tunnel: TunnelConfig,
     /// 기록 받는 쪽.
@@ -352,6 +357,7 @@ async fn serve_stream<C: Connection>(
         reply: None,
         outcome: None,
         datagrams: None,
+        revoked: false,
     };
     // direct-only: 응답까지 포함해 이 스트림의 모든 바이트를 직접 경로에 묶는다.
     let pinned = send.restrict_to_direct().is_ok();
@@ -392,9 +398,15 @@ async fn serve_stream<C: Connection>(
                         && (early.is_empty() || tcp.write_all(early).await.is_ok());
                     if started {
                         let (rd, wr) = tcp.into_split();
-                        let mut out = relay(rd, wr, send, recv, cfg.tunnel.relay).await;
-                        out.from_peer += early.len() as u64;
-                        report.outcome = Some(out);
+                        // 중계와 회수 감시 중 먼저 끝나는 쪽. 회수되면 중계를 버린다 — 양쪽 스트림과
+                        // 대상 소켓이 함께 닫혀 세션이 끝난다.
+                        tokio::select! {
+                            mut out = relay(rd, wr, send, recv, cfg.tunnel.relay) => {
+                                out.from_peer += early.len() as u64;
+                                report.outcome = Some(out);
+                            }
+                            () = revoked(&cfg, peer, p.req.service) => report.revoked = true,
+                        }
                     } else {
                         send.reset();
                         recv.stop();
@@ -420,15 +432,16 @@ async fn serve_stream<C: Connection>(
                 Ok((flow, entry)) => {
                     report.reply = Some(Reply::Ok);
                     if send.write_all(&Reply::Ok.encode()).await.is_ok() {
-                        let stats = udp::serve_flow(
-                            conn.as_ref(),
-                            flow,
-                            &entry,
-                            &mut recv,
-                            cfg.tunnel.udp_flow_idle,
-                        )
-                        .await;
-                        report.datagrams = Some(stats);
+                        tokio::select! {
+                            stats = udp::serve_flow(
+                                conn.as_ref(),
+                                flow,
+                                &entry,
+                                &mut recv,
+                                cfg.tunnel.udp_flow_idle,
+                            ) => report.datagrams = Some(stats),
+                            () = revoked(&cfg, peer, p.req.service) => report.revoked = true,
+                        }
                     }
                     flows.close(flow);
                     let _ = send.finish().await;
@@ -446,6 +459,19 @@ async fn serve_stream<C: Connection>(
         }
     }
     cfg.audit.stream_closed(&report);
+}
+
+/// 열린 세션의 허용이 회수될 때까지 기다린다 — `acl_recheck`마다 다시 묻는다.
+///
+/// 허용 목록에서 뺐는데 이미 열린 원격 세션이 계속 살아 있으면 회수가 아니다. 판정은 요청 때와
+/// 같은 포트([`nlink_core::acl::Access`])에 묻는다.
+async fn revoked(cfg: &ServeConfig, peer: PeerId, service: Service) {
+    loop {
+        tokio::time::sleep(cfg.tunnel.acl_recheck).await;
+        if cfg.acl.decide(&peer, service) != Decision::Allow {
+            return;
+        }
+    }
 }
 
 // ───────────────────────── 접속 측 ─────────────────────────
@@ -585,6 +611,7 @@ async fn forward_stream<C: Connection>(tcp: TcpStream, conn: Arc<C>, cfg: Arc<Fo
         reply: None,
         outcome: None,
         datagrams: None,
+        revoked: false,
     };
     let _ = tcp.set_nodelay(true);
     match open_service(conn.as_ref(), stream_request(cfg.service), &[]).await {
@@ -620,6 +647,7 @@ where
         reply: None,
         outcome: None,
         datagrams: None,
+        revoked: false,
     };
     let work = async {
         match open_service(conn.as_ref(), stream_request(cfg.service), &[]).await {
@@ -649,6 +677,7 @@ mod tests {
     use super::*;
     use crate::mem::{MemConn, MemHub};
     use crate::relay::RelayEnd;
+    use nlink_core::acl::AccessList;
     use nlink_core::policy::PathState;
     use nlink_core::transport::PeerAddr;
     use std::sync::Mutex;
@@ -718,6 +747,15 @@ mod tests {
 
     /// B가 `acl`로 서비스하고 A가 `service`로 포워딩하는 한 쌍.
     async fn rig(path: PathState, acl: AccessList, service: Service, tunnel: TunnelConfig) -> Rig {
+        rig_with(path, Arc::new(acl), service, tunnel).await
+    }
+
+    async fn rig_with(
+        path: PathState,
+        acl: Arc<dyn Access>,
+        service: Service,
+        tunnel: TunnelConfig,
+    ) -> Rig {
         let hub = MemHub::with_path(path);
         let a = hub.endpoint(PeerId::from_bytes(A));
         let b = Arc::new(hub.endpoint(PeerId::from_bytes(B)));
@@ -766,6 +804,55 @@ mod tests {
         TcpStream::connect(("127.0.0.1", port))
             .await
             .expect("local connect")
+    }
+
+    /// 실행 중에 뒤집을 수 있는 판정.
+    #[derive(Debug)]
+    struct Switch(std::sync::atomic::AtomicBool);
+
+    impl Access for Switch {
+        fn decide(&self, _peer: &PeerId, _service: Service) -> Decision {
+            if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+                Decision::Allow
+            } else {
+                Decision::DenyUnknownPeer
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn revoking_access_ends_the_open_session() {
+        let svc = Service::Port(echo_service().await);
+        let switch = Arc::new(Switch(std::sync::atomic::AtomicBool::new(true)));
+        let tunnel = TunnelConfig {
+            acl_recheck: Duration::from_millis(20),
+            ..TunnelConfig::default()
+        };
+        let rig = rig_with(PathState::Direct, switch.clone(), svc, tunnel).await;
+
+        // 세션을 열어 둔 채(닫지 않는다) 왕복이 되는 것을 확인한다.
+        let mut app = local(rig.local_port).await;
+        app.write_all(b"still open").await.expect("write");
+        let mut back = [0u8; 10];
+        app.read_exact(&mut back).await.expect("echo");
+        assert_eq!(&back, b"still open");
+        // 재확인이 몇 번 지나도 허용이면 끊기지 않는다.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        app.write_all(b"again").await.expect("write");
+        app.read_exact(&mut back[..5]).await.expect("echo");
+
+        // 회수 → 열린 세션이 제공 측에서 끊긴다(로컬 앱은 닫힘 또는 reset을 본다).
+        switch.0.store(false, std::sync::atomic::Ordering::SeqCst);
+        let mut rest = Vec::new();
+        let _ = timeout(Duration::from_secs(5), app.read_to_end(&mut rest))
+            .await
+            .expect("revoked session must end");
+        assert!(rest.is_empty(), "no data after revoke: {rest:?}");
+
+        let served = rig.serve_log.wait_reports(1).await[0];
+        assert_eq!(served.reply, Some(Reply::Ok));
+        assert!(served.revoked, "{served:?}");
+        assert!(served.outcome.is_none());
     }
 
     #[tokio::test]
@@ -920,7 +1007,7 @@ mod tests {
         let mut acl = allow(Service::Ssh);
         acl.allow(PeerId::from_bytes(A), Service::UdpPort(9));
         let cfg = ServeConfig {
-            acl,
+            acl: Arc::new(acl),
             tunnel: TunnelConfig::default(),
             audit: log.clone(),
         };
@@ -985,7 +1072,7 @@ mod tests {
         let a = hub.endpoint(PeerId::from_bytes(A));
         let b = Arc::new(hub.endpoint(PeerId::from_bytes(B)));
         let cfg = ServeConfig {
-            acl,
+            acl: Arc::new(acl),
             tunnel: TunnelConfig::default(),
             audit: Arc::new(NoAudit),
         };

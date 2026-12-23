@@ -427,6 +427,42 @@ fn allow_list_file_pairs_devices_and_expose_honours_it() {
 }
 
 /// 받은 것을 보낸 곳으로 되돌리는 로컬 UDP 서비스.
+#[test]
+fn running_expose_follows_allow_and_revoke_without_restart() {
+    let (home_a, home_b) = (TempHome::new("la"), TempHome::new("lb"));
+    let (id_a, id_b) = (agent_id(&home_a), agent_id(&home_b));
+    let port = echo_service();
+    let service = format!("tcp:{port}");
+
+    // 아무도 허용하지 않은 채로 띄운다.
+    let mut exposer = Agent::spawn(&["expose", "--home", home_b.path(), "--bind", "127.0.0.1:0"]);
+    let mut seen = Vec::new();
+    exposer.wait_line("ready", &mut seen);
+    let addr = seen
+        .iter()
+        .find_map(|l| l.strip_prefix("listen "))
+        .expect("listen line")
+        .to_owned();
+    let (_conn, local) = connect(&home_a, &id_b, &service, &addr);
+    assert_eq!(refused_bytes(&local, b"too early"), 0);
+
+    // 실행 중에 허용 → 같은 터널의 다음 연결부터 통한다.
+    run_ok(&["allow", &id_a, &service, "--home", home_b.path()]);
+    assert_eq!(round_trip(&local, b"now allowed"), b"now allowed");
+
+    // 실행 중에 회수 → 다음 연결부터 거절.
+    run_ok(&["revoke", &id_a, "--home", home_b.path()]);
+    assert_eq!(refused_bytes(&local, b"revoked"), 0);
+
+    // 파일이 깨지면 전부 거절하고(프로그램은 계속 돈다), 고치면 다시 통한다.
+    let file = std::path::Path::new(home_b.path()).join("allow.conf");
+    std::fs::write(&file, "not a valid line\n").expect("write broken allow list");
+    assert_eq!(refused_bytes(&local, b"broken"), 0);
+    std::fs::remove_file(&file).expect("remove broken allow list");
+    run_ok(&["allow", &id_a, &service, "--home", home_b.path()]);
+    assert_eq!(round_trip(&local, b"repaired"), b"repaired");
+}
+
 fn udp_echo_service() -> u16 {
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind udp echo");
     let port = socket.local_addr().expect("addr").port();

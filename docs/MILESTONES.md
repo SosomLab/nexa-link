@@ -61,7 +61,7 @@
 | --- | --- | --- |
 | 표준 입출력 프록시 — `ssh`의 `ProxyCommand`(로컬 포트 없음 · [01 §6](01-architecture.md)) | ☐ | T-20 |
 | 설정 파일 — `NLINK_HOME` → 사용자 설정 폴더 · `path.direct_wait_secs` · `path.repunch_grace_secs` | ☐ | T-21 |
-| 짝짓기 — ID 문자열을 대역 외로 주고받아 허용 목록에 올린다([01 §4-1](01-architecture.md)) | ☐ | T-22 |
+| 짝짓기 — ID 문자열을 대역 외로 주고받아 허용 목록에 올린다([01 §4-1](01-architecture.md)) | ✅ 12-24 | T-22 |
 | 로컬 포트 충돌 시 다음 빈 포트로 옮기고 알림([00 §3-1](00-product-scope.md)) | ☐ | T-23 |
 | 서비스별 실행 도우미 — `.rdp` · `vnc://` · ssh 설정(`HostKeyAlias`) | ☐ | T-24 · T-25 · T-26 |
 | `ssh <별칭>`이 터널로 붙는다(끝 조건 시험) | ☐ | T-27 |
