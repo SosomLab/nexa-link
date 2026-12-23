@@ -17,3 +17,7 @@ workspace = true
 nlink-core = { workspace = true }
 # 비동기 런타임 — 필요한 기능만 켠다(docs/10 §3 원장).
 tokio = { workspace = true }
+
+[dev-dependencies]
+# 가짜 시계(시험 전용).
+tokio = { workspace = true, features = ["test-util"] }

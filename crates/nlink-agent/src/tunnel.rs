@@ -1,0 +1,840 @@
+//! 터널 흐름 — 제공 측 [`serve`]와 접속 측 [`forward`].
+//!
+//! - 제공 측: 들어온 스트림의 머리말을 읽고 → 허용 목록으로 판정 → 이 PC의 loopback 포트에 붙여 중계한다.
+//! - 접속 측: loopback 리스너로 들어온 로컬 연결마다 스트림을 열어 서비스를 요청하고 중계한다.
+//! - 경로 정책(core의 [`decide`])을 실행한다: direct-only에서는 스트림을 직접 경로에 고정하고,
+//!   직접 경로를 기다리다 못 얻거나 잃고 유예가 지나면 연결을 끊는다.
+//!
+//! 끌 수 없는 기본선: 허용 목록 판정 · loopback 한정(대상도 리스너도) · direct-only의 직접 경로 고정.
+
+use std::fmt;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use nlink_core::acl::{AccessList, Decision};
+use nlink_core::id::PeerId;
+use nlink_core::policy::{decide, Action, EndReason, PathPolicy, PathTimers, Phase, Route};
+use nlink_core::service::Service;
+use nlink_core::transport::{Connection, RecvStream, SendStream, Transport, TransportError};
+use nlink_core::wire::{Kind, Reply, Request, WireError, MAX_REQUEST_LEN, RESPONSE_LEN};
+use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
+use tokio::time::{sleep, timeout, Instant};
+
+use crate::relay::{relay, RelayConfig, RelayOutcome};
+
+/// 양쪽이 함께 쓰는 터널 설정.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TunnelConfig {
+    /// 경로 정책.
+    pub policy: PathPolicy,
+    /// 직접 경로를 기다리는 시간들.
+    pub timers: PathTimers,
+    /// 중계 버퍼.
+    pub relay: RelayConfig,
+    /// 스트림이 열린 뒤 머리말이 다 올 때까지 기다리는 시간(제공 측).
+    pub header_timeout: Duration,
+    /// 이 PC의 대상 서비스에 붙을 때 기다리는 시간(제공 측).
+    pub target_connect_timeout: Duration,
+}
+
+impl Default for TunnelConfig {
+    fn default() -> Self {
+        Self {
+            policy: PathPolicy::DirectOnly,
+            timers: PathTimers::default(),
+            relay: RelayConfig::default(),
+            header_timeout: Duration::from_secs(10),
+            target_connect_timeout: Duration::from_secs(5),
+        }
+    }
+}
+
+/// 스트림 하나가 끝났을 때의 기록(감사 로그의 재료).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamReport {
+    /// 상대 기기.
+    pub peer: PeerId,
+    /// 요청된 서비스(머리말을 읽지 못했으면 없음).
+    pub service: Option<Service>,
+    /// 응답 결과(응답을 주고받기 전에 끊겼으면 없음).
+    pub reply: Option<Reply>,
+    /// 중계 결과(중계까지 갔을 때).
+    pub outcome: Option<RelayOutcome>,
+}
+
+/// 터널에서 일어난 일을 받는 쪽(로그 · 화면). 기본 구현은 아무것도 하지 않는다.
+pub trait Audit: fmt::Debug + Send + Sync {
+    /// 원격 데이터를 보낼 길이 정해졌다.
+    fn route_ready(&self, _peer: PeerId, _route: Route) {}
+    /// 스트림 하나가 끝났다.
+    fn stream_closed(&self, _report: &StreamReport) {}
+    /// 경로 정책이 연결을 끝냈다.
+    fn path_ended(&self, _peer: PeerId, _reason: EndReason) {}
+}
+
+/// 아무것도 기록하지 않는 [`Audit`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoAudit;
+
+impl Audit for NoAudit {}
+
+/// 터널 흐름이 끝난 까닭.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TunnelEnd {
+    /// 경로 정책이 끝냈다.
+    Path(EndReason),
+    /// 전송(끝점 · 연결)이 닫혔다.
+    Transport(TransportError),
+    /// 로컬 리스너 오류.
+    Listener(io::ErrorKind),
+    /// 이 판이 아직 지원하지 않는 설정이다(조용히 넘기지 않는다).
+    Unsupported(&'static str),
+    /// 리스너가 loopback이 아니다 — 받지 않는다.
+    NotLoopback,
+}
+
+/// 이 판이 실행할 수 있는 정책인지. `Limited`(속도 제한 릴레이)는 확장 지점만 있고 아직 실행하지 않는다.
+fn check_policy(policy: PathPolicy) -> Result<(), TunnelEnd> {
+    match policy {
+        PathPolicy::DirectOnly => Ok(()),
+        PathPolicy::Limited => Err(TunnelEnd::Unsupported(
+            "path policy 'limited' is not implemented yet",
+        )),
+    }
+}
+
+/// 리스너 주소가 이 PC 안에서만 닿는 주소인지.
+pub fn is_loopback(addr: &SocketAddr) -> bool {
+    addr.ip().is_loopback()
+}
+
+/// loopback(127.0.0.1)에만 묶인 리스너를 연다. `port` 0이면 빈 포트.
+pub async fn bind_loopback(port: u16) -> io::Result<TcpListener> {
+    TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)).await
+}
+
+// ───────────────────────── 경로 정책 감시 ─────────────────────────
+
+/// 경로 정책을 실행한다: 연결의 경로 상태를 지켜보다가 정책이 끝내라고 하면 그 까닭을 돌려준다.
+///
+/// 길이 처음 정해지면 `audit.route_ready`를 부른다. 연결이 닫히면 전송 오류로 끝난다.
+pub async fn watch_path<C: Connection>(
+    conn: &C,
+    cfg: &TunnelConfig,
+    audit: &dyn Audit,
+) -> TunnelEnd {
+    let started = Instant::now();
+    let mut established = false;
+    let mut lost_at: Option<Instant> = None;
+    let mut state = conn.path_state();
+    loop {
+        let phase = if established {
+            Phase::Established {
+                lost_for: lost_at.map_or(Duration::ZERO, |t| t.elapsed()),
+            }
+        } else {
+            Phase::Connecting {
+                elapsed: started.elapsed(),
+            }
+        };
+        let wait = match decide(cfg.policy, state, phase, cfg.timers) {
+            Action::End(reason) => {
+                audit.path_ended(conn.peer(), reason);
+                return TunnelEnd::Path(reason);
+            }
+            Action::Send(route) => {
+                if !established {
+                    established = true;
+                    audit.route_ready(conn.peer(), route);
+                }
+                lost_at = None;
+                None
+            }
+            Action::Hold => Some(match phase {
+                Phase::Connecting { elapsed } => cfg.timers.direct_wait.saturating_sub(elapsed),
+                Phase::Established { lost_for } => {
+                    if lost_at.is_none() {
+                        lost_at = Some(Instant::now());
+                    }
+                    cfg.timers.repunch_grace.saturating_sub(lost_for)
+                }
+            }),
+        };
+        let changed = match wait {
+            None => conn.path_changed(state).await.map(Some),
+            Some(d) => tokio::select! {
+                r = conn.path_changed(state) => r.map(Some),
+                () = sleep(d) => Ok(None),
+            },
+        };
+        match changed {
+            Ok(Some(now)) => state = now,
+            Ok(None) => {}
+            Err(e) => return TunnelEnd::Transport(e),
+        }
+    }
+}
+
+// ───────────────────────── 제공 측 ─────────────────────────
+
+/// 제공 측 설정.
+#[derive(Clone, Debug)]
+pub struct ServeConfig {
+    /// 누가 무엇에 붙을 수 있는지. 비어 있으면 아무도 붙지 못한다.
+    pub acl: AccessList,
+    /// 터널 설정.
+    pub tunnel: TunnelConfig,
+    /// 기록 받는 쪽.
+    pub audit: Arc<dyn Audit>,
+}
+
+/// 들어오는 연결을 받아 서비스한다. 끝점이 닫힐 때까지 돈다. 이 future를 버리면 진행 중인 중계도 함께 끝난다.
+pub async fn serve<T>(transport: Arc<T>, cfg: Arc<ServeConfig>) -> TunnelEnd
+where
+    T: Transport + 'static,
+    T::Conn: 'static,
+    <T::Conn as Connection>::Send: 'static,
+    <T::Conn as Connection>::Recv: 'static,
+{
+    if let Err(end) = check_policy(cfg.tunnel.policy) {
+        return end;
+    }
+    let mut conns = JoinSet::new();
+    loop {
+        while conns.try_join_next().is_some() {}
+        match transport.accept().await {
+            Ok(conn) => {
+                conns.spawn(serve_conn(conn, Arc::clone(&cfg)));
+            }
+            Err(e) => return TunnelEnd::Transport(e),
+        }
+    }
+}
+
+async fn serve_conn<C>(conn: C, cfg: Arc<ServeConfig>)
+where
+    C: Connection + 'static,
+    C::Send: 'static,
+    C::Recv: 'static,
+{
+    let peer = conn.peer();
+    let mut streams = JoinSet::new();
+    let watchdog = watch_path(&conn, &cfg.tunnel, cfg.audit.as_ref());
+    tokio::pin!(watchdog);
+    loop {
+        tokio::select! {
+            accepted = conn.accept_stream() => match accepted {
+                Ok((send, recv)) => {
+                    streams.spawn(serve_stream(peer, send, recv, Arc::clone(&cfg)));
+                }
+                Err(_) => break,
+            },
+            _ = &mut watchdog => {
+                conn.close("path policy");
+                break;
+            }
+            Some(_) = streams.join_next(), if !streams.is_empty() => {}
+        }
+    }
+}
+
+/// 머리말을 읽는다. 돌려주는 것 = 요청과, 머리말 뒤에 함께 읽힌 바이트 범위.
+async fn read_request<R: RecvStream>(
+    recv: &mut R,
+    buf: &mut [u8; MAX_REQUEST_LEN],
+) -> Result<(Request, usize, usize), Option<Reply>> {
+    let mut filled = 0;
+    loop {
+        match Request::decode(&buf[..filled]) {
+            Ok(Some((req, used))) => return Ok((req, used, filled)),
+            Ok(None) if filled < buf.len() => {}
+            Ok(None) => return Err(Some(Reply::BadRequest)),
+            Err(WireError::BadVersion(_)) => return Err(Some(Reply::Unsupported)),
+            Err(_) => return Err(Some(Reply::BadRequest)),
+        }
+        match recv.read(&mut buf[filled..]).await {
+            Ok(0) | Err(_) => return Err(None),
+            Ok(n) => filled += n,
+        }
+    }
+}
+
+async fn serve_stream<S, R>(peer: PeerId, mut send: S, mut recv: R, cfg: Arc<ServeConfig>)
+where
+    S: SendStream,
+    R: RecvStream,
+{
+    let mut report = StreamReport {
+        peer,
+        service: None,
+        reply: None,
+        outcome: None,
+    };
+    // direct-only: 응답까지 포함해 이 스트림의 모든 바이트를 직접 경로에 묶는다.
+    let pinned = send.restrict_to_direct().is_ok();
+
+    let mut buf = [0u8; MAX_REQUEST_LEN];
+    let parsed = timeout(cfg.tunnel.header_timeout, read_request(&mut recv, &mut buf)).await;
+    let refusal = match parsed {
+        Err(_) => Some(None),
+        Ok(Err(reply)) => Some(reply),
+        Ok(Ok((req, _, _))) => {
+            report.service = Some(req.service);
+            if !pinned {
+                Some(Some(Reply::Unavailable))
+            } else if req.kind != Kind::Stream {
+                Some(Some(Reply::Unsupported))
+            } else if cfg.acl.decide(&peer, req.service) != Decision::Allow {
+                Some(Some(Reply::Denied))
+            } else {
+                None
+            }
+        }
+    };
+    let target = match (refusal, parsed) {
+        (None, Ok(Ok((req, used, filled)))) => {
+            let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), req.service.target_port());
+            match timeout(cfg.tunnel.target_connect_timeout, TcpStream::connect(addr)).await {
+                Ok(Ok(tcp)) => Ok((tcp, used, filled)),
+                _ => Err(Some(Reply::Unavailable)),
+            }
+        }
+        (Some(reply), _) => Err(reply),
+        (None, _) => Err(None),
+    };
+    match target {
+        Err(reply) => {
+            report.reply = reply;
+            if let Some(reply) = reply {
+                if send.write_all(&reply.encode()).await.is_ok() {
+                    let _ = send.finish().await;
+                }
+            } else {
+                send.reset();
+            }
+            recv.stop();
+        }
+        Ok((mut tcp, used, filled)) => {
+            report.reply = Some(Reply::Ok);
+            // 작은 쓰기를 모으지 않는다(A-1). 실패해도 동작은 한다.
+            let _ = tcp.set_nodelay(true);
+            let early = send.write_all(&Reply::Ok.encode()).await.is_ok()
+                && (used == filled || tcp.write_all(&buf[used..filled]).await.is_ok());
+            if early {
+                let (rd, wr) = tcp.into_split();
+                let mut out = relay(rd, wr, send, recv, cfg.tunnel.relay).await;
+                out.from_peer += (filled - used) as u64;
+                report.outcome = Some(out);
+            } else {
+                send.reset();
+                recv.stop();
+            }
+        }
+    }
+    cfg.audit.stream_closed(&report);
+}
+
+// ───────────────────────── 접속 측 ─────────────────────────
+
+/// 접속 측 설정.
+#[derive(Clone, Debug)]
+pub struct ForwardConfig {
+    /// 상대 PC에서 열 서비스.
+    pub service: Service,
+    /// 터널 설정.
+    pub tunnel: TunnelConfig,
+    /// 기록 받는 쪽.
+    pub audit: Arc<dyn Audit>,
+}
+
+/// `listener`로 들어오는 로컬 연결을 `conn` 너머의 서비스로 잇는다. 경로 정책이 끝내거나 연결이 닫힐 때까지 돈다.
+///
+/// 리스너는 loopback에 묶여 있어야 한다([`bind_loopback`]). 아니면 받지 않고 끝낸다.
+pub async fn forward<C>(conn: Arc<C>, listener: TcpListener, cfg: Arc<ForwardConfig>) -> TunnelEnd
+where
+    C: Connection + 'static,
+    C::Send: 'static,
+    C::Recv: 'static,
+{
+    if let Err(end) = check_policy(cfg.tunnel.policy) {
+        return end;
+    }
+    match listener.local_addr() {
+        Ok(addr) if is_loopback(&addr) => {}
+        Ok(_) => return TunnelEnd::NotLoopback,
+        Err(e) => return TunnelEnd::Listener(e.kind()),
+    }
+    let mut streams = JoinSet::new();
+    let watchdog = watch_path(conn.as_ref(), &cfg.tunnel, cfg.audit.as_ref());
+    tokio::pin!(watchdog);
+    let end = loop {
+        tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((tcp, from)) => {
+                    // loopback 리스너라 밖에서 올 수 없지만, 판정은 한 번 더 한다.
+                    if is_loopback(&from) {
+                        streams.spawn(forward_stream(tcp, Arc::clone(&conn), Arc::clone(&cfg)));
+                    }
+                }
+                Err(e) => break TunnelEnd::Listener(e.kind()),
+            },
+            end = &mut watchdog => break end,
+            Some(_) = streams.join_next(), if !streams.is_empty() => {}
+        }
+    };
+    conn.close("forward ended");
+    end
+}
+
+async fn forward_stream<C: Connection>(tcp: TcpStream, conn: Arc<C>, cfg: Arc<ForwardConfig>) {
+    let mut report = StreamReport {
+        peer: conn.peer(),
+        service: Some(cfg.service),
+        reply: None,
+        outcome: None,
+    };
+    let _ = tcp.set_nodelay(true);
+    if let Ok((mut send, mut recv)) = conn.open_stream().await {
+        let asked = async {
+            send.restrict_to_direct().ok()?;
+            let req = Request {
+                kind: Kind::Stream,
+                service: cfg.service,
+            };
+            send.write_all(&req.encode()).await.ok()?;
+            let mut buf = [0u8; RESPONSE_LEN];
+            let mut filled = 0;
+            while filled < buf.len() {
+                match recv.read(&mut buf[filled..]).await {
+                    Ok(0) | Err(_) => return None,
+                    Ok(n) => filled += n,
+                }
+            }
+            Reply::decode(&buf).ok().flatten()
+        }
+        .await;
+        report.reply = asked;
+        if asked == Some(Reply::Ok) {
+            let (rd, wr) = tcp.into_split();
+            report.outcome = Some(relay(rd, wr, send, recv, cfg.tunnel.relay).await);
+        } else {
+            send.reset();
+            recv.stop();
+        }
+    }
+    cfg.audit.stream_closed(&report);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mem::{MemConn, MemHub};
+    use crate::relay::RelayEnd;
+    use nlink_core::policy::PathState;
+    use nlink_core::transport::PeerAddr;
+    use std::sync::Mutex;
+    use tokio::io::AsyncReadExt;
+
+    #[derive(Debug, Default)]
+    struct Log {
+        reports: Mutex<Vec<StreamReport>>,
+        ready: Mutex<Vec<Route>>,
+        ended: Mutex<Vec<EndReason>>,
+    }
+
+    impl Audit for Log {
+        fn route_ready(&self, _peer: PeerId, route: Route) {
+            self.ready.lock().expect("lock").push(route);
+        }
+        fn stream_closed(&self, report: &StreamReport) {
+            self.reports.lock().expect("lock").push(*report);
+        }
+        fn path_ended(&self, _peer: PeerId, reason: EndReason) {
+            self.ended.lock().expect("lock").push(reason);
+        }
+    }
+
+    impl Log {
+        async fn wait_reports(&self, n: usize) -> Vec<StreamReport> {
+            for _ in 0..500 {
+                {
+                    let got = self.reports.lock().expect("lock");
+                    if got.len() >= n {
+                        return got.clone();
+                    }
+                }
+                sleep(Duration::from_millis(5)).await;
+            }
+            panic!("reports did not arrive");
+        }
+    }
+
+    const A: [u8; 32] = [1; 32];
+    const B: [u8; 32] = [2; 32];
+
+    /// 받은 것을 되돌리는 로컬 서비스. 돌려주는 것 = 포트.
+    async fn echo_service() -> u16 {
+        let listener = bind_loopback(0).await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let (mut rd, mut wr) = tcp.split();
+                    let _ = tokio::io::copy(&mut rd, &mut wr).await;
+                    let _ = wr.shutdown().await;
+                });
+            }
+        });
+        port
+    }
+
+    struct Rig {
+        conn: Arc<MemConn>,
+        local_port: u16,
+        serve_log: Arc<Log>,
+        fwd_log: Arc<Log>,
+        fwd: tokio::task::JoinHandle<TunnelEnd>,
+        _serve: tokio::task::JoinHandle<TunnelEnd>,
+    }
+
+    /// B가 `acl`로 서비스하고 A가 `service`로 포워딩하는 한 쌍.
+    async fn rig(path: PathState, acl: AccessList, service: Service, tunnel: TunnelConfig) -> Rig {
+        let hub = MemHub::with_path(path);
+        let a = hub.endpoint(PeerId::from_bytes(A));
+        let b = Arc::new(hub.endpoint(PeerId::from_bytes(B)));
+        let serve_log = Arc::new(Log::default());
+        let fwd_log = Arc::new(Log::default());
+        let scfg = Arc::new(ServeConfig {
+            acl,
+            tunnel,
+            audit: serve_log.clone(),
+        });
+        let serve_task = tokio::spawn(serve(Arc::clone(&b), scfg));
+        let conn = Arc::new(
+            a.connect(&PeerAddr::new(b.local_id()))
+                .await
+                .expect("connect"),
+        );
+        let listener = bind_loopback(0).await.expect("bind");
+        let local_port = listener.local_addr().expect("addr").port();
+        let fcfg = Arc::new(ForwardConfig {
+            service,
+            tunnel,
+            audit: fwd_log.clone(),
+        });
+        let fwd = tokio::spawn(forward(Arc::clone(&conn), listener, fcfg));
+        Rig {
+            conn,
+            local_port,
+            serve_log,
+            fwd_log,
+            fwd,
+            _serve: serve_task,
+        }
+    }
+
+    fn allow(service: Service) -> AccessList {
+        let mut acl = AccessList::new();
+        acl.allow(PeerId::from_bytes(A), service);
+        acl
+    }
+
+    async fn local(port: u16) -> TcpStream {
+        TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("local connect")
+    }
+
+    #[tokio::test]
+    async fn allowed_service_round_trips_over_direct_path() {
+        let svc = Service::Port(echo_service().await);
+        let rig = rig(PathState::Direct, allow(svc), svc, TunnelConfig::default()).await;
+        let mut app = local(rig.local_port).await;
+        app.write_all(b"ping through the tunnel")
+            .await
+            .expect("write");
+        app.shutdown().await.expect("shutdown");
+        let mut back = Vec::new();
+        app.read_to_end(&mut back).await.expect("read");
+        assert_eq!(back, b"ping through the tunnel");
+
+        let served = rig.serve_log.wait_reports(1).await[0];
+        assert_eq!(served.peer, PeerId::from_bytes(A));
+        assert_eq!(served.service, Some(svc));
+        assert_eq!(served.reply, Some(Reply::Ok));
+        let out = served.outcome.expect("outcome");
+        assert_eq!(
+            (out.to_peer, out.from_peer, out.end),
+            (23, 23, RelayEnd::Clean)
+        );
+        let fwd = rig.fwd_log.wait_reports(1).await[0];
+        assert_eq!(fwd.reply, Some(Reply::Ok));
+        assert_eq!(
+            rig.fwd_log.ready.lock().expect("lock").as_slice(),
+            &[Route::Direct]
+        );
+        assert_eq!(rig.conn.off_direct_bytes(), 0);
+    }
+
+    #[tokio::test]
+    async fn several_local_connections_share_one_tunnel() {
+        let svc = Service::Port(echo_service().await);
+        let rig = rig(PathState::Direct, allow(svc), svc, TunnelConfig::default()).await;
+        let mut tasks = Vec::new();
+        for i in 0u8..8 {
+            let port = rig.local_port;
+            tasks.push(tokio::spawn(async move {
+                let mut app = local(port).await;
+                let msg = vec![i; 50_000];
+                let (mut rd, mut wr) = app.split();
+                let write = async {
+                    wr.write_all(&msg).await.expect("write");
+                    wr.shutdown().await.expect("shutdown");
+                };
+                let mut back = Vec::new();
+                let read = async {
+                    rd.read_to_end(&mut back).await.expect("read");
+                };
+                tokio::join!(write, read);
+                assert_eq!(back, msg);
+            }));
+        }
+        for t in tasks {
+            t.await.expect("join");
+        }
+        assert_eq!(rig.serve_log.wait_reports(8).await.len(), 8);
+    }
+
+    #[tokio::test]
+    async fn unknown_peer_and_unlisted_service_get_the_same_refusal() {
+        let port = echo_service().await;
+        let svc = Service::Port(port);
+        // 허용 목록이 비어 있다(모르는 기기).
+        let rig1 = rig(
+            PathState::Direct,
+            AccessList::new(),
+            svc,
+            TunnelConfig::default(),
+        )
+        .await;
+        // 기기는 알지만 다른 서비스만 허용.
+        let rig2 = rig(
+            PathState::Direct,
+            allow(Service::Ssh),
+            svc,
+            TunnelConfig::default(),
+        )
+        .await;
+        for rig in [&rig1, &rig2] {
+            let mut app = local(rig.local_port).await;
+            let mut back = Vec::new();
+            let _ = app.read_to_end(&mut back).await;
+            assert!(back.is_empty(), "refused connection must carry no data");
+            let served = rig.serve_log.wait_reports(1).await[0];
+            assert_eq!((served.reply, served.outcome), (Some(Reply::Denied), None));
+            assert_eq!(
+                rig.fwd_log.wait_reports(1).await[0].reply,
+                Some(Reply::Denied)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn target_not_listening_is_unavailable() {
+        // 포트를 잡았다 놓아, 아무도 듣지 않는 포트를 얻는다.
+        let port = bind_loopback(0)
+            .await
+            .expect("bind")
+            .local_addr()
+            .expect("addr")
+            .port();
+        let svc = Service::Port(port);
+        let rig = rig(PathState::Direct, allow(svc), svc, TunnelConfig::default()).await;
+        let mut app = local(rig.local_port).await;
+        let mut back = Vec::new();
+        let _ = app.read_to_end(&mut back).await;
+        assert!(back.is_empty());
+        assert_eq!(
+            rig.serve_log.wait_reports(1).await[0].reply,
+            Some(Reply::Unavailable)
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_only_sends_nothing_until_direct_path_exists() {
+        let svc = Service::Port(echo_service().await);
+        let rig = rig(
+            PathState::RelayOnly,
+            allow(svc),
+            svc,
+            TunnelConfig::default(),
+        )
+        .await;
+        let mut app = local(rig.local_port).await;
+        app.write_all(b"held").await.expect("write");
+        let mut buf = [0u8; 4];
+        let early = timeout(Duration::from_millis(80), app.read_exact(&mut buf)).await;
+        assert!(early.is_err(), "nothing may come back while relay-only");
+        assert!(rig.serve_log.reports.lock().expect("lock").is_empty());
+        assert_eq!(
+            rig.conn.off_direct_bytes(),
+            0,
+            "no byte may travel off the direct path"
+        );
+
+        rig.conn.set_path(PathState::Direct);
+        app.read_exact(&mut buf).await.expect("read after direct");
+        assert_eq!(&buf, b"held");
+        assert_eq!(rig.conn.off_direct_bytes(), 0);
+    }
+
+    #[tokio::test]
+    async fn bad_header_and_datagram_kind_are_refused() {
+        let hub = MemHub::new();
+        let a = hub.endpoint(PeerId::from_bytes(A));
+        let b = Arc::new(hub.endpoint(PeerId::from_bytes(B)));
+        let log = Arc::new(Log::default());
+        let cfg = ServeConfig {
+            acl: allow(Service::Ssh),
+            tunnel: TunnelConfig::default(),
+            audit: log.clone(),
+        };
+        let _serve = tokio::spawn(serve(Arc::clone(&b), Arc::new(cfg)));
+        let conn = a
+            .connect(&PeerAddr::new(b.local_id()))
+            .await
+            .expect("connect");
+
+        let datagram = Request {
+            kind: Kind::Datagram,
+            service: Service::Ssh,
+        }
+        .encode();
+        for (bytes, want) in [
+            (b"GET / HTTP/1.1\r\n".to_vec(), Reply::BadRequest),
+            (datagram, Reply::Unsupported),
+        ] {
+            let (mut send, mut recv) = conn.open_stream().await.expect("open");
+            send.write_all(&bytes).await.expect("write");
+            let mut buf = [0u8; RESPONSE_LEN];
+            let mut n = 0;
+            while n < buf.len() {
+                n += recv.read(&mut buf[n..]).await.expect("read");
+            }
+            assert_eq!(Reply::decode(&buf), Ok(Some(want)));
+        }
+        let reports = log.wait_reports(2).await;
+        assert_eq!(reports[0].service, None);
+        assert_eq!(reports[1].service, Some(Service::Ssh));
+    }
+
+    #[tokio::test]
+    async fn limited_policy_is_refused_not_silently_run() {
+        let svc = Service::Ssh;
+        let tunnel = TunnelConfig {
+            policy: PathPolicy::Limited,
+            ..TunnelConfig::default()
+        };
+        let rig = rig(PathState::Direct, allow(svc), svc, tunnel).await;
+        assert!(matches!(
+            rig.fwd.await.expect("join"),
+            TunnelEnd::Unsupported(_)
+        ));
+    }
+
+    #[test]
+    fn loopback_check() {
+        assert!(is_loopback(&"127.0.0.1:13389".parse().expect("addr")));
+        assert!(is_loopback(&"[::1]:13389".parse().expect("addr")));
+        assert!(!is_loopback(&"0.0.0.0:13389".parse().expect("addr")));
+        assert!(!is_loopback(&"192.0.2.10:13389".parse().expect("addr")));
+    }
+
+    // ── 경로 정책 감시(가짜 시계) ──
+
+    async fn mem_pair(path: PathState) -> (Arc<MemConn>, MemConn) {
+        let hub = MemHub::with_path(path);
+        let a = hub.endpoint(PeerId::from_bytes(A));
+        let b = hub.endpoint(PeerId::from_bytes(B));
+        let ca = a
+            .connect(&PeerAddr::new(b.local_id()))
+            .await
+            .expect("connect");
+        let cb = b.accept().await.expect("accept");
+        (Arc::new(ca), cb)
+    }
+
+    fn spawn_watch(
+        conn: &Arc<MemConn>,
+        log: &Arc<Log>,
+    ) -> tokio::task::JoinHandle<(TunnelEnd, Duration)> {
+        let (conn, log) = (Arc::clone(conn), Arc::clone(log));
+        tokio::spawn(async move {
+            let t0 = Instant::now();
+            let end = watch_path(conn.as_ref(), &TunnelConfig::default(), log.as_ref()).await;
+            (end, t0.elapsed())
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn gives_up_when_direct_path_never_comes() {
+        let (conn, _far) = mem_pair(PathState::RelayOnly).await;
+        let log = Arc::new(Log::default());
+        let (end, took) = spawn_watch(&conn, &log).await.expect("join");
+        assert_eq!(end, TunnelEnd::Path(EndReason::NoDirectPath));
+        assert_eq!(took, PathTimers::default().direct_wait);
+        assert!(log.ready.lock().expect("lock").is_empty());
+        assert_eq!(
+            log.ended.lock().expect("lock").as_slice(),
+            &[EndReason::NoDirectPath]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn direct_path_arriving_in_time_is_used() {
+        let (conn, _far) = mem_pair(PathState::None).await;
+        let log = Arc::new(Log::default());
+        let task = spawn_watch(&conn, &log);
+        sleep(Duration::from_secs(14)).await;
+        conn.set_path(PathState::Direct);
+        sleep(Duration::from_secs(3600)).await;
+        assert!(!task.is_finished(), "a direct path keeps the tunnel up");
+        assert_eq!(log.ready.lock().expect("lock").as_slice(), &[Route::Direct]);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn losing_direct_path_ends_after_grace_only() {
+        let (conn, _far) = mem_pair(PathState::Direct).await;
+        let log = Arc::new(Log::default());
+        let task = spawn_watch(&conn, &log);
+        sleep(Duration::from_secs(100)).await;
+        // 잃었다가 유예 안에 되찾으면 이어진다.
+        conn.set_path(PathState::RelayOnly);
+        sleep(Duration::from_secs(29)).await;
+        conn.set_path(PathState::Direct);
+        sleep(Duration::from_secs(100)).await;
+        assert!(!task.is_finished());
+        // 다시 잃고 유예가 지나면 끝난다 — 유예는 새로 센다.
+        conn.set_path(PathState::None);
+        let lost = Instant::now();
+        let (end, _) = task.await.expect("join");
+        assert_eq!(end, TunnelEnd::Path(EndReason::DirectLost));
+        assert_eq!(lost.elapsed(), PathTimers::default().repunch_grace);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn closed_connection_ends_the_watch() {
+        let (conn, far) = mem_pair(PathState::Direct).await;
+        let log = Arc::new(Log::default());
+        let task = spawn_watch(&conn, &log);
+        sleep(Duration::from_secs(1)).await;
+        far.close("bye");
+        let (end, _) = task.await.expect("join");
+        assert!(matches!(end, TunnelEnd::Transport(_)));
+    }
+}
