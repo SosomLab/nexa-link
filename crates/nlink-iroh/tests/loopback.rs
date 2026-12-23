@@ -263,6 +263,45 @@ async fn loopback_datagrams() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn initial_mtu_carries_rdp_datagram_from_the_start() {
+    // 6) 처음 MTU를 1280으로 주면 경로 MTU 탐색을 기다리지 않고 1236바이트(RDP UDP 1232 + 흐름
+    //    번호 4)가 실린다. 주지 않으면 연결 직후에는 실리지 않는다(라이브러리 기본 1200).
+    timeout(LIMIT, async {
+        // 기본값 쪽은 기록만 한다 — 접속 측은 연결이 끝날 때 탐색이 이미 한 걸음 나가 있을 수
+        // 있어(시점에 따라 다름) 단언하지 않는다. 받는 측은 탐색 전이라 1162가 보인다.
+        let (a, b, ca, cb) = pair().await;
+        println!(
+            "initial max_datagram_size: default = {:?} / accept side {:?}",
+            ca.max_datagram_size(),
+            cb.max_datagram_size()
+        );
+        drop((ca, cb));
+        a.close().await;
+        b.close().await;
+
+        let opts = BindOptions {
+            initial_mtu: Some(1280),
+            ..loopback_opts()
+        };
+        let (a, b, ca, cb) = pair_with(opts).await;
+        let first = ca.max_datagram_size().unwrap();
+        println!(
+            "initial max_datagram_size: initial_mtu 1280 = {first} / accept side {:?}",
+            cb.max_datagram_size()
+        );
+        assert!(first >= 1236, "1280 must carry 1236 bytes at once: {first}");
+        assert!(cb.max_datagram_size().unwrap() >= 1236);
+        let payload = vec![0x5a_u8; 1236];
+        ca.send_datagram(&payload, true).unwrap();
+        assert_eq!(recv_dgram(&cb).await, payload);
+        a.close().await;
+        b.close().await;
+    })
+    .await
+    .expect("test timed out");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn datagram_flood_never_blocks_and_newest_survives() {
     // 5) 받는 쪽이 읽지 않을 때 많이 보내도 막히지 않는다 — 작은 송신 버퍼로 오래된 것부터 버린다.
     const BUF: usize = 16 * 1024;

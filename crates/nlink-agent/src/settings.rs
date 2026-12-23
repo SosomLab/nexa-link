@@ -48,6 +48,8 @@ pub const KEY_PORT_TRIES: &str = "local.port_tries";
 pub const KEY_NET_BIND: &str = "net.bind";
 /// 랑데부 릴레이 URL 목록.
 pub const KEY_NET_RELAY: &str = "net.relay";
+/// 경로 MTU 탐색 전에 쓸 UDP 페이로드 크기.
+pub const KEY_NET_INITIAL_MTU: &str = "net.initial_mtu";
 
 /// 모든 설정 키 — 파일 출력 순서이기도 하다.
 pub const KEYS: &[KeyInfo] = &[
@@ -80,6 +82,11 @@ pub const KEYS: &[KeyInfo] = &[
         accepts: "1..=100",
         about: "how many ports to try, counting up, when the default local port is busy (1 = never move)",
     },
+        KeyInfo {
+        key: KEY_NET_INITIAL_MTU,
+        accepts: "1200..=1452",
+        about: "UDP payload size used before path MTU discovery; 1280 lets a 1232-byte RDP UDP packet through from the start, a path that cannot carry it falls back to 1200",
+    },
     KeyInfo {
         key: KEY_NET_BIND,
         accepts: "comma-separated ip:port list (empty = any address, any port)",
@@ -111,6 +118,8 @@ pub struct Settings {
     pub udp_flow_idle_secs: u64,
     /// 데이터그램 송신 대기열(바이트).
     pub udp_send_buffer_bytes: usize,
+    /// 경로 MTU 탐색 전 UDP 페이로드 크기.
+    pub initial_mtu: u16,
     /// 기본 로컬 포트가 쓰이는 중일 때 시도할 포트 수.
     pub port_tries: u16,
     /// 끝점 로컬 주소.
@@ -131,6 +140,7 @@ impl Default for Settings {
             target_connect_timeout_secs: tunnel.target_connect_timeout.as_secs(),
             udp_flow_idle_secs: tunnel.udp_flow_idle.as_secs(),
             udp_send_buffer_bytes: 65_536,
+            initial_mtu: 1280,
             port_tries: 10,
             bind: Vec::new(),
             relay: Vec::new(),
@@ -194,6 +204,7 @@ impl Settings {
                 number(value, 4096, 4_194_304).map(|v| self.udp_send_buffer_bytes = v)
             }
             KEY_PORT_TRIES => number(value, 1, 100).map(|v| self.port_tries = v),
+            KEY_NET_INITIAL_MTU => number(value, 1200, 1452).map(|v| self.initial_mtu = v),
             KEY_NET_BIND => list(value)
                 .map(|a| a.parse().ok())
                 .collect::<Option<Vec<_>>>()
@@ -257,6 +268,7 @@ impl Settings {
             KEY_UDP_IDLE => self.udp_flow_idle_secs.to_string(),
             KEY_UDP_SEND_BUF => self.udp_send_buffer_bytes.to_string(),
             KEY_PORT_TRIES => self.port_tries.to_string(),
+            KEY_NET_INITIAL_MTU => self.initial_mtu.to_string(),
             KEY_NET_BIND => self
                 .bind
                 .iter()
@@ -325,6 +337,7 @@ mod tests {
             target_connect_timeout_secs: 9,
             udp_flow_idle_secs: 120,
             udp_send_buffer_bytes: 8192,
+            initial_mtu: 1300,
             port_tries: 3,
             bind: vec![
                 "127.0.0.1:0".parse().expect("addr"),

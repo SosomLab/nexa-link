@@ -46,6 +46,13 @@ pub struct BindOptions {
     /// 큰 데이터그램은 `TooLarge`가 된다. 끝점 단위 설정이다(iroh `QuicTransportConfigBuilder::
     /// datagram_send_buffer_size` → `Endpoint::builder().transport_config`).
     pub datagram_send_buffer: Option<usize>,
+    /// 경로 MTU 탐색 전에 쓸 UDP 페이로드 크기. `None`이면 라이브러리 기본(1200).
+    ///
+    /// 1200에서는 데이터그램 하나가 최대 1162바이트라 RDP UDP 패킷(1232 + 흐름 번호 4)을 연결
+    /// 직후에는 싣지 못한다. 1280이면 1242바이트까지 실린다. 경로가 이 크기를 못 견디면 손실로
+    /// 감지해 1200으로 내려간다(noq `TransportConfig::initial_mtu`의 계약 — 최소 MTU는 건드리지
+    /// 않는다. 최소 MTU를 올리면 못 견디는 경로에서 복구 없이 끊긴다).
+    pub initial_mtu: Option<u16>,
 }
 
 /// 새 32바이트 비밀키를 만든다(운영체제 난수). 저장은 호출자 몫이다.
@@ -84,12 +91,16 @@ impl IrohTransport {
             .secret_key(SecretKey::from_bytes(&secret))
             .alpns(vec![nlink_core::wire::ALPN.to_vec()])
             .relay_mode(relay_mode);
-        if let Some(size) = opts.datagram_send_buffer {
-            // iroh 기본 전송 설정(홀펀칭 · 멀티패스용 조정 포함)에서 시작해 이 값만 바꾼다.
-            let cfg = QuicTransportConfig::builder()
-                .datagram_send_buffer_size(size)
-                .build();
-            builder = builder.transport_config(cfg);
+        if opts.datagram_send_buffer.is_some() || opts.initial_mtu.is_some() {
+            // iroh 기본 전송 설정(홀펀칭 · 멀티패스용 조정 포함)에서 시작해 준 값만 바꾼다.
+            let mut cfg = QuicTransportConfig::builder();
+            if let Some(size) = opts.datagram_send_buffer {
+                cfg = cfg.datagram_send_buffer_size(size);
+            }
+            if let Some(mtu) = opts.initial_mtu {
+                cfg = cfg.initial_mtu(mtu);
+            }
+            builder = builder.transport_config(cfg.build());
         }
         if !opts.bind_addrs.is_empty() {
             builder = builder.clear_ip_transports();
