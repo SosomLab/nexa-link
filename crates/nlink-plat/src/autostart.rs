@@ -43,8 +43,8 @@ fn launchd(exe: &str, args: &[String]) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-<!--\n  Save as:  ~/Library/LaunchAgents/{LABEL}.plist\n  Start:    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/{LABEL}.plist\n  Stop:     launchctl bootout gui/$(id -u)/{LABEL}\n  Runs 'expose' when you log in and restarts it if it exits.\n-->\n\
-<plist version=\"1.0\">\n<dict>\n    <key>Label</key>\n    <string>{LABEL}</string>\n    <key>ProgramArguments</key>\n    <array>\n{items}    </array>\n    <key>RunAtLoad</key>\n    <true/>\n    <key>KeepAlive</key>\n    <true/>\n    <key>ProcessType</key>\n    <string>Background</string>\n</dict>\n</plist>\n"
+<!--\n  Save as:  ~/Library/LaunchAgents/{LABEL}.plist\n  Start:    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/{LABEL}.plist\n  Stop:     launchctl bootout gui/$(id -u)/{LABEL}\n  Runs 'expose' when you log in and restarts it if it fails (not after 'nexa-link stop').\n-->\n\
+<plist version=\"1.0\">\n<dict>\n    <key>Label</key>\n    <string>{LABEL}</string>\n    <key>ProgramArguments</key>\n    <array>\n{items}    </array>\n    <key>RunAtLoad</key>\n    <true/>\n    <key>KeepAlive</key>\n    <dict>\n        <key>SuccessfulExit</key>\n        <false/>\n    </dict>\n    <key>ProcessType</key>\n    <string>Background</string>\n</dict>\n</plist>\n"
     )
 }
 
@@ -74,9 +74,9 @@ fn systemd(exe: &str, args: &[String]) -> String {
         "# Save as:  ~/.config/systemd/user/nexa-link.service\n\
 # Start:    systemctl --user daemon-reload && systemctl --user enable --now nexa-link\n\
 # Stop:     systemctl --user disable --now nexa-link\n\
-# Runs 'expose' while you are logged in and restarts it if it exits.\n\
+# Runs 'expose' while you are logged in and restarts it if it fails (not after 'nexa-link stop').\n\
 [Unit]\nDescription=Nexa Link (expose)\nAfter=network-online.target\n\n\
-[Service]\nExecStart={command}\nRestart=always\nRestartSec=5\n\n\
+[Service]\nExecStart={command}\nRestart=on-failure\nRestartSec=5\n\n\
 [Install]\nWantedBy=default.target\n"
     )
 }
@@ -130,6 +130,8 @@ mod tests {
         assert!(text.contains("<string>/Users/x/&lt;home&gt;</string>"));
         assert!(text.contains(&format!("<string>{LABEL}</string>")));
         assert!(text.contains("<key>KeepAlive</key>"));
+        // 정상 종료(`stop`)는 다시 띄우지 않는다.
+        assert!(text.contains("<key>SuccessfulExit</key>\n        <false/>"));
         // 주석 밖에는 날것의 '&'가 없어야 한다(주석 안의 안내 줄에도 쓰지 않는다).
         assert!(!text
             .replace("&amp;", "")
@@ -151,7 +153,7 @@ mod tests {
             ),
             "{text}"
         );
-        assert!(text.contains("Restart=always"));
+        assert!(text.contains("Restart=on-failure"));
         assert!(text.contains("WantedBy=default.target"));
     }
 

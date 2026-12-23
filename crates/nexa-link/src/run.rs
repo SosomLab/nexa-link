@@ -484,6 +484,16 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
         extra,
         broken: std::sync::atomic::AtomicBool::new(false),
     };
+    // 한 홈에 에이전트 하나 — 같은 신원으로 끝점이 둘 뜨면 서로의 경로를 밀어내고, 둘째는 `status` ·
+    // `stop`에도 보이지 않는다. 끝점을 만들기 전에 잠금부터 잡는다(홈 폴더는 신원을 읽으며 생긴다).
+    identity(home_dir)?;
+    let lock = platform::agent_lock(home_dir).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AddrInUse => format!(
+            "another 'nexa-link expose' is already running with this home ({}); stop it first ('nexa-link stop')",
+            home_dir.display()
+        ),
+        _ => format!("{}: {e}", home_dir.display()),
+    })?;
     runtime()?.block_on(async {
         let transport = Arc::new(endpoint(home_dir, &settings).await?);
         let relay_board = RelayBoard::default();
@@ -502,34 +512,35 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
         // `nexa-link stop`이 오면 깨운다(허가 하나를 남기므로 기다리기 전에 와도 놓치지 않는다).
         let stop = Arc::new(tokio::sync::Notify::new());
         let stop_asked = Arc::clone(&stop);
-        let opened = platform::control_serve(home_dir, control::MAX_REQUEST_LEN, move |line| {
-            match control::Request::parse(line) {
-                Ok(control::Request::Status) => control::Status {
-                    id,
-                    uptime_secs: started.elapsed().as_secs(),
-                    relays: relay_board
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .clone(),
-                    sessions: asked
-                        .snapshot()
-                        .iter()
-                        .map(|s| control::SessionInfo {
-                            peer: s.peer,
-                            service: s.service,
-                            kind: s.kind,
-                            age_secs: s.age.as_secs(),
-                        })
-                        .collect(),
+        let opened =
+            platform::control_serve(&lock, home_dir, control::MAX_REQUEST_LEN, move |line| {
+                match control::Request::parse(line) {
+                    Ok(control::Request::Status) => control::Status {
+                        id,
+                        uptime_secs: started.elapsed().as_secs(),
+                        relays: relay_board
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .clone(),
+                        sessions: asked
+                            .snapshot()
+                            .iter()
+                            .map(|s| control::SessionInfo {
+                                peer: s.peer,
+                                service: s.service,
+                                kind: s.kind,
+                                age_secs: s.age.as_secs(),
+                            })
+                            .collect(),
+                    }
+                    .encode(),
+                    Ok(control::Request::Stop) => {
+                        stop_asked.notify_one();
+                        control::encode_ack()
+                    }
+                    Err(e) => control::encode_error(&e),
                 }
-                .encode(),
-                Ok(control::Request::Stop) => {
-                    stop_asked.notify_one();
-                    control::encode_ack()
-                }
-                Err(e) => control::encode_error(&e),
-            }
-        });
+            });
         let control_open = opened.is_ok();
         match opened {
             Ok(()) => {}
@@ -576,7 +587,8 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
 /// `stop` 요청을 받은 뒤 끝내기 전에 승낙 답이 나가도록 두는 틈.
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_millis(50);
 /// `stop`이 승낙을 받은 뒤 에이전트가 실제로 사라지기를 기다리는 한도 · 다시 물어보는 간격.
-const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// 에이전트는 끝점을 닫고(상대에게 알림) 나서야 끝나므로 넉넉히 둔다.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 const STOP_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// 떠 있는 `expose`에게 요청 하나를 보내고 답 글을 받는다(오류는 명령 이름을 붙여 사람이 읽을 글로).
@@ -600,13 +612,14 @@ pub(crate) fn stop(home_dir: &Path) -> Result<(), String> {
     control::parse_ack(&reply).map_err(|e| format!("stop: {e}"))?;
     let asked = std::time::Instant::now();
     loop {
-        // 통로가 사라졌으면(소켓 파일이 치워졌거나 받는 쪽이 없으면) 끝난 것이다.
-        match platform::control_ask(home_dir, &control::Request::Status.encode()) {
-            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
+        // 에이전트 잠금이 잡히면 그 프로세스는 끝난 것이다(잠금은 곧바로 놓는다 — 이 값은 버려진다).
+        match platform::agent_lock(home_dir) {
+            Ok(_released) => {
                 println!("stopped");
                 return Ok(());
             }
-            _ if asked.elapsed() >= STOP_WAIT => {
+            Err(e) if e.kind() != ErrorKind::AddrInUse => return Err(format!("stop: {e}")),
+            Err(_) if asked.elapsed() >= STOP_WAIT => {
                 return Err("stop: the agent accepted the request but is still running".to_owned());
             }
             _ => std::thread::sleep(STOP_POLL),

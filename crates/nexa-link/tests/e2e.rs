@@ -313,6 +313,28 @@ fn run_config(home: &TempHome, extra: &[&str]) -> std::process::Output {
         .expect("run config")
 }
 
+/// 강제로 죽은 에이전트가 남긴 잠금 파일 · 소켓 파일은 다음 `expose`를 막지 않는다.
+#[cfg(unix)]
+#[test]
+fn expose_starts_again_after_the_previous_one_was_killed() {
+    let home = TempHome::new("sk");
+    let _ = agent_id(&home);
+    let mut first = Agent::spawn(&["expose", "--home", home.path(), "--bind", "127.0.0.1:0"]);
+    first.wait_line("ready", &mut Vec::new());
+    first.child.kill().expect("kill");
+    first.child.wait().expect("wait");
+    let dir = std::path::Path::new(home.path());
+    assert!(
+        dir.join("control.sock").exists(),
+        "a killed agent leaves its socket file"
+    );
+
+    let mut second = Agent::spawn(&["expose", "--home", home.path(), "--bind", "127.0.0.1:0"]);
+    second.wait_line("ready", &mut Vec::new());
+    assert!(run_ok(&["status", "--home", home.path()]).contains("sessions 0"));
+    assert_eq!(run_ok(&["stop", "--home", home.path()]), "stopped\n");
+}
+
 /// `stop`: 떠 있는 `expose`가 종료 코드 0으로 끝나고 통로 흔적을 치운다 — 끝난 뒤의 `stop` · `status`는 오류.
 #[cfg(unix)]
 #[test]
@@ -321,6 +343,29 @@ fn stop_shuts_the_running_expose_down_cleanly() {
     let _ = agent_id(&home);
     let mut exposer = Agent::spawn(&["expose", "--home", home.path(), "--bind", "127.0.0.1:0"]);
     exposer.wait_line("ready", &mut Vec::new());
+
+    // 같은 홈으로 하나 더 띄우면 끝점을 만들기 전에 거절된다(먼저 뜬 것은 그대로).
+    let second = Command::new(BIN)
+        .args(["expose", "--home", home.path(), "--bind", "127.0.0.1:0"])
+        .env_remove("NLINK_HOME")
+        .output()
+        .expect("run second expose");
+    assert_eq!(second.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&second.stderr).contains("already running"));
+    assert!(
+        second.stdout.is_empty(),
+        "second expose printed an id/ready line"
+    );
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let sock = std::path::Path::new(home.path()).join("control.sock");
+        let mode = std::fs::metadata(&sock)
+            .expect("socket")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    assert!(run_ok(&["status", "--home", home.path()]).contains("sessions 0"));
 
     let out = run_ok(&["stop", "--home", home.path()]);
     assert_eq!(out, "stopped\n");
@@ -524,7 +569,7 @@ fn verify_prints_the_same_safety_number_on_both_sides() {
         .trim()
         .strip_prefix("safety-number ")
         .expect("fixed line");
-    assert_eq!(number.split(' ').count(), 6, "{number}");
+    assert_eq!(number.split(' ').count(), 12, "{number}");
     // 중간에 누가 ID를 바꿔치기했다면(B 대신 C) 숫자가 달라진다.
     assert_ne!(at_a, run_ok(&["verify", &id_c, "--home", home_a.path()]));
     // 자기 ID를 넣으면 오류.

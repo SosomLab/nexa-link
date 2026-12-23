@@ -60,12 +60,47 @@ const CONTROL_SOCKET: &str = "control.sock";
 #[cfg(unix)]
 const CONTROL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// 제어 통로가 한꺼번에 받아 주는 연결 수. 넘는 연결은 답 없이 닫는다.
+#[cfg(unix)]
+const CONTROL_MAX_CLIENTS: usize = 16;
+/// 받기(accept)가 실패했을 때(파일 핸들 고갈 등) 다시 받기 전에 쉬는 시간.
+#[cfg(unix)]
+const CONTROL_ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_millis(200);
+
+const AGENT_LOCK_FILE: &str = "agent.lock";
+
+/// "이 홈으로 떠 있는 에이전트는 하나"를 지키는 잠금. 쥐고 있는 동안만 유효하고, 프로세스가 어떻게
+/// 끝나든(강제 종료 포함) OS가 풀어 준다 — 파일은 남아도 된다(잠금은 파일이 아니라 열린 핸들에 있다).
+#[derive(Debug)]
+pub struct AgentLock {
+    _file: fs::File,
+}
+
+/// 에이전트 잠금을 잡는다. 이미 다른 프로세스가 쥐고 있으면 기다리지 않고 `AddrInUse`.
+pub fn agent_lock(home: &Path) -> io::Result<AgentLock> {
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.join(AGENT_LOCK_FILE))?;
+    match file.try_lock() {
+        Ok(()) => Ok(AgentLock { _file: file }),
+        Err(fs::TryLockError::WouldBlock) => Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "another agent is already running with this home",
+        )),
+        Err(fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
 /// 제어 통로를 연다 — 요청 한 줄마다 `answer`가 돌려준 글을 답하고 연결을 닫는다. 런타임 안에서 부른다.
 ///
-/// 유닉스: 홈 폴더의 소켓(본인만 · 0600). 같은 홈으로 이미 떠 있는 에이전트가 듣고 있으면 건드리지 않고
-/// `AddrInUse`. 그 밖의 OS는 아직 없다 — `Unsupported`(조용히 넘기지 않는다).
+/// 유닉스: 홈 폴더의 소켓(본인만 · 0600). 에이전트 잠금을 쥔 쪽만 부를 수 있다 — 그래서 남아 있는
+/// 소켓 파일은 죽은 에이전트의 것이 확실하고, 지우고 다시 여는 사이에 끼어드는 다른 에이전트가 없다.
+/// 그 밖의 OS는 아직 없다 — `Unsupported`(조용히 넘기지 않는다).
 #[cfg(unix)]
 pub fn control_serve(
+    _held: &AgentLock,
     home: &Path,
     max_request: usize,
     answer: impl Fn(&str) -> String + Send + Sync + 'static,
@@ -73,21 +108,25 @@ pub fn control_serve(
     use std::os::unix::fs::PermissionsExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let path = home.join(CONTROL_SOCKET);
-    if std::os::unix::net::UnixStream::connect(&path).is_ok() {
-        return Err(io::Error::new(
-            io::ErrorKind::AddrInUse,
-            "another agent is already running with this home",
-        ));
-    }
-    // 죽은 에이전트가 남긴 소켓 파일.
+    // 죽은 에이전트가 남긴 소켓 파일(잠금을 쥐고 있으므로 산 에이전트의 것일 수 없다).
     let _ = fs::remove_file(&path);
     let listener = tokio::net::UnixListener::bind(&path)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     let answer = std::sync::Arc::new(answer);
+    let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(CONTROL_MAX_CLIENTS));
     tokio::spawn(async move {
-        while let Ok((mut stream, _)) = listener.accept().await {
+        loop {
+            // 받기 실패 한 번으로 통로를 닫지 않는다 — 닫히면 살아 있는 에이전트가 "없는 것"으로 보인다.
+            let Ok((mut stream, _)) = listener.accept().await else {
+                tokio::time::sleep(CONTROL_ACCEPT_BACKOFF).await;
+                continue;
+            };
+            let Ok(slot) = std::sync::Arc::clone(&slots).try_acquire_owned() else {
+                continue;
+            };
             let answer = std::sync::Arc::clone(&answer);
             tokio::spawn(async move {
+                let _slot = slot;
                 // 한 줄만 읽는다 — 길거나 느린 요청은 버린다.
                 let read = async {
                     let mut line = Vec::new();
@@ -105,8 +144,12 @@ pub fn control_serve(
                     return;
                 };
                 let reply = answer(&String::from_utf8_lossy(&line));
-                let _ = stream.write_all(reply.as_bytes()).await;
-                let _ = stream.shutdown().await;
+                // 답을 읽지 않는 상대에게 붙잡히지 않는다.
+                let _ = tokio::time::timeout(CONTROL_TIMEOUT, async {
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                })
+                .await;
             });
         }
     });
@@ -115,6 +158,7 @@ pub fn control_serve(
 
 #[cfg(not(unix))]
 pub fn control_serve(
+    _held: &AgentLock,
     _home: &Path,
     _max_request: usize,
     _answer: impl Fn(&str) -> String + Send + Sync + 'static,

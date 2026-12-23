@@ -203,6 +203,10 @@ impl Status {
     /// 답 글을 읽는다. 끝 줄 `end`가 없으면(중간에 끊긴 답) 받지 않는다.
     pub fn parse(text: &str) -> Result<Self, ControlError> {
         let bad = || ControlError::Malformed;
+        // 화면에 찍힐 글이다 — 줄바꿈 말고는 제어 문자를 받지 않는다(터미널 제어열이 섞이지 않게).
+        if text.chars().any(|c| c.is_control() && c != '\n') {
+            return Err(bad());
+        }
         let mut lines = text.lines();
         let first = lines.next().ok_or_else(bad)?;
         if let Some(why) = first.strip_prefix("err ") {
@@ -294,7 +298,8 @@ pub fn parse_ack(text: &str) -> Result<(), ControlError> {
     if version != VERSION {
         return Err(ControlError::Version(version));
     }
-    if lines.any(|line| line == "end") {
+    // `end`는 마지막 줄이어야 한다(상태 답과 같은 규칙).
+    if lines.last() == Some("end") {
         Ok(())
     } else {
         Err(ControlError::Malformed)
@@ -317,6 +322,7 @@ mod tests {
         // 뒤에 줄이 더해져도(같은 판의 확장) 읽는다.
         assert_eq!(parse_ack("ok 1\nlater thing\nend\n"), Ok(()));
         assert_eq!(parse_ack("ok 1\n"), Err(ControlError::Malformed));
+        assert_eq!(parse_ack("ok 1\nend\nmore\n"), Err(ControlError::Malformed));
         assert_eq!(parse_ack(""), Err(ControlError::Malformed));
         assert_eq!(parse_ack("ok 2\nend\n"), Err(ControlError::Version(2)));
         assert_eq!(
