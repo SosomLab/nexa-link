@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# 측정 흐름 — 터널이 더하는 지연과 처리량 손실 · 상주 메모리 · 크기를 수치로 낸다(DR-3 · DR-10 · docs/00 §6).
+#
+#   scripts/measure.sh [--mib N] [--pings N]      판정 줄: "★ MEASURE OK" / "★ MEASURE 실패: <까닭>"
+#   결과: target/measure/<시각>/summary.txt (+ latest 링크) · 표준 출력에는 요약만
+#
+# 재는 것(전부 이 PC의 loopback — 망 지연이 0에 가까워 터널 자신의 비용만 보인다):
+#   direct  = 측정 도구 ↔ 메아리 서버 직접
+#   tunnel  = 측정 도구 ↔ connect(접속 측) ↔ QUIC ↔ expose(제공 측) ↔ 메아리 서버
+# 예산 판정은 아직 하지 않는다(수치는 실측을 모은 뒤 확정 — DR-3). 지금은 수치만 남긴다.
+# 격리 홈 · 내가 띄운 프로세스만 끝낸다 · 산출물은 target/measure/ 한 폴더.
+set -u
+cd "$(dirname "$0")/.."
+if [ -x "${HOME}/.cargo/bin/rustup" ]; then PATH="${HOME}/.cargo/bin:${PATH}"; export PATH; fi
+command -v python3 >/dev/null 2>&1 || { echo "SKIP: python3 not found"; exit 99; }
+
+BENCH_ARGS=("$@")
+OUT="$(pwd)/target/measure/$(date +%Y%m%d-%H%M%S)-$$"
+mkdir -p "${OUT}"
+ln -sfn "${OUT}" "$(pwd)/target/measure/latest"
+SUM="${OUT}/summary.txt"
+PIDS=""
+cleanup() {
+  for pid in ${PIDS}; do kill "${pid}" 2>/dev/null; done
+  for pid in ${PIDS}; do wait "${pid}" 2>/dev/null; done
+  rm -rf "${OUT}/home-a" "${OUT}/home-b"
+}
+trap cleanup EXIT
+fail() { echo "★ MEASURE 실패: $*" | tee -a "${SUM}"; exit 1; }
+wait_for() { local n=$(( $1 * 10 )); shift; while [ "${n}" -gt 0 ]; do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; n=$((n-1)); done; return 1; }
+rss_kb() { ps -o rss= -p "$1" 2>/dev/null | tr -d ' '; }
+cpu_time() { ps -o time= -p "$1" 2>/dev/null | tr -d ' '; }
+
+# NLINK_MEASURE_BIN을 주면 그 실행 파일을 잰다(빌드 옵션 비교용). 없으면 릴리스를 빌드해 잰다.
+if [ -n "${NLINK_MEASURE_BIN:-}" ]; then
+  BIN="${NLINK_MEASURE_BIN}"; [ -x "${BIN}" ] || fail "NLINK_MEASURE_BIN is not executable: ${BIN}"
+else
+  cargo build -q --release -p nexa-link || fail "release build"
+  BIN="$(pwd)/target/release/nexa-link"
+fi
+unset NLINK_HOME
+{
+  echo "# measure  commit=$(git rev-parse --short HEAD 2>/dev/null)  $(uname -sm)  $(date '+%Y-%m-%d %H:%M')"
+  echo "bin=${BIN#"$(pwd)/"}"
+  echo "size_bytes=$(wc -c < "${BIN}" | tr -d ' ')"
+} > "${SUM}"
+
+python3 scripts/lib/netbench.py serve > "${OUT}/echo.port" &
+PIDS="${PIDS} $!"
+wait_for 10 test -s "${OUT}/echo.port" || fail "echo server"
+PORT="$(cat "${OUT}/echo.port")"
+
+ID_A="$("${BIN}" id --home "${OUT}/home-a")" || fail "id a"
+ID_B="$("${BIN}" id --home "${OUT}/home-b")" || fail "id b"
+"${BIN}" allow "${ID_A}" "tcp:${PORT}" --home "${OUT}/home-b" >/dev/null || fail "allow"
+# NLINK_MEASURE_SETTINGS="키=값;키=값" — 양쪽 설정 파일에 적어 설정값별로 비교한다.
+if [ -n "${NLINK_MEASURE_SETTINGS:-}" ]; then
+  for home in "${OUT}/home-a" "${OUT}/home-b"; do printf '%s\n' "${NLINK_MEASURE_SETTINGS}" | tr ';' '\n' > "${home}/settings.conf"; done
+  echo "settings=${NLINK_MEASURE_SETTINGS}" >> "${SUM}"
+fi
+"${BIN}" expose --home "${OUT}/home-b" --bind 127.0.0.1:0 > "${OUT}/expose.out" 2> "${OUT}/expose.err" &
+EXPOSE=$!; PIDS="${PIDS} ${EXPOSE}"
+wait_for 20 grep -q '^ready$' "${OUT}/expose.out" || fail "expose did not get ready"
+ADDR="$(sed -n 's/^listen //p' "${OUT}/expose.out" | head -1)"
+sleep 2
+echo "idle_expose_rss_kb=$(rss_kb "${EXPOSE}")" >> "${SUM}"
+
+"${BIN}" connect "${ID_B}" "tcp:${PORT}" --port 0 --addr "${ADDR}" --home "${OUT}/home-a" --bind 127.0.0.1:0 \
+  > "${OUT}/connect.out" 2> "${OUT}/connect.err" &
+CONNECT=$!; PIDS="${PIDS} ${CONNECT}"
+wait_for 20 grep -q '^forward ' "${OUT}/connect.out" || fail "connect did not start forwarding"
+LOCAL_PORT="$(sed -n 's/^forward 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "${OUT}/connect.out" | head -1)"
+[ -n "${LOCAL_PORT}" ] || fail "no local port"
+
+python3 scripts/lib/netbench.py bench "${PORT}" direct ${BENCH_ARGS[@]+"${BENCH_ARGS[@]}"} >> "${SUM}" || fail "direct bench"
+python3 scripts/lib/netbench.py bench "${LOCAL_PORT}" tunnel ${BENCH_ARGS[@]+"${BENCH_ARGS[@]}"} >> "${SUM}" || fail "tunnel bench"
+{
+  echo "loaded_expose_rss_kb=$(rss_kb "${EXPOSE}") cpu_time=$(cpu_time "${EXPOSE}")"
+  echo "loaded_connect_rss_kb=$(rss_kb "${CONNECT}") cpu_time=$(cpu_time "${CONNECT}")"
+} >> "${SUM}"
+grep -q '^path direct ' "${OUT}/connect.out" || fail "tunnel did not report a direct path"
+
+# 비교 줄 — 더해진 지연(마이크로초)과 처리량 비율.
+python3 - "${SUM}" >> "${SUM}" <<'PY'
+import re, sys
+rows = {}
+for line in open(sys.argv[1], encoding='utf-8'):
+    m = re.match(r'(direct|tunnel) (.*)', line)
+    if m:
+        rows[m.group(1)] = dict(kv.split('=') for kv in m.group(2).split())
+d, t = rows['direct'], rows['tunnel']
+print('added rtt_p50_us=%d rtt_p99_us=%d throughput_ratio=%.3f' % (
+    int(t['rtt_p50_us']) - int(d['rtt_p50_us']),
+    int(t['rtt_p99_us']) - int(d['rtt_p99_us']),
+    float(t['mbps']) / float(d['mbps'])))
+PY
+[ $? -eq 0 ] || fail "compare"
+echo "★ MEASURE OK" >> "${SUM}"
+cat "${SUM}"

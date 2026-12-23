@@ -139,6 +139,10 @@ scripts/tmp-clean.sh --apply   # 실제로 지운다
 | 12-24 | 릴리스 실행 파일 크기(macOS x86_64 · opt-level z · LTO · strip) | **3,845,024바이트(3.67 MiB)** — 예산 제안 8 MB의 절반 아래([00 §6](00-product-scope.md)) | gate full `size` 줄 |
 | 12-24 | 유휴 상주 메모리 · CPU(`expose` · 연결 0 · loopback 묶음 · 릴레이 없음 · 10초 뒤 `ps`) | **RSS 3.8 MB · CPU 0.0% · 누적 CPU 0.02초** — 예산 제안 30 MB 안. 연결이 붙은 상태 · 릴레이를 켠 상태는 미측정(M4) | 수동 1회 — 측정 흐름 스크립트는 T-28 |
 | 12-24 | 실행 파일 2개 왕복(`tests/e2e.rs`) | 8 MiB 왕복 일치 · 미허용 기기 · 미허용 서비스 0바이트 · 4회 반복 통과(회당 2.8~2.9초) | `cargo test -p nexa-link --test e2e` |
+| 12-24 | `scripts/e2e-ssh.sh` — 실제 ssh가 터널로 | `★ E2E-SSH OK` · 3초 · gate full 단계 | [journal §8](journal/2026-12-24.md) |
+| 12-24 | `scripts/measure.sh` 첫 측정(loopback · macOS x86_64 · 릴리스 z · 왕복 64바이트 3000회 · 128 MiB 양방향) | 직접: 왕복 p50 32µs · p99 56µs / 터널: p50 188~211µs · p99 349~404µs → **더해진 왕복 지연 p50 약 160~180µs · p99 약 290µs** · 터널 처리량 **445~458 Mbps**(양방향 동시) · 부하 뒤 상주 15.7~16.2 MB · 유휴 3.8 MB | [journal §9](journal/2026-12-24.md) |
+| 12-24 | 최적화 수준 비교(같은 흐름 2회씩) | `z` 3.92 MB · 457 Mbps / `s` 4.44 MB · 519~542 Mbps / `3` 6.10 MB · 541~562 Mbps · **왕복 지연은 셋이 같다**(p50 190~210µs) → `z` 유지 | [journal §9](journal/2026-12-24.md) |
+| 12-24 | 중계 버퍼 비교 `relay.buf_bytes` 4K · 16K · 64K · 256K | 처리량 409 · 453 · 432 · 461 Mbps(차이는 잡음 수준) · 상주 16.0 → 20.7 MB · 256K에서 최대 지연 23ms 튐 → **16K 유지** | [journal §9](journal/2026-12-24.md) |
 
 ## 8. 예정
 
