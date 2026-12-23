@@ -90,6 +90,40 @@ pub(crate) fn ssh_config(
     format!("Host {alias}\n    ProxyCommand {command}\n    HostKeyAlias nexa-link-{peer}\n")
 }
 
+/// 초를 사람이 읽는 길이로(큰 단위 둘까지): `45s` · `30m` · `1h59m` · `2d3h`.
+pub(crate) fn duration(secs: u64) -> String {
+    let parts = [
+        (secs / 86_400, "d"),
+        (secs % 86_400 / 3600, "h"),
+        (secs % 3600 / 60, "m"),
+        (secs % 60, "s"),
+    ];
+    let text: String = parts
+        .iter()
+        .skip_while(|(n, _)| *n == 0)
+        .take(2)
+        .filter(|(n, _)| *n != 0)
+        .map(|(n, unit)| format!("{n}{unit}"))
+        .collect();
+    if text.is_empty() {
+        "0s".to_owned()
+    } else {
+        text
+    }
+}
+
+/// 허용 목록의 한 줄에 `until=<유닉스 초>`가 있으면 남은 시간을 주석으로 붙인다.
+pub(crate) fn with_expiry_note(line: &str, now: u64) -> String {
+    let until = line
+        .rsplit_once(" until=")
+        .and_then(|(_, digits)| digits.parse::<u64>().ok());
+    match until {
+        None => line.to_owned(),
+        Some(t) if now < t => format!("{line}  # expires in {}", duration(t - now)),
+        Some(_) => format!("{line}  # expired"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,5 +224,35 @@ mod tests {
         for bad in ["", "my pc", "*", "!x", "a?b", "한글"] {
             assert!(!valid_ssh_alias(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn durations_read_in_two_units() {
+        for (secs, text) in [
+            (0, "0s"),
+            (45, "45s"),
+            (1800, "30m"),
+            (7140, "1h59m"),
+            (7200, "2h"),
+            (3601, "1h"),
+            (183_600, "2d3h"),
+        ] {
+            assert_eq!(duration(secs), text);
+        }
+    }
+
+    #[test]
+    fn expiry_note_is_a_comment_on_timed_lines_only() {
+        assert_eq!(with_expiry_note("allow nlx rdp", 10), "allow nlx rdp");
+        assert_eq!(
+            with_expiry_note("allow nlx rdp until=3610", 10),
+            "allow nlx rdp until=3610  # expires in 1h"
+        );
+        assert_eq!(
+            with_expiry_note("allow nlx rdp until=10", 10),
+            "allow nlx rdp until=10  # expired"
+        );
+        // 시계를 읽지 못한 경우(가장 먼 미래)에는 만료로 보인다.
+        assert!(with_expiry_note("allow nlx rdp until=10", u64::MAX).ends_with("# expired"));
     }
 }

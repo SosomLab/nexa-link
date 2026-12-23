@@ -210,12 +210,36 @@ fn save_acl(home_dir: &Path, acl: &AccessList) -> Result<(), String> {
     home::save_acl(home_dir, acl).map_err(|e| format!("allow list in {}: {e}", home_dir.display()))
 }
 
-/// `allow` — 허용 목록 파일에 기기 × 서비스를 더한다. 실행 중인 `expose`는 다시 띄워야 반영된다.
-pub(crate) fn allow(home_dir: &Path, peer: PeerId, services: &[Service]) -> Result<(), String> {
+/// `allow` — 허용 목록 파일에 기기 × 서비스를 더한다. `for_secs`를 주면 지금부터 그 초만큼만 허용한다
+/// (기한부 허가). 실행 중인 `expose`는 다음 요청부터 따른다.
+pub(crate) fn allow(
+    home_dir: &Path,
+    peer: PeerId,
+    services: &[Service],
+    for_secs: Option<u64>,
+) -> Result<(), String> {
     let mut acl = acl_file(home_dir)?;
+    let now = nlink_core::acl::unix_now();
+    // 지난 허용은 이참에 치운다(판정에는 이미 없는 것과 같다).
+    acl.prune(now);
+    let until = match for_secs {
+        None => None,
+        // 시계를 읽지 못했으면(now = 최댓값) 기한을 셈할 수 없다 — 기한 없는 허용으로 바꿔 주지 않는다.
+        Some(secs) => Some(
+            now.checked_add(secs)
+                .ok_or("cannot read the clock, so an expiry cannot be set")?,
+        ),
+    };
     for service in services {
-        if acl.allow(peer, *service) {
-            println!("allowed {} {service}", peer.short());
+        if acl.allow_until(peer, *service, until) {
+            match for_secs {
+                None => println!("allowed {} {service}", peer.short()),
+                Some(secs) => println!(
+                    "allowed {} {service} for {}",
+                    peer.short(),
+                    hint::duration(secs)
+                ),
+            }
         }
     }
     save_acl(home_dir, &acl)
@@ -224,6 +248,7 @@ pub(crate) fn allow(home_dir: &Path, peer: PeerId, services: &[Service]) -> Resu
 /// `revoke` — 허용 목록 파일에서 뺀다. 서비스를 주지 않으면 그 기기를 통째로 뺀다.
 pub(crate) fn revoke(home_dir: &Path, peer: PeerId, services: &[Service]) -> Result<(), String> {
     let mut acl = acl_file(home_dir)?;
+    acl.prune(nlink_core::acl::unix_now());
     if services.is_empty() {
         if acl.revoke_peer(&peer) {
             println!("revoked {}", peer.short());
@@ -238,9 +263,13 @@ pub(crate) fn revoke(home_dir: &Path, peer: PeerId, services: &[Service]) -> Res
     save_acl(home_dir, &acl)
 }
 
-/// `allowed` — 허용 목록 파일을 그 형식 그대로 보여 준다.
+/// `allowed` — 허용 목록 파일을 그 형식 그대로 보여 준다. 기한부 허용에는 남은 시간을 주석으로 단다
+/// (주석이라 출력을 그대로 파일로 써도 읽힌다).
 pub(crate) fn allowed(home_dir: &Path) -> Result<(), String> {
-    print!("{}", acl_file(home_dir)?.to_text());
+    let now = nlink_core::acl::unix_now();
+    for line in acl_file(home_dir)?.to_text().lines() {
+        println!("{}", hint::with_expiry_note(line, now));
+    }
     Ok(())
 }
 

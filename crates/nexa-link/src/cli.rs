@@ -11,7 +11,8 @@ pub(crate) const USAGE: &str = "\
 Usage:
   nexa-link id
   nexa-link config
-  nexa-link allow <peer-id> <service>[,<service>...]
+  nexa-link allow <peer-id> <service>[,<service>...] [--for <time>]
+      (--for 30m, 2h, 7d ...: the permission expires after that time; open sessions are cut then)
   nexa-link revoke <peer-id> [<service>[,<service>...]]
   nexa-link allowed
   nexa-link expose [--allow <peer-id>=<service>[,<service>...]]...
@@ -60,6 +61,8 @@ pub(crate) enum Command {
         common: Common,
         peer: PeerId,
         services: Vec<Service>,
+        /// 지금부터 이 초만큼만 허용한다(`--for`). 없으면 기한 없음.
+        for_secs: Option<u64>,
     },
     /// 허용 목록 파일에서 뺀다. `services`가 비면 그 기기를 통째로.
     Revoke {
@@ -103,6 +106,26 @@ pub(crate) enum Command {
     },
 }
 
+/// 가장 긴 허용 기간(10년) — 그보다 길면 기한 없는 허용을 쓰라는 뜻이다.
+const MAX_FOR_SECS: u64 = 10 * 365 * 86_400;
+
+/// `--for` 값: `<수><단위>` · 단위는 `s` · `m` · `h` · `d` · 1초 이상 10년 이하.
+fn duration_secs(text: &str) -> Option<u64> {
+    let unit = match text.as_bytes().last()? {
+        b's' => 1,
+        b'm' => 60,
+        b'h' => 3600,
+        b'd' => 86_400,
+        _ => return None,
+    };
+    let digits = &text[..text.len() - 1];
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let secs = digits.parse::<u64>().ok()?.checked_mul(unit)?;
+    (1..=MAX_FOR_SECS).contains(&secs).then_some(secs)
+}
+
 fn value<'a>(flag: &str, it: &mut impl Iterator<Item = &'a str>) -> Result<&'a str, String> {
     it.next().ok_or_else(|| format!("{flag} needs a value"))
 }
@@ -115,6 +138,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
     let mut addrs = Vec::new();
     let mut name = None;
     let mut rdp_file = None;
+    let mut for_secs = None;
     let mut words = Vec::new();
     let mut it = args.iter().copied();
     while let Some(arg) = it.next() {
@@ -144,6 +168,12 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                         .map_err(|_| format!("--port: not a port number: {v}"))?,
                 );
             }
+            "--for" => {
+                let v = value(arg, &mut it)?;
+                for_secs = Some(duration_secs(v).ok_or_else(|| {
+                    format!("--for: not a duration: {v} (use a number and s, m, h or d, like 30m or 2h)")
+                })?);
+            }
             "--name" => name = Some(value(arg, &mut it)?.to_owned()),
             "--rdp-file" => rdp_file = Some(std::path::PathBuf::from(value(arg, &mut it)?)),
             "--addr" => {
@@ -164,6 +194,9 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
             Ok(())
         }
     };
+    if for_secs.is_some() && words.first() != Some(&"allow") {
+        return Err("--for is an option of 'allow' only".to_owned());
+    }
     // 명령 고유 옵션을 하나도 받지 않는 명령용.
     let no_extra = |cmd: &str| {
         only_for(cmd, "--allow", !allow_lines.is_empty())?;
@@ -209,6 +242,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                     common,
                     peer,
                     services,
+                    for_secs,
                 }
             } else {
                 Command::Revoke {
@@ -466,7 +500,8 @@ mod tests {
             Ok(Command::Allow {
                 common: Common::default(),
                 peer,
-                services: vec![Service::Rdp, Service::Port(8080)]
+                services: vec![Service::Rdp, Service::Port(8080)],
+                for_secs: None,
             })
         );
         assert_eq!(
@@ -579,5 +614,36 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{bad:?} must be refused");
         }
+    }
+
+    #[test]
+    fn allow_takes_a_duration_and_other_commands_do_not() {
+        let a = PeerId::from_bytes([7; 32]).to_string();
+        assert!(matches!(
+            parse(&["allow", &a, "rdp", "--for", "2h"]),
+            Ok(Command::Allow {
+                for_secs: Some(7200),
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(&["allow", &a, "rdp"]),
+            Ok(Command::Allow { for_secs: None, .. })
+        ));
+        for bad in [
+            "0s",
+            "2",
+            "h",
+            "2w",
+            "-1h",
+            "1.5h",
+            "3651d",
+            "99999999999999999999d",
+        ] {
+            assert!(parse(&["allow", &a, "rdp", "--for", bad]).is_err(), "{bad}");
+        }
+        assert_eq!(duration_secs("3650d"), Some(MAX_FOR_SECS));
+        assert!(parse(&["revoke", &a, "rdp", "--for", "2h"]).is_err());
+        assert!(parse(&["expose", "--for", "2h"]).is_err());
     }
 }

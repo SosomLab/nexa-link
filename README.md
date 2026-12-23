@@ -98,7 +98,7 @@ If a default local port is busy, `connect` moves to the next free one and says s
 | --- | --- |
 | `id` | Print this PC's device ID. |
 | `config` | Print the settings file path and every key with its current value, accepted values and description. |
-| `allow <peer-id> <service>[,...]` | Add services for a peer to the allow file. |
+| `allow <peer-id> <service>[,...] [--for <time>]` | Add services for a peer to the allow file. `--for 30m` / `2h` / `7d` makes the permission expire by itself; open sessions are cut then. |
 | `revoke <peer-id> [<service>[,...]]` | Remove services, or the whole peer when no service is given. |
 | `allowed` | Show the allow file. |
 | `expose [--allow <peer-id>=<service>[,...]]...` | Serve allowed peers. |

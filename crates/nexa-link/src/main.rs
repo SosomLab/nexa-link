@@ -52,7 +52,9 @@ fn main() -> ExitCode {
             common,
             peer,
             services,
-        } => home_dir(common.home.as_deref()).and_then(|dir| run::allow(&dir, peer, &services)),
+            for_secs,
+        } => home_dir(common.home.as_deref())
+            .and_then(|dir| run::allow(&dir, peer, &services, for_secs)),
         Command::Revoke {
             common,
             peer,

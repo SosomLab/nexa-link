@@ -313,6 +313,55 @@ fn run_config(home: &TempHome, extra: &[&str]) -> std::process::Output {
         .expect("run config")
 }
 
+/// 기한부 허가: `allow --for`로 준 허용은 기한이 지나면 스스로 닫힌다 — 실행 중인 `expose`가 다음
+/// 요청부터 거절하고, `allowed`는 남은 시간을 주석으로 보여 준다.
+#[test]
+fn timed_permission_expires_by_itself_while_expose_is_running() {
+    let (home_a, home_b) = (TempHome::new("ta"), TempHome::new("tb"));
+    let (id_a, id_b) = (agent_id(&home_a), agent_id(&home_b));
+    let port = echo_service();
+    let service = format!("tcp:{port}");
+
+    let mut exposer = Agent::spawn(&["expose", "--home", home_b.path(), "--bind", "127.0.0.1:0"]);
+    let mut seen = Vec::new();
+    exposer.wait_line("ready", &mut seen);
+    let addr = seen
+        .iter()
+        .find_map(|l| l.strip_prefix("listen "))
+        .expect("listen line")
+        .to_owned();
+    let (_conn, local) = connect(&home_a, &id_b, &service, &addr);
+
+    let said = run_ok(&[
+        "allow",
+        &id_a,
+        &service,
+        "--for",
+        "3s",
+        "--home",
+        home_b.path(),
+    ]);
+    assert!(said.contains("for 3s"), "{said}");
+    let listed = run_ok(&["allowed", "--home", home_b.path()]);
+    assert!(
+        listed.contains(" until=") && listed.contains("# expires in "),
+        "{listed}"
+    );
+    assert_eq!(round_trip(&local, b"in time"), b"in time");
+
+    // 기한이 지나면 다음 요청부터 거절된다(목록 파일은 그대로 · 판정이 시각을 본다).
+    std::thread::sleep(std::time::Duration::from_millis(3200));
+    assert_eq!(refused_bytes(&local, b"too late"), 0);
+    let listed = run_ok(&["allowed", "--home", home_b.path()]);
+    assert!(listed.contains("# expired"), "{listed}");
+
+    // 기한 없이 다시 허용하면 통하고, 지난 허용은 치워진다.
+    run_ok(&["allow", &id_a, &service, "--home", home_b.path()]);
+    assert_eq!(round_trip(&local, b"again"), b"again");
+    let listed = run_ok(&["allowed", "--home", home_b.path()]);
+    assert!(!listed.contains("until="), "{listed}");
+}
+
 /// `relay-id`는 같은 기기 ID를 릴레이 서버가 받는 표기(64자리 소문자 16진)로 낸다.
 #[test]
 fn relay_id_prints_the_same_key_in_the_relay_servers_form() {

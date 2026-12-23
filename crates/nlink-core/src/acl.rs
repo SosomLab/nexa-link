@@ -1,9 +1,12 @@
 //! 허용 목록 — 어느 기기가 어느 서비스에 들어올 수 있는가.
 //!
 //! 기본값은 "아무도 · 아무것도"다. 판정은 순수 함수이고, 대상 측은 이 판정이 `Allow`일 때만 서비스에 붙는다.
+//!
+//! 허용에는 만료 시각(유닉스 초)을 달 수 있다(기한부 허가). 만료된 허용은 없는 것과 같다.
 
 use core::fmt;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::id::PeerId;
 use crate::service::Service;
@@ -37,7 +40,21 @@ impl Access for AccessList {
 /// 허용 목록.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AccessList {
-    entries: BTreeMap<PeerId, BTreeSet<Service>>,
+    /// 기기 → 서비스 → 만료 시각(유닉스 초 · `None` = 기한 없음).
+    entries: BTreeMap<PeerId, BTreeMap<Service, Option<u64>>>,
+}
+
+/// 지금 시각(유닉스 초). 시계를 읽지 못하면 가장 먼 미래로 본다 — 기한부 허용이 전부 만료로 판정된다
+/// (판정할 수 없으면 닫는다).
+pub fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(u64::MAX, |d| d.as_secs())
+}
+
+/// 만료 시각이 `now`에 아직 살아 있는가.
+fn live(until: Option<u64>, now: u64) -> bool {
+    until.is_none_or(|t| now < t)
 }
 
 /// 허용 목록 글을 읽지 못한 이유(1부터 세는 줄 번호와 함께).
@@ -58,12 +75,17 @@ pub enum AclParseErrorKind {
     BadPeerId,
     /// 서비스 이름을 읽지 못했다.
     BadService,
+    /// 만료 시각(`until=<유닉스 초>`)을 읽지 못했다.
+    BadExpiry,
 }
 
 impl fmt::Display for AclParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let what = match self.kind {
-            AclParseErrorKind::BadShape => "expected: allow <peer-id> <service>[,<service>...]",
+            AclParseErrorKind::BadShape => {
+                "expected: allow <peer-id> <service>[,<service>...] [until=<unix-seconds>]"
+            }
+            AclParseErrorKind::BadExpiry => "invalid expiry (expected until=<unix-seconds>)",
             AclParseErrorKind::BadPeerId => "invalid peer id",
             AclParseErrorKind::BadService => "invalid service name",
         };
@@ -79,18 +101,24 @@ impl AccessList {
         Self::default()
     }
 
-    /// 기기에 서비스를 허용한다. 새로 더해졌으면 `true`.
+    /// 기기에 서비스를 기한 없이 허용한다. 목록이 바뀌었으면 `true`.
     pub fn allow(&mut self, peer: PeerId, service: Service) -> bool {
-        self.entries.entry(peer).or_default().insert(service)
+        self.allow_until(peer, service, None)
+    }
+
+    /// 기기에 서비스를 `until`(유닉스 초)까지 허용한다(`None` = 기한 없음). 이미 있던 허용의 기한은
+    /// 새 값으로 바뀐다. 목록이 바뀌었으면 `true`.
+    pub fn allow_until(&mut self, peer: PeerId, service: Service, until: Option<u64>) -> bool {
+        self.entries.entry(peer).or_default().insert(service, until) != Some(until)
     }
 
     /// 기기의 서비스 하나를 거둔다. 남은 서비스가 없으면 기기도 지운다. 있었으면 `true`.
     pub fn revoke(&mut self, peer: &PeerId, service: Service) -> bool {
-        let Some(set) = self.entries.get_mut(peer) else {
+        let Some(map) = self.entries.get_mut(peer) else {
             return false;
         };
-        let removed = set.remove(&service);
-        if set.is_empty() {
+        let removed = map.remove(&service).is_some();
+        if map.is_empty() {
             self.entries.remove(peer);
         }
         removed
@@ -101,12 +129,33 @@ impl AccessList {
         self.entries.remove(peer).is_some()
     }
 
-    /// 판정 — 등록된 기기이고 그 서비스가 허용돼 있을 때만 `Allow`.
+    /// 만료된 허용을 지운다(`now` = 유닉스 초). 지운 수를 돌려준다.
+    pub fn prune(&mut self, now: u64) -> usize {
+        let mut removed = 0;
+        self.entries.retain(|_, map| {
+            let before = map.len();
+            map.retain(|_, until| live(*until, now));
+            removed += before - map.len();
+            !map.is_empty()
+        });
+        removed
+    }
+
+    /// 지금 시각으로 판정한다([`Self::decide_at`]).
     pub fn decide(&self, peer: &PeerId, service: Service) -> Decision {
-        match self.entries.get(peer) {
-            None => Decision::DenyUnknownPeer,
-            Some(set) if set.contains(&service) => Decision::Allow,
-            Some(_) => Decision::DenyService,
+        self.decide_at(peer, service, unix_now())
+    }
+
+    /// 판정(`now` = 유닉스 초) — 등록된 기기이고 그 서비스의 허용이 살아 있을 때만 `Allow`.
+    /// 만료된 허용은 없는 것과 같다: 살아 있는 허용이 하나도 없는 기기는 모르는 기기다.
+    pub fn decide_at(&self, peer: &PeerId, service: Service, now: u64) -> Decision {
+        let Some(map) = self.entries.get(peer) else {
+            return Decision::DenyUnknownPeer;
+        };
+        match map.get(&service) {
+            Some(until) if live(*until, now) => Decision::Allow,
+            _ if map.values().any(|until| live(*until, now)) => Decision::DenyService,
+            _ => Decision::DenyUnknownPeer,
         }
     }
 
@@ -122,10 +171,11 @@ impl AccessList {
 
     /// 등록된 기기와 허용한 서비스(기기 ID 순).
     pub fn iter(&self) -> impl Iterator<Item = (&PeerId, impl Iterator<Item = &Service>)> {
-        self.entries.iter().map(|(p, s)| (p, s.iter()))
+        self.entries.iter().map(|(p, s)| (p, s.keys()))
     }
 
-    /// 글에서 읽는다 — 한 줄에 `allow <기기 ID> <서비스>[,<서비스>…]` · `#` 뒤는 주석 · 빈 줄 무시.
+    /// 글에서 읽는다 — 한 줄에 `allow <기기 ID> <서비스>[,<서비스>…] [until=<유닉스 초>]` · `#` 뒤는
+    /// 주석 · 빈 줄 무시. `until`은 그 줄의 서비스 전부에 걸린다.
     /// 한 줄이라도 잘못이면 전체를 거부한다(일부만 적용된 목록으로 문을 열지 않는다).
     pub fn parse(text: &str) -> Result<Self, AclParseError> {
         let mut list = Self::new();
@@ -136,10 +186,25 @@ impl AccessList {
                 continue;
             }
             let mut parts = line.split_whitespace();
-            let (Some("allow"), Some(peer), Some(services), None) =
-                (parts.next(), parts.next(), parts.next(), parts.next())
-            else {
+            let (Some("allow"), Some(peer), Some(services), expiry, None) = (
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+            ) else {
                 return Err(err(AclParseErrorKind::BadShape));
+            };
+            let until = match expiry {
+                None => None,
+                Some(word) => Some(
+                    word.strip_prefix("until=")
+                        .ok_or_else(|| err(AclParseErrorKind::BadShape))?
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|_| word.bytes().skip(6).all(|b| b.is_ascii_digit()))
+                        .ok_or_else(|| err(AclParseErrorKind::BadExpiry))?,
+                ),
             };
             let peer: PeerId = peer
                 .parse()
@@ -148,7 +213,7 @@ impl AccessList {
                 let service: Service = name
                     .parse()
                     .map_err(|_| err(AclParseErrorKind::BadService))?;
-                list.allow(peer, service);
+                list.allow_until(peer, service, until);
             }
         }
         Ok(list)
@@ -158,8 +223,21 @@ impl AccessList {
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         for (peer, services) in &self.entries {
-            let names: Vec<String> = services.iter().map(ToString::to_string).collect();
-            out.push_str(&format!("allow {peer} {}\n", names.join(",")));
+            // 기한이 같은 서비스끼리 한 줄(기한 없는 것 먼저 · 그다음 이른 기한 순).
+            let mut by_expiry: BTreeMap<Option<u64>, Vec<String>> = BTreeMap::new();
+            for (service, until) in services {
+                by_expiry
+                    .entry(*until)
+                    .or_default()
+                    .push(service.to_string());
+            }
+            for (until, names) in by_expiry {
+                let names = names.join(",");
+                match until {
+                    None => out.push_str(&format!("allow {peer} {names}\n")),
+                    Some(t) => out.push_str(&format!("allow {peer} {names} until={t}\n")),
+                }
+            }
         }
         out
     }
@@ -288,5 +366,83 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// 기한부 허가의 판정(MC/DC): 기한 없음 · 기한 전 · 기한 정각 · 기한 뒤 × 다른 서비스의 상태.
+    #[test]
+    fn expiring_grants_decide_by_time() {
+        let mut list = AccessList::new();
+        assert!(list.allow_until(peer(1), Service::Rdp, Some(100)));
+        assert!(list.allow(peer(1), Service::Ssh));
+        assert!(list.allow_until(peer(2), Service::Rdp, Some(100)));
+        // 기한 전에는 허용 · 기한 정각부터 거절.
+        assert_eq!(list.decide_at(&peer(1), Service::Rdp, 99), Decision::Allow);
+        assert_eq!(
+            list.decide_at(&peer(1), Service::Rdp, 100),
+            Decision::DenyService
+        );
+        // 기한 없는 허용은 언제나.
+        assert_eq!(
+            list.decide_at(&peer(1), Service::Ssh, u64::MAX),
+            Decision::Allow
+        );
+        // 살아 있는 허용이 하나도 없으면 모르는 기기와 같다.
+        assert_eq!(list.decide_at(&peer(2), Service::Rdp, 99), Decision::Allow);
+        assert_eq!(
+            list.decide_at(&peer(2), Service::Rdp, 100),
+            Decision::DenyUnknownPeer
+        );
+        // 시계를 읽지 못한 경우(가장 먼 미래)에는 기한부 허용이 전부 닫힌다.
+        assert_eq!(
+            list.decide_at(&peer(2), Service::Rdp, u64::MAX),
+            Decision::DenyUnknownPeer
+        );
+    }
+
+    #[test]
+    fn allowing_again_replaces_the_expiry_and_prune_drops_the_expired() {
+        let mut list = AccessList::new();
+        assert!(list.allow_until(peer(1), Service::Rdp, Some(100)));
+        assert!(!list.allow_until(peer(1), Service::Rdp, Some(100)));
+        assert!(list.allow_until(peer(1), Service::Rdp, Some(200)));
+        assert!(list.allow_until(peer(1), Service::Ssh, Some(50)));
+        assert!(list.allow_until(peer(2), Service::Vnc, Some(50)));
+        assert_eq!(list.prune(60), 2);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list.decide_at(&peer(1), Service::Rdp, 60), Decision::Allow);
+        // 기한 없는 허용으로 바꾸면 만료되지 않는다.
+        assert!(list.allow(peer(1), Service::Rdp));
+        assert_eq!(list.prune(u64::MAX), 0);
+    }
+
+    #[test]
+    fn expiry_round_trips_through_text_and_bad_expiry_is_rejected() {
+        let mut list = AccessList::new();
+        list.allow(peer(1), Service::Ssh);
+        list.allow_until(peer(1), Service::Rdp, Some(1_900_000_000));
+        list.allow_until(peer(1), Service::Vnc, Some(1_900_000_000));
+        list.allow_until(peer(1), Service::Port(8080), Some(5));
+        let text = list.to_text();
+        assert_eq!(text.lines().count(), 3, "{text}");
+        assert!(text.contains(" rdp,vnc until=1900000000\n"), "{text}");
+        assert_eq!(AccessList::parse(&text), Ok(list));
+        let id = peer(1);
+        for bad in [
+            "until=",
+            "until=soon",
+            "until=-1",
+            "until=+5",
+            "until=99999999999999999999",
+        ] {
+            assert_eq!(
+                AccessList::parse(&format!("allow {id} rdp {bad}")).map_err(|e| e.kind),
+                Err(AclParseErrorKind::BadExpiry),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            AccessList::parse(&format!("allow {id} rdp until=5 extra")).map_err(|e| e.kind),
+            Err(AclParseErrorKind::BadShape)
+        );
     }
 }
