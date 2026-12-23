@@ -127,6 +127,33 @@ def ping(port, name, pings, ping_bytes):
           flush=True)
 
 
+def multi(port, name, conns, pings, ping_bytes):
+    """연결 conns개가 동시에 작은 왕복을 한다 — 세션 여러 개가 한 터널을 함께 쓸 때의 지연."""
+    import threading
+    results, errors = [], []
+
+    def one():
+        try:
+            results.append(rtt_samples(port, pings, ping_bytes))
+        except Exception as e:  # 한 연결이라도 실패하면 전체 실패로 알린다
+            errors.append(e)
+
+    threads = [threading.Thread(target=one) for _ in range(conns)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if errors or len(results) != conns:
+        raise SystemExit(f'{name}: {len(errors)} of {conns} connections failed: {errors[:1]}')
+    samples = sorted(s for r in results for s in r)
+
+    def pct(p):
+        return samples[min(len(samples) - 1, int(len(samples) * p))] // 1000
+
+    print(f'{name} conns={conns} rtt_p50_us={pct(0.50)} rtt_p90_us={pct(0.90)} rtt_p99_us={pct(0.99)} rtt_max_us={samples[-1] // 1000}',
+          flush=True)
+
+
 def rtt_samples(port, pings, ping_bytes):
     sock = connect(port)
     msg = bytes(range(256)) * (ping_bytes // 256 + 1)
@@ -291,6 +318,14 @@ def main(argv):
                      opts['--pings'], opts['--ping-bytes'], opts['--gap-ms'])
     if len(argv) in (4, 5) and argv[1] == 'flood':
         return flood(int(argv[2]), float(argv[3]), float(argv[4]) if len(argv) == 5 else 0)
+    if len(argv) >= 4 and argv[1] == 'multi':
+        opts = {'--conns': 8, '--pings': 500, '--ping-bytes': 64}
+        rest = argv[4:]
+        for i in range(0, len(rest), 2):
+            if rest[i] not in opts or i + 1 >= len(rest):
+                sys.exit(__doc__)
+            opts[rest[i]] = int(rest[i + 1])
+        return multi(int(argv[2]), argv[3], opts['--conns'], opts['--pings'], opts['--ping-bytes'])
     if len(argv) >= 4 and argv[1] == 'ping':
         opts = {'--pings': 3000, '--ping-bytes': 64}
         rest = argv[4:]

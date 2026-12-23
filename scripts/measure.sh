@@ -31,6 +31,12 @@ fail() { echo "★ MEASURE 실패: $*" | tee -a "${SUM}"; exit 1; }
 wait_for() { local n=$(( $1 * 10 )); shift; while [ "${n}" -gt 0 ]; do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; n=$((n-1)); done; return 1; }
 rss_kb() { ps -o rss= -p "$1" 2>/dev/null | tr -d ' '; }
 cpu_time() { ps -o time= -p "$1" 2>/dev/null | tr -d ' '; }
+# 프로세스가 지금까지 쓴 CPU 시간(밀리초). Linux는 /proc(10ms 눈금), 그 밖은 ps의 [시:]분:초.백분초.
+cpu_ms() {
+  if [ -r "/proc/$1/stat" ]; then awk '{ print ($14 + $15) * 10 }' "/proc/$1/stat"
+  else ps -o time= -p "$1" 2>/dev/null | awk -F: '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; printf "%d\n", s * 1000 }'
+  fi
+}
 
 # NLINK_MEASURE_BIN을 주면 그 실행 파일을 잰다(빌드 옵션 비교용). 없으면 릴리스를 빌드해 잰다.
 if [ -n "${NLINK_MEASURE_BIN:-}" ]; then
@@ -92,18 +98,26 @@ busy "${LOCAL_PORT}" tunnel_busy || fail "tunnel busy ping"
 # 화면 전송에 가까운 부하(20 Mbps 고른 흐름) — 포화가 아닐 때의 값.
 busy "${PORT}" direct_load20 20 || fail "direct load ping"
 busy "${LOCAL_PORT}" tunnel_load20 20 || fail "tunnel load ping"
+# 동시 세션 — 연결 8개가 한 터널(QUIC 연결 하나의 스트림 8개)을 함께 쓸 때의 작은 왕복.
+python3 scripts/lib/netbench.py multi "${PORT}" direct_multi8 >> "${SUM}" || fail "direct multi"
+python3 scripts/lib/netbench.py multi "${LOCAL_PORT}" tunnel_multi8 >> "${SUM}" || fail "tunnel multi"
 {
   echo "loaded_expose_rss_kb=$(rss_kb "${EXPOSE}") cpu_time=$(cpu_time "${EXPOSE}")"
   echo "loaded_connect_rss_kb=$(rss_kb "${CONNECT}") cpu_time=$(cpu_time "${CONNECT}")"
 } >> "${SUM}"
 grep -q '^path direct ' "${OUT}/connect.out" || fail "tunnel did not report a direct path"
+# 유휴 CPU — 터널이 이어진 채 아무것도 오가지 않는 10초 동안 양쪽 에이전트가 쓴 CPU 시간(DR-3).
+# 연결 유지 신호 · 타이머가 전부다. 계속 도는 고리가 생기면 여기서 드러난다.
+C0=$(( $(cpu_ms "${EXPOSE}") + $(cpu_ms "${CONNECT}") ))
+sleep 10
+echo "idle_connected_cpu_ms=$(( $(cpu_ms "${EXPOSE}") + $(cpu_ms "${CONNECT}") - C0 ))" >> "${SUM}"
 
 # 비교 줄 — 더해진 지연(마이크로초)과 처리량 비율.
 python3 - "${SUM}" >> "${SUM}" <<'PY'
 import re, sys
 rows = {}
 for line in open(sys.argv[1], encoding='utf-8'):
-    m = re.match(r'(direct|tunnel|direct_busy|tunnel_busy|direct_load20|tunnel_load20) (.*)', line)
+    m = re.match(r'(direct|tunnel|direct_busy|tunnel_busy|direct_load20|tunnel_load20|direct_multi8|tunnel_multi8) (.*)', line)
     if m:
         rows[m.group(1)] = dict(kv.split('=') for kv in m.group(2).split())
 d, t = rows['direct'], rows['tunnel']
@@ -111,6 +125,10 @@ db, tb = rows['direct_busy'], rows['tunnel_busy']
 print('added_busy rtt_p50_us=%d rtt_p99_us=%d' % (
     int(tb['rtt_p50_us']) - int(db['rtt_p50_us']),
     int(tb['rtt_p99_us']) - int(db['rtt_p99_us'])))
+dm, tm = rows['direct_multi8'], rows['tunnel_multi8']
+print('added_multi8 rtt_p50_us=%d rtt_p99_us=%d' % (
+    int(tm['rtt_p50_us']) - int(dm['rtt_p50_us']),
+    int(tm['rtt_p99_us']) - int(dm['rtt_p99_us'])))
 dl, tl = rows['direct_load20'], rows['tunnel_load20']
 print('added_load20 rtt_p50_us=%d rtt_p99_us=%d' % (
     int(tl['rtt_p50_us']) - int(dl['rtt_p50_us']),
@@ -129,7 +147,7 @@ import re, sys
 vals = {}
 for line in open(sys.argv[1], encoding='utf-8'):
     line = line.strip()
-    m = re.match(r'(direct|tunnel|added|direct_busy|tunnel_busy|added_busy|direct_load20|tunnel_load20|added_load20) (.*)', line)
+    m = re.match(r'(direct|tunnel|added|direct_busy|tunnel_busy|added_busy|direct_load20|tunnel_load20|added_load20|direct_multi8|tunnel_multi8|added_multi8) (.*)', line)
     if m:
         for kv in m.group(2).split():
             k, v = kv.split('=')

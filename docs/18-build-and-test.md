@@ -150,6 +150,7 @@ scripts/tmp-clean.sh --apply   # 실제로 지운다
 | 12-24 | 망 흉내 `scripts/netem.sh`(왕복 50ms · 50 Mbps) — 혼잡 제어 비교 | CUBIC 46 Mbps · 대량 전송 중 작은 왕복 초과분 +38ms / NewReno 46 · +27ms / BBR 35 · +1.5ms · 손실 1%: 2 · 2 · 7 Mbps · 스트림 창 128 KiB는 +1.3ms지만 18 Mbps → **기본 BBR** | [journal §17](journal/2026-12-24.md) |
 | 12-24 | 망 흉내(왕복 50ms) — 스트림 vs 데이터그램 · 10ms 간격 64바이트 | 손실 0%: 같음(중앙값 51.7 · 90분위 52.2ms) · 손실 1%: 스트림 90분위 65.9 · 99분위 115ms / 데이터그램 52.4 · 82ms · 손실 3%: 스트림 104.9 · 176ms / 데이터그램 52.3 · 68ms(왕복 6.6% 잃음) | [journal §18](journal/2026-12-24.md) |
 | 12-24 | 망 흉내(왕복 50ms · 50 Mbps) — 손실률별 처리량 · 창 크기 영향 | BBR(기본): 손실 0% 35 · 0.1% 23 · 0.3% 9 · 1% 4~5 Mbps / CUBIC: 0.1% 11 · 0.3% 6 · 1% 3 Mbps · 손실 1%에서 스트림 창 512 KiB · 1.25 MB · 4 MB 모두 4 Mbps(창은 원인이 아님) · 대량 전송 중 작은 왕복 초과분은 BBR 2~8ms · CUBIC 15~20ms | `NLINK_MEASURE_SETTINGS=… scripts/netem.sh --loss-pct 0.1\|0.3\|1 --mib 16` · [journal §31](journal/2026-12-24.md) |
+| 12-24 | 동시 세션 · 유휴 CPU(`scripts/measure.sh` 추가 항목 · 2회) | 연결 8개가 한 터널을 함께 쓸 때 더해지는 왕복 중앙값 104~110µs(직접 205~211 → 터널 315µs · 99분위 +31~36µs) · 터널이 이어진 채 유휴 10초 동안 양쪽 에이전트 CPU 0ms(10ms 눈금 미만 = 0.1% 미만) → 예산 `added_multi8_rtt_p50_us` 500 · `idle_connected_cpu_ms` 100 | `scripts/measure.sh` · [journal §32](journal/2026-12-24.md) |
 
 ## 8. 측정 흐름 — `scripts/measure.sh` · `scripts/netem.sh`
 
@@ -157,7 +158,7 @@ scripts/tmp-clean.sh --apply   # 실제로 지운다
 
 | 스크립트 | 재는 것 | 판정 줄 | 산출물 |
 | --- | --- | --- | --- |
-| `scripts/measure.sh` | 망 지연이 없는 loopback — 터널 **자신의** 비용(더해진 왕복 지연 · 처리량 · 상주 · 크기 · 부하 중의 작은 왕복) → `scripts/budget.conf` 예산과 대조 | `★ MEASURE OK` | `target/measure/<시각>/summary.txt` |
+| `scripts/measure.sh` | 망 지연이 없는 loopback — 터널 **자신의** 비용(더해진 왕복 지연 · 처리량 · 상주 · 크기 · 부하 중의 작은 왕복 · **동시 8세션의 왕복** · **연결된 채 유휴 10초의 CPU**) → `scripts/budget.conf` 예산과 대조 | `★ MEASURE OK` | `target/measure/<시각>/summary.txt` |
 | `scripts/netem.sh [--delay-ms N] [--mbps F] [--loss-pct F] …` | 지연 · 손실 · 대역 제한이 있는 경로 — 유휴 왕복 · 대량 처리량 · **대량 전송 중의 작은 왕복** · 일정 간격 흐름의 스트림(TCP 서비스) vs 데이터그램(UDP 서비스) | `★ NETEM OK` | `target/netem/<시각>/summary.txt` |
 
 **예산**(`scripts/budget.conf` · 형식 `<이름> <max|min> <값>`): 넘으면 `★ MEASURE 실패: budget <이름들>`. 항목마다 `budget <이름> <값> <max|min> <한도> ok|OVER` 줄이 남는다. 일부러 벗어나 볼 때(빌드 옵션 · 설정값 비교)는 `NLINK_MEASURE_NO_BUDGET=1`. 예산을 늘릴 때는 까닭을 journal에 남긴다.
