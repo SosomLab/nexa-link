@@ -226,6 +226,39 @@ impl IrohConnection {
             datagram_guard: from.datagram_guard,
         }
     }
+
+    /// 경로 종류별로 지금까지 오간 바이트 — "릴레이를 얼마나 지났는가"를 재는 데 쓴다.
+    ///
+    /// 열려 있는 경로의 통계를 더한 값이다(QUIC 패킷 기준 · UDP/IP 머리는 빼고). 릴레이 경로는
+    /// 연결 내내 열려 있으므로 릴레이 쪽 값은 누적치로 읽어도 된다. 닫힌 직접 경로의 몫은 빠진다.
+    pub fn path_bytes(&self) -> PathBytes {
+        let mut out = PathBytes::default();
+        for p in self.conn.paths().iter() {
+            let s = p.stats();
+            let (tx, rx) = if p.is_ip() {
+                (&mut out.direct_sent, &mut out.direct_received)
+            } else {
+                (&mut out.relay_sent, &mut out.relay_received)
+            };
+            *tx += s.udp_tx.bytes;
+            *rx += s.udp_rx.bytes;
+        }
+        out
+    }
+}
+
+/// 경로 종류별 바이트([`IrohConnection::path_bytes`]). 직접이 아닌 것(릴레이 · 사용자 정의 전송)은
+/// 전부 릴레이 쪽에 넣는다(보수적).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PathBytes {
+    /// 직접 경로로 보낸 바이트.
+    pub direct_sent: u64,
+    /// 직접 경로로 받은 바이트.
+    pub direct_received: u64,
+    /// 릴레이 경로로 보낸 바이트.
+    pub relay_sent: u64,
+    /// 릴레이 경로로 받은 바이트.
+    pub relay_received: u64,
 }
 
 /// `direct_only` 데이터그램을 지금 보내도 되는지 — 열린 경로가 하나 이상이고 **전부** 직접(IP) 경로일 때만.
