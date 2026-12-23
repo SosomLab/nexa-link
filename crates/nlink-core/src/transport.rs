@@ -174,6 +174,10 @@ pub trait SendStream: Send {
 
     /// 흐름을 중단한다(오류 종료). 보내던 것은 버려진다.
     fn reset(&mut self);
+
+    /// 같은 연결의 다른 스트림과의 전송 순서 등급을 바꾼다([`crate::class`]). 순서를 정할 수 없는
+    /// 전송은 아무것도 하지 않는다(기본 구현) — 동작의 옳고 그름에는 영향이 없다.
+    fn set_class(&mut self, _class: crate::class::StreamClass) {}
 }
 
 /// 스트림의 받는 쪽.

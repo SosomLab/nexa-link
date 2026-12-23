@@ -55,6 +55,14 @@ pub struct BindOptions {
     pub initial_mtu: Option<u16>,
     /// `direct_only` 데이터그램의 판정 방식([`DatagramGuard`]). 기본은 엄격.
     pub datagram_guard: DatagramGuard,
+    /// 스트림 하나의 수신 창(바이트). `None`이면 라이브러리 기본(1.25 MB = 100 Mbps × 100ms).
+    ///
+    /// 상대가 이 스트림으로 "아직 읽히지 않은 채" 보내 둘 수 있는 양의 상한이다. 크면 처리량에
+    /// 유리하고, 작으면 터널 안에 쌓이는 양이 줄어 같은 연결의 다른 흐름(입력)이 덜 밀린다.
+    pub stream_receive_window: Option<u32>,
+    /// 연결 하나가 "보냈지만 아직 확인받지 못한" 채로 둘 수 있는 양의 상한(바이트). `None`이면
+    /// 라이브러리 기본(10 MB).
+    pub send_window: Option<u64>,
 }
 
 /// 새 32바이트 비밀키를 만든다(운영체제 난수). 저장은 호출자 몫이다.
@@ -115,7 +123,11 @@ impl IrohTransport {
             .secret_key(SecretKey::from_bytes(&secret))
             .alpns(vec![nlink_core::wire::ALPN.to_vec()])
             .relay_mode(relay_mode);
-        if opts.datagram_send_buffer.is_some() || opts.initial_mtu.is_some() {
+        if opts.datagram_send_buffer.is_some()
+            || opts.initial_mtu.is_some()
+            || opts.stream_receive_window.is_some()
+            || opts.send_window.is_some()
+        {
             // iroh 기본 전송 설정(홀펀칭 · 멀티패스용 조정 포함)에서 시작해 준 값만 바꾼다.
             let mut cfg = QuicTransportConfig::builder();
             if let Some(size) = opts.datagram_send_buffer {
@@ -123,6 +135,12 @@ impl IrohTransport {
             }
             if let Some(mtu) = opts.initial_mtu {
                 cfg = cfg.initial_mtu(mtu);
+            }
+            if let Some(window) = opts.stream_receive_window {
+                cfg = cfg.stream_receive_window(VarInt::from_u32(window));
+            }
+            if let Some(window) = opts.send_window {
+                cfg = cfg.send_window(window);
             }
             builder = builder.transport_config(cfg.build());
         }
@@ -474,6 +492,15 @@ async fn affinity_stale(conn: &iroh::endpoint::Connection, pinned: Option<PathId
 }
 
 impl SendStream for IrohSend {
+    fn set_class(&mut self, class: nlink_core::class::StreamClass) {
+        // noq: 우선순위가 높은 스트림의 대기 데이터를 먼저 싣는다(기본 0). 닫힌 스트림이면 무시한다.
+        let priority = match class {
+            nlink_core::class::StreamClass::Interactive => 0,
+            nlink_core::class::StreamClass::Bulk => -1,
+        };
+        let _ = self.inner.set_priority(priority);
+    }
+
     fn restrict_to_direct(&mut self) -> TransportResult<()> {
         self.direct_only = true;
         self.refresh_affinity()

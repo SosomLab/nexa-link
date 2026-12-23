@@ -34,6 +34,8 @@ pub const KEY_DIRECT_WAIT: &str = "path.direct_wait_secs";
 pub const KEY_REPUNCH_GRACE: &str = "path.repunch_grace_secs";
 /// 중계 버퍼 바이트.
 pub const KEY_RELAY_BUF: &str = "relay.buf_bytes";
+/// 이 속도(바이트/초)를 넘게 보내는 스트림을 뒤로 돌린다(0 = 끔).
+pub const KEY_RELAY_BULK: &str = "relay.bulk_bytes_per_sec";
 /// 머리말 대기 초.
 pub const KEY_HEADER_TIMEOUT: &str = "tunnel.header_timeout_secs";
 /// 대상 서비스 연결 대기 초.
@@ -54,6 +56,10 @@ pub const KEY_NET_BIND: &str = "net.bind";
 pub const KEY_NET_RELAY: &str = "net.relay";
 /// 경로 MTU 탐색 전에 쓸 UDP 페이로드 크기.
 pub const KEY_NET_INITIAL_MTU: &str = "net.initial_mtu";
+/// 스트림 하나의 수신 창 바이트(0 = 전송 기본값).
+pub const KEY_STREAM_WINDOW: &str = "quic.stream_window_bytes";
+/// 연결 하나의 송신 창 바이트(0 = 전송 기본값).
+pub const KEY_SEND_WINDOW: &str = "quic.send_window_bytes";
 
 /// 모든 설정 키 — 파일 출력 순서이기도 하다.
 pub const KEYS: &[KeyInfo] = &[
@@ -69,6 +75,11 @@ pub const KEYS: &[KeyInfo] = &[
         about: "seconds to keep local connections open after the direct path is lost",
     },
     KeyInfo { key: KEY_RELAY_BUF, accepts: "1024..=1048576", about: "bytes buffered per direction per stream" },
+    KeyInfo {
+        key: KEY_RELAY_BULK,
+        accepts: "0..=1073741824",
+        about: "a stream sending faster than this many bytes per second is sent after the other streams of the same connection, so small interactive traffic is not stuck behind bulk data (0 = off)",
+    },
     KeyInfo { key: KEY_HEADER_TIMEOUT, accepts: "1..=120", about: "seconds to wait for a tunnel request header" },
     KeyInfo { key: KEY_TARGET_TIMEOUT, accepts: "1..=120", about: "seconds to wait for the local target service" },
         KeyInfo {
@@ -100,6 +111,16 @@ pub const KEYS: &[KeyInfo] = &[
         key: KEY_NET_INITIAL_MTU,
         accepts: "1200..=1452",
         about: "UDP payload size used before path MTU discovery; 1280 lets a 1232-byte RDP UDP packet through from the start, a path that cannot carry it falls back to 1200",
+    },
+        KeyInfo {
+        key: KEY_STREAM_WINDOW,
+        accepts: "0 | 16384..=16777216",
+        about: "per-stream receive window in bytes (0 = transport default, 1.25 MB); smaller keeps less data queued inside the tunnel so input is delayed less behind bulk data and less memory is used, larger allows more throughput on long paths (one stream carries at most this many bytes per round trip)",
+    },
+    KeyInfo {
+        key: KEY_SEND_WINDOW,
+        accepts: "0 | 16384..=134217728",
+        about: "per-connection limit on sent but unacknowledged bytes (0 = transport default, 10 MB)",
     },
     KeyInfo {
         key: KEY_NET_BIND,
@@ -136,8 +157,14 @@ pub struct Settings {
     pub udp_direct_guard: DatagramGuard,
     /// 데이터그램 송신 대기열(바이트).
     pub udp_send_buffer_bytes: usize,
+    /// 대량 스트림으로 보는 속도(바이트/초 · 0 = 끔).
+    pub relay_bulk_bytes_per_sec: u64,
     /// 경로 MTU 탐색 전 UDP 페이로드 크기.
     pub initial_mtu: u16,
+    /// 스트림 수신 창(없으면 전송 기본값).
+    pub stream_window_bytes: Option<u32>,
+    /// 연결 송신 창(없으면 전송 기본값).
+    pub send_window_bytes: Option<u64>,
     /// 기본 로컬 포트가 쓰이는 중일 때 시도할 포트 수.
     pub port_tries: u16,
     /// 끝점 로컬 주소.
@@ -154,6 +181,7 @@ impl Default for Settings {
             direct_wait_secs: tunnel.timers.direct_wait.as_secs(),
             repunch_grace_secs: tunnel.timers.repunch_grace.as_secs(),
             relay_buf_bytes: tunnel.relay.buf_size,
+            relay_bulk_bytes_per_sec: tunnel.relay.bulk_bytes_per_sec,
             header_timeout_secs: tunnel.header_timeout.as_secs(),
             target_connect_timeout_secs: tunnel.target_connect_timeout.as_secs(),
             udp_flow_idle_secs: tunnel.udp_flow_idle.as_secs(),
@@ -161,6 +189,10 @@ impl Default for Settings {
             udp_send_buffer_bytes: 65_536,
             udp_direct_guard: DatagramGuard::Strict,
             initial_mtu: 1280,
+            // 전송 기본값(1.25 MB)보다 작게 — 포화 전송 중에도 터널 안에 덜 쌓이게(A-16 · 실측은
+            // docs/journal 2026-12-24 §16).
+            stream_window_bytes: Some(524_288),
+            send_window_bytes: None,
             port_tries: 10,
             bind: Vec::new(),
             relay: Vec::new(),
@@ -195,6 +227,22 @@ fn number<T: std::str::FromStr + PartialOrd>(value: &str, min: T, max: T) -> Opt
     value.parse::<T>().ok().filter(|n| *n >= min && *n <= max)
 }
 
+/// 창 크기 — `0`은 "전송 기본값"(없음), 그 밖에는 범위 안의 수.
+fn window<T: std::str::FromStr + PartialOrd + Default>(
+    value: &str,
+    min: T,
+    max: T,
+) -> Option<Option<T>> {
+    let n = value.parse::<T>().ok()?;
+    if n == T::default() {
+        Some(None)
+    } else if n >= min && n <= max {
+        Some(Some(n))
+    } else {
+        None
+    }
+}
+
 fn list(value: &str) -> impl Iterator<Item = &str> {
     value
         .split(',')
@@ -215,6 +263,9 @@ impl Settings {
             KEY_DIRECT_WAIT => number(value, 1, 300).map(|v| self.direct_wait_secs = v),
             KEY_REPUNCH_GRACE => number(value, 0, 3600).map(|v| self.repunch_grace_secs = v),
             KEY_RELAY_BUF => number(value, 1024, 1_048_576).map(|v| self.relay_buf_bytes = v),
+            KEY_RELAY_BULK => {
+                number(value, 0, 1_073_741_824_u64).map(|v| self.relay_bulk_bytes_per_sec = v)
+            }
             KEY_HEADER_TIMEOUT => number(value, 1, 120).map(|v| self.header_timeout_secs = v),
             KEY_TARGET_TIMEOUT => {
                 number(value, 1, 120).map(|v| self.target_connect_timeout_secs = v)
@@ -232,6 +283,12 @@ impl Settings {
             }
             KEY_PORT_TRIES => number(value, 1, 100).map(|v| self.port_tries = v),
             KEY_NET_INITIAL_MTU => number(value, 1200, 1452).map(|v| self.initial_mtu = v),
+            KEY_STREAM_WINDOW => {
+                window(value, 16_384, 16_777_216_u32).map(|v| self.stream_window_bytes = v)
+            }
+            KEY_SEND_WINDOW => {
+                window(value, 16_384, 134_217_728_u64).map(|v| self.send_window_bytes = v)
+            }
             KEY_NET_BIND => list(value)
                 .map(|a| a.parse().ok())
                 .collect::<Option<Vec<_>>>()
@@ -290,6 +347,7 @@ impl Settings {
             KEY_DIRECT_WAIT => self.direct_wait_secs.to_string(),
             KEY_REPUNCH_GRACE => self.repunch_grace_secs.to_string(),
             KEY_RELAY_BUF => self.relay_buf_bytes.to_string(),
+            KEY_RELAY_BULK => self.relay_bulk_bytes_per_sec.to_string(),
             KEY_HEADER_TIMEOUT => self.header_timeout_secs.to_string(),
             KEY_TARGET_TIMEOUT => self.target_connect_timeout_secs.to_string(),
             KEY_UDP_IDLE => self.udp_flow_idle_secs.to_string(),
@@ -301,6 +359,8 @@ impl Settings {
             },
             KEY_PORT_TRIES => self.port_tries.to_string(),
             KEY_NET_INITIAL_MTU => self.initial_mtu.to_string(),
+            KEY_STREAM_WINDOW => self.stream_window_bytes.unwrap_or(0).to_string(),
+            KEY_SEND_WINDOW => self.send_window_bytes.unwrap_or(0).to_string(),
             KEY_NET_BIND => self
                 .bind
                 .iter()
@@ -337,6 +397,7 @@ impl Settings {
             },
             relay: RelayConfig {
                 buf_size: self.relay_buf_bytes,
+                bulk_bytes_per_sec: self.relay_bulk_bytes_per_sec,
             },
             header_timeout: Duration::from_secs(self.header_timeout_secs),
             target_connect_timeout: Duration::from_secs(self.target_connect_timeout_secs),
@@ -366,6 +427,7 @@ mod tests {
             direct_wait_secs: 7,
             repunch_grace_secs: 0,
             relay_buf_bytes: 4096,
+            relay_bulk_bytes_per_sec: 131_072,
             header_timeout_secs: 3,
             target_connect_timeout_secs: 9,
             udp_flow_idle_secs: 120,
@@ -373,6 +435,8 @@ mod tests {
             udp_send_buffer_bytes: 8192,
             udp_direct_guard: DatagramGuard::Selected,
             initial_mtu: 1300,
+            stream_window_bytes: Some(262_144),
+            send_window_bytes: None,
             port_tries: 3,
             bind: vec![
                 "127.0.0.1:0".parse().expect("addr"),

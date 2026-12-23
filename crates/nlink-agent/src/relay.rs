@@ -7,14 +7,21 @@
 
 use std::io;
 
+use nlink_core::class::RateMeter;
 use nlink_core::transport::{RecvStream, SendStream, TransportError, TransportErrorKind};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::time::{Duration, Instant};
+
+/// 등급 판정 구간.
+const WINDOW: Duration = Duration::from_millis(RateMeter::WINDOW_MS);
 
 /// 중계 설정.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RelayConfig {
     /// 방향마다 쓰는 버퍼 크기(바이트). 작을수록 터널 안에 덜 쌓인다.
     pub buf_size: usize,
+    /// 초당 이만큼 넘게 보내는 스트림은 같은 연결의 다른 스트림 뒤로 돌린다(A-4). 0이면 끈다.
+    pub bulk_bytes_per_sec: u64,
 }
 
 impl RelayConfig {
@@ -26,6 +33,7 @@ impl Default for RelayConfig {
     fn default() -> Self {
         Self {
             buf_size: Self::DEFAULT_BUF_SIZE,
+            bulk_bytes_per_sec: 0,
         }
     }
 }
@@ -92,11 +100,27 @@ where
         let (to_peer, from_peer) = (&mut to_peer, &mut from_peer);
         let up = async move {
             let mut buf = vec![0u8; size];
+            let mut meter = RateMeter::new(cfg.bulk_bytes_per_sec);
+            let mut window = Instant::now();
             loop {
                 let n = local_rd.read(&mut buf).await?;
                 if n == 0 {
                     send.finish().await?;
                     return Ok::<(), Stop>(());
+                }
+                if meter.enabled() {
+                    // 쓰기 전에 판정한다 — 오래 쉬다 온 작은 쓰기가 앞 등급(Bulk)으로 나가지 않게.
+                    let elapsed = window.elapsed();
+                    if elapsed >= WINDOW {
+                        let before = meter.class();
+                        let ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+                        let now = meter.close_window(ms);
+                        if now != before {
+                            send.set_class(now);
+                        }
+                        window = Instant::now();
+                    }
+                    meter.add(n);
                 }
                 send.write_all(&buf[..n]).await?;
                 *to_peer += n as u64;
@@ -168,7 +192,16 @@ mod tests {
         let ((send, recv), (mut far_send, mut far_recv)) = stream_pair().await;
         let (mut app, agent_side) = duplex(64);
         let (rd, wr) = split(agent_side);
-        let task = tokio::spawn(relay(rd, wr, send, recv, RelayConfig { buf_size: 8 }));
+        let task = tokio::spawn(relay(
+            rd,
+            wr,
+            send,
+            recv,
+            RelayConfig {
+                buf_size: 8,
+                bulk_bytes_per_sec: 0,
+            },
+        ));
 
         app.write_all(b"hello tunnel").await.expect("app write");
         let mut got = [0u8; 12];
@@ -204,7 +237,16 @@ mod tests {
         let ((send, recv), (mut far_send, mut far_recv)) = stream_pair().await;
         let (app, agent_side) = duplex(1024);
         let (rd, wr) = split(agent_side);
-        let task = tokio::spawn(relay(rd, wr, send, recv, RelayConfig { buf_size: 4096 }));
+        let task = tokio::spawn(relay(
+            rd,
+            wr,
+            send,
+            recv,
+            RelayConfig {
+                buf_size: 4096,
+                bulk_bytes_per_sec: 0,
+            },
+        ));
         let (mut app_rd, mut app_wr) = split(app);
 
         // 먼 쪽은 받은 것을 그대로 되돌린다.
