@@ -7,8 +7,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use nlink_agent::tunnel::{
-    bind_loopback_near, forward, proxy as proxy_stream, serve, Audit, ForwardConfig, ServeConfig,
-    StreamReport, TunnelEnd,
+    bind_loopback_near, bind_loopback_udp, forward, proxy as proxy_stream, serve, Audit,
+    ForwardConfig, Listeners, ServeConfig, StreamReport, TunnelEnd,
 };
 use nlink_core::acl::AccessList;
 use nlink_core::id::PeerId;
@@ -58,10 +58,19 @@ impl Audit for ConsoleAudit {
                 o.from_peer,
                 o.end
             ),
-            None => eprintln!(
-                "stream peer={} service={service} reply={reply}",
-                r.peer.short()
-            ),
+            None => match r.datagrams {
+                Some(d) => eprintln!(
+                    "flow peer={} service={service} reply={reply} sent={} received={} dropped={}",
+                    r.peer.short(),
+                    d.sent,
+                    d.received,
+                    d.dropped
+                ),
+                None => eprintln!(
+                    "stream peer={} service={service} reply={reply}",
+                    r.peer.short()
+                ),
+            },
         }
     }
 
@@ -124,6 +133,7 @@ async fn endpoint(home_dir: &Path, settings: &Settings) -> Result<IrohTransport,
     let opts = BindOptions {
         relay_urls: settings.relay.clone(),
         bind_addrs: settings.bind.clone(),
+        datagram_send_buffer: Some(settings.udp_send_buffer_bytes),
     };
     IrohTransport::bind(secret, opts)
         .await
@@ -308,19 +318,48 @@ pub(crate) fn connect(
             .connect(&target)
             .await
             .map_err(|e| e.to_string())?;
-        let listener = bind_loopback_near(first, tries)
-            .await
-            .map_err(|e| format!("local port {first}: {e}"))?;
-        let local = listener.local_addr().map_err(|e| e.to_string())?;
-        println!("forward {local} {service} {peer}");
-        if local.port() != first && first != 0 {
-            eprintln!(
-                "note: local port {first} is in use; using {} instead",
-                local.port()
-            );
+        // TCP: 서비스가 TCP를 쓰면 리스너를 연다.
+        let mut listeners = Listeners::default();
+        let mut udp_port = first;
+        if service.has_tcp() {
+            let listener = bind_loopback_near(first, tries)
+                .await
+                .map_err(|e| format!("local port {first}: {e}"))?;
+            let local = listener.local_addr().map_err(|e| e.to_string())?;
+            println!("forward {local} {service} {peer}");
+            if local.port() != first && first != 0 {
+                eprintln!(
+                    "note: local port {first} is in use; using {} instead",
+                    local.port()
+                );
+            }
+            if let Some(hint) = hint::connect_hint(service, local, crate::platform::OS_KIND) {
+                eprintln!("hint: {hint}");
+            }
+            // 원격 프로그램은 TCP와 같은 번호의 UDP로 말을 건다.
+            udp_port = local.port();
+            listeners.tcp = Some(listener);
         }
-        if let Some(hint) = hint::connect_hint(service, local, crate::platform::OS_KIND) {
-            eprintln!("hint: {hint}");
+        // UDP: 서비스가 UDP도 쓰고 이 연결이 데이터그램을 실을 수 있으면 같은 번호로 연다.
+        // 열지 못해도 TCP가 있으면 계속한다 — 원격 프로그램은 UDP가 안 되면 TCP로 내려간다.
+        if service.udp_port().is_some() {
+            let opened = match conn.max_datagram_size() {
+                Some(_) => bind_loopback_udp(udp_port)
+                    .await
+                    .map_err(|e| format!("local UDP port {udp_port}: {e}")),
+                None => Err("this connection cannot carry datagrams".to_owned()),
+            };
+            match opened {
+                Ok(socket) => {
+                    let local = socket.local_addr().map_err(|e| e.to_string())?;
+                    println!("forward-udp {local} {service} {peer}");
+                    listeners.udp = Some(socket);
+                }
+                Err(e) if listeners.tcp.is_some() => {
+                    eprintln!("note: UDP is off for this session ({e}); TCP only")
+                }
+                Err(e) => return Err(e),
+            }
         }
         let cfg = ForwardConfig {
             service,
@@ -330,7 +369,7 @@ pub(crate) fn connect(
         let conn = Arc::new(conn);
         let forwarded = until_signal(async {
             Err::<(), _>(describe(
-                &forward(Arc::clone(&conn), listener, Arc::new(cfg)).await,
+                &forward(Arc::clone(&conn), listeners, Arc::new(cfg)).await,
             ))
         })
         .await;

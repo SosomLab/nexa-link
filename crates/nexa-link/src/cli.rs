@@ -29,7 +29,7 @@ Common options:
   --relay <url>      rendezvous relay used to find the peer (repeatable; never carries session data)
   -V, --version      print version
 
-Services: rdp, vnc, ssh, tcp:<port>
+Services: rdp, vnc, ssh, tcp:<port>, udp:<port>  (rdp and vnc also carry their UDP side when possible)
 ";
 
 /// 어느 명령에나 붙는 옵션.

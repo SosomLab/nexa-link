@@ -140,13 +140,16 @@ pub trait Connection: Send + Sync {
         &self,
     ) -> impl Future<Output = TransportResult<(Self::Send, Self::Recv)>> + Send;
 
-    /// 데이터그램 하나에 실을 수 있는 최대 바이트(지금 경로 기준 · 변할 수 있다). 데이터그램을 쓸 수 없으면 `None`.
+    /// 데이터그램 하나에 실을 수 있는 최대 바이트. 데이터그램을 쓸 수 없으면 `None`.
+    /// 연결 중에 변한다(경로 MTU 탐색으로 커지고, 경로가 바뀌면 줄 수 있다) — 값을 붙잡아 두지 않는다.
     fn max_datagram_size(&self) -> Option<usize>;
 
     /// 데이터그램을 보낸다 — 기다리지 않는다. 재전송 · 순서 보장이 없고, 밀리면 **오래된 것부터** 버린다
     /// (낡은 화면 조각을 늦게 전하느니 새것을 보낸다 — DR-12).
     ///
     /// `direct_only`면 직접 경로로 보낼 수 있을 때만 보낸다. 릴레이로는 절대 넘기지 않고 `NoDirectPath`로 버린다.
+    /// 전송이 데이터그램의 경로를 고를 수 없으면, 릴레이 경로가 열려 있는 동안은 직접 경로가 있어도 버릴 수 있다
+    /// (덜 보내는 것은 허용 · 릴레이로 새는 것은 불허).
     fn send_datagram(&self, data: &[u8], direct_only: bool) -> Result<(), DatagramError>;
 
     /// 상대가 보낸 데이터그램을 하나 받는다. 연결이 닫히면 오류.

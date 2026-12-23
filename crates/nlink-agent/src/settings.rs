@@ -38,6 +38,10 @@ pub const KEY_RELAY_BUF: &str = "relay.buf_bytes";
 pub const KEY_HEADER_TIMEOUT: &str = "tunnel.header_timeout_secs";
 /// 대상 서비스 연결 대기 초.
 pub const KEY_TARGET_TIMEOUT: &str = "tunnel.target_connect_timeout_secs";
+/// UDP 흐름을 닫는 유휴 초.
+pub const KEY_UDP_IDLE: &str = "udp.flow_idle_secs";
+/// 데이터그램 송신 대기열 바이트.
+pub const KEY_UDP_SEND_BUF: &str = "udp.send_buffer_bytes";
 /// 기본 로컬 포트가 쓰이는 중일 때 옮겨 볼 포트 수.
 pub const KEY_PORT_TRIES: &str = "local.port_tries";
 /// 터널 끝점을 묶을 로컬 UDP 주소 목록.
@@ -61,6 +65,16 @@ pub const KEYS: &[KeyInfo] = &[
     KeyInfo { key: KEY_RELAY_BUF, accepts: "1024..=1048576", about: "bytes buffered per direction per stream" },
     KeyInfo { key: KEY_HEADER_TIMEOUT, accepts: "1..=120", about: "seconds to wait for a tunnel request header" },
     KeyInfo { key: KEY_TARGET_TIMEOUT, accepts: "1..=120", about: "seconds to wait for the local target service" },
+    KeyInfo {
+        key: KEY_UDP_IDLE,
+        accepts: "5..=3600",
+        about: "seconds of silence after which a UDP flow is closed",
+    },
+    KeyInfo {
+        key: KEY_UDP_SEND_BUF,
+        accepts: "4096..=4194304",
+        about: "datagram send queue in bytes; when it is full the oldest datagrams are dropped (small = fresher)",
+    },
     KeyInfo {
         key: KEY_PORT_TRIES,
         accepts: "1..=100",
@@ -93,6 +107,10 @@ pub struct Settings {
     pub header_timeout_secs: u64,
     /// 대상 연결 대기(초).
     pub target_connect_timeout_secs: u64,
+    /// UDP 흐름 유휴(초).
+    pub udp_flow_idle_secs: u64,
+    /// 데이터그램 송신 대기열(바이트).
+    pub udp_send_buffer_bytes: usize,
     /// 기본 로컬 포트가 쓰이는 중일 때 시도할 포트 수.
     pub port_tries: u16,
     /// 끝점 로컬 주소.
@@ -111,6 +129,8 @@ impl Default for Settings {
             relay_buf_bytes: tunnel.relay.buf_size,
             header_timeout_secs: tunnel.header_timeout.as_secs(),
             target_connect_timeout_secs: tunnel.target_connect_timeout.as_secs(),
+            udp_flow_idle_secs: tunnel.udp_flow_idle.as_secs(),
+            udp_send_buffer_bytes: 65_536,
             port_tries: 10,
             bind: Vec::new(),
             relay: Vec::new(),
@@ -168,6 +188,10 @@ impl Settings {
             KEY_HEADER_TIMEOUT => number(value, 1, 120).map(|v| self.header_timeout_secs = v),
             KEY_TARGET_TIMEOUT => {
                 number(value, 1, 120).map(|v| self.target_connect_timeout_secs = v)
+            }
+            KEY_UDP_IDLE => number(value, 5, 3600).map(|v| self.udp_flow_idle_secs = v),
+            KEY_UDP_SEND_BUF => {
+                number(value, 4096, 4_194_304).map(|v| self.udp_send_buffer_bytes = v)
             }
             KEY_PORT_TRIES => number(value, 1, 100).map(|v| self.port_tries = v),
             KEY_NET_BIND => list(value)
@@ -230,6 +254,8 @@ impl Settings {
             KEY_RELAY_BUF => self.relay_buf_bytes.to_string(),
             KEY_HEADER_TIMEOUT => self.header_timeout_secs.to_string(),
             KEY_TARGET_TIMEOUT => self.target_connect_timeout_secs.to_string(),
+            KEY_UDP_IDLE => self.udp_flow_idle_secs.to_string(),
+            KEY_UDP_SEND_BUF => self.udp_send_buffer_bytes.to_string(),
             KEY_PORT_TRIES => self.port_tries.to_string(),
             KEY_NET_BIND => self
                 .bind
@@ -270,6 +296,7 @@ impl Settings {
             },
             header_timeout: Duration::from_secs(self.header_timeout_secs),
             target_connect_timeout: Duration::from_secs(self.target_connect_timeout_secs),
+            udp_flow_idle: Duration::from_secs(self.udp_flow_idle_secs),
         }
     }
 }
@@ -296,6 +323,8 @@ mod tests {
             relay_buf_bytes: 4096,
             header_timeout_secs: 3,
             target_connect_timeout_secs: 9,
+            udp_flow_idle_secs: 120,
+            udp_send_buffer_bytes: 8192,
             port_tries: 3,
             bind: vec![
                 "127.0.0.1:0".parse().expect("addr"),

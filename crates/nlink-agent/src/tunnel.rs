@@ -18,13 +18,19 @@ use nlink_core::id::PeerId;
 use nlink_core::policy::{decide, Action, EndReason, PathPolicy, PathTimers, Phase, Route};
 use nlink_core::service::Service;
 use nlink_core::transport::{Connection, RecvStream, SendStream, Transport, TransportError};
-use nlink_core::wire::{Kind, Reply, Request, WireError, MAX_REQUEST_LEN, RESPONSE_LEN};
+use nlink_core::wire::{
+    Kind, Reply, Request, WireError, FLOW_ID_LEN, MAX_REQUEST_LEN, RESPONSE_LEN,
+};
 use tokio::io::AsyncWriteExt;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout, Instant};
 
 use crate::relay::{relay, RelayConfig, RelayOutcome};
+use crate::udp::{self, FlowStats};
+
+/// 요청을 읽는 버퍼 — 머리말 최대 길이 + 데이터그램 요청의 흐름 번호.
+const REQUEST_BUF: usize = MAX_REQUEST_LEN + FLOW_ID_LEN;
 
 /// 양쪽이 함께 쓰는 터널 설정.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +45,8 @@ pub struct TunnelConfig {
     pub header_timeout: Duration,
     /// 이 PC의 대상 서비스에 붙을 때 기다리는 시간(제공 측).
     pub target_connect_timeout: Duration,
+    /// UDP 흐름이 이만큼 조용하면 닫는다(양쪽).
+    pub udp_flow_idle: Duration,
 }
 
 impl Default for TunnelConfig {
@@ -49,6 +57,7 @@ impl Default for TunnelConfig {
             relay: RelayConfig::default(),
             header_timeout: Duration::from_secs(10),
             target_connect_timeout: Duration::from_secs(5),
+            udp_flow_idle: Duration::from_secs(60),
         }
     }
 }
@@ -62,8 +71,10 @@ pub struct StreamReport {
     pub service: Option<Service>,
     /// 응답 결과(응답을 주고받기 전에 끊겼으면 없음).
     pub reply: Option<Reply>,
-    /// 중계 결과(중계까지 갔을 때).
+    /// 중계 결과(TCP 스트림이 중계까지 갔을 때).
     pub outcome: Option<RelayOutcome>,
+    /// 데이터그램 통계(UDP 흐름이었을 때).
+    pub datagrams: Option<FlowStats>,
 }
 
 /// 터널에서 일어난 일을 받는 쪽(로그 · 화면). 기본 구현은 아무것도 하지 않는다.
@@ -242,16 +253,23 @@ where
     C::Send: 'static,
     C::Recv: 'static,
 {
+    let conn = Arc::new(conn);
     let peer = conn.peer();
+    let flows = Arc::new(udp::ServerFlows::default());
     let mut streams = JoinSet::new();
-    let watchdog = watch_path(&conn, &cfg.tunnel, cfg.audit.as_ref());
+    let watchdog = watch_path(conn.as_ref(), &cfg.tunnel, cfg.audit.as_ref());
     tokio::pin!(watchdog);
     loop {
         tokio::select! {
             accepted = conn.accept_stream() => match accepted {
                 Ok((send, recv)) => {
-                    streams.spawn(serve_stream(peer, send, recv, Arc::clone(&cfg)));
+                    streams.spawn(serve_stream(peer, Arc::clone(&conn), Arc::clone(&flows), send, recv, Arc::clone(&cfg)));
                 }
+                Err(_) => break,
+            },
+            // 들어온 데이터그램을 흐름의 로컬 소켓으로 곧바로 넘긴다(쌓아 두지 않는다).
+            datagram = conn.recv_datagram() => match datagram {
+                Ok(frame) => flows.deliver(&frame),
                 Err(_) => break,
             },
             _ = &mut watchdog => {
@@ -265,19 +283,40 @@ where
     while streams.join_next().await.is_some() {}
 }
 
-/// 머리말을 읽는다. 돌려주는 것 = 요청과, 머리말 뒤에 함께 읽힌 바이트 범위.
+/// 읽어 낸 요청 — 요청과, 머리말 뒤에 함께 읽힌 바이트의 범위(`used..filled`).
+#[derive(Clone, Copy)]
+struct Parsed {
+    req: Request,
+    used: usize,
+    filled: usize,
+}
+
+/// 머리말을 읽는다. 실패하면 보낼 응답(응답조차 못 하면 `None`).
 async fn read_request<R: RecvStream>(
     recv: &mut R,
-    buf: &mut [u8; MAX_REQUEST_LEN],
-) -> Result<(Request, usize, usize), Option<Reply>> {
+    buf: &mut [u8; REQUEST_BUF],
+) -> Result<Parsed, Option<Reply>> {
     let mut filled = 0;
     loop {
-        match Request::decode(&buf[..filled]) {
-            Ok(Some((req, used))) => return Ok((req, used, filled)),
-            Ok(None) if filled < buf.len() => {}
+        match Request::decode(&buf[..filled.min(MAX_REQUEST_LEN)]) {
+            Ok(Some((req, used))) => {
+                // 데이터그램 요청은 머리말 뒤의 흐름 번호까지 받아야 다 온 것이다.
+                let need = if req.kind == Kind::Datagram {
+                    used + FLOW_ID_LEN
+                } else {
+                    used
+                };
+                if filled >= need {
+                    return Ok(Parsed { req, used, filled });
+                }
+            }
+            Ok(None) if filled < MAX_REQUEST_LEN => {}
             Ok(None) => return Err(Some(Reply::BadRequest)),
             Err(WireError::BadVersion(_)) => return Err(Some(Reply::Unsupported)),
             Err(_) => return Err(Some(Reply::BadRequest)),
+        }
+        if filled == buf.len() {
+            return Err(Some(Reply::BadRequest));
         }
         match recv.read(&mut buf[filled..]).await {
             Ok(0) | Err(_) => return Err(None),
@@ -286,76 +325,124 @@ async fn read_request<R: RecvStream>(
     }
 }
 
-async fn serve_stream<S, R>(peer: PeerId, mut send: S, mut recv: R, cfg: Arc<ServeConfig>)
-where
-    S: SendStream,
-    R: RecvStream,
-{
+/// 거절 응답을 보내고 스트림을 닫는다(응답이 `None`이면 그냥 끊는다).
+async fn refuse<S: SendStream, R: RecvStream>(send: &mut S, recv: &mut R, reply: Option<Reply>) {
+    match reply {
+        Some(reply) => {
+            if send.write_all(&reply.encode()).await.is_ok() {
+                let _ = send.finish().await;
+            }
+        }
+        None => send.reset(),
+    }
+    recv.stop();
+}
+
+async fn serve_stream<C: Connection>(
+    peer: PeerId,
+    conn: Arc<C>,
+    flows: Arc<udp::ServerFlows>,
+    mut send: C::Send,
+    mut recv: C::Recv,
+    cfg: Arc<ServeConfig>,
+) {
     let mut report = StreamReport {
         peer,
         service: None,
         reply: None,
         outcome: None,
+        datagrams: None,
     };
     // direct-only: 응답까지 포함해 이 스트림의 모든 바이트를 직접 경로에 묶는다.
     let pinned = send.restrict_to_direct().is_ok();
 
-    let mut buf = [0u8; MAX_REQUEST_LEN];
-    let parsed = timeout(cfg.tunnel.header_timeout, read_request(&mut recv, &mut buf)).await;
-    let refusal = match parsed {
-        Err(_) => Some(None),
-        Ok(Err(reply)) => Some(reply),
-        Ok(Ok((req, _, _))) => {
-            report.service = Some(req.service);
-            if !pinned {
-                Some(Some(Reply::Unavailable))
-            } else if req.kind != Kind::Stream || !req.service.has_tcp() {
-                Some(Some(Reply::Unsupported))
-            } else if cfg.acl.decide(&peer, req.service) != Decision::Allow {
-                Some(Some(Reply::Denied))
-            } else {
-                None
-            }
-        }
+    let mut buf = [0u8; REQUEST_BUF];
+    let parsed = match timeout(cfg.tunnel.header_timeout, read_request(&mut recv, &mut buf)).await {
+        Ok(Ok(parsed)) => Ok(parsed),
+        Ok(Err(reply)) => Err(reply),
+        Err(_) => Err(None),
     };
-    let target = match (refusal, parsed) {
-        (None, Ok(Ok((req, used, filled)))) => {
-            let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), req.service.target_port());
-            match timeout(cfg.tunnel.target_connect_timeout, TcpStream::connect(addr)).await {
-                Ok(Ok(tcp)) => Ok((tcp, used, filled)),
-                _ => Err(Some(Reply::Unavailable)),
-            }
+    // 판정 순서: 전송 보장 → 허용 목록 → 이 서비스가 그 종류로 열리는가.
+    // 허용되지 않은 상대에게는 "그 서비스가 그 종류를 지원하는지"조차 알려 주지 않는다.
+    let checked = parsed.and_then(|p| {
+        report.service = Some(p.req.service);
+        if !pinned {
+            Err(Some(Reply::Unavailable))
+        } else if cfg.acl.decide(&peer, p.req.service) != Decision::Allow {
+            Err(Some(Reply::Denied))
+        } else {
+            Ok(p)
         }
-        (Some(reply), _) => Err(reply),
-        (None, _) => Err(None),
-    };
-    match target {
+    });
+    match checked {
         Err(reply) => {
             report.reply = reply;
-            if let Some(reply) = reply {
-                if send.write_all(&reply.encode()).await.is_ok() {
-                    let _ = send.finish().await;
-                }
-            } else {
-                send.reset();
-            }
-            recv.stop();
+            refuse(&mut send, &mut recv, reply).await;
         }
-        Ok((mut tcp, used, filled)) => {
-            report.reply = Some(Reply::Ok);
-            // 작은 쓰기를 모으지 않는다(A-1). 실패해도 동작은 한다.
-            let _ = tcp.set_nodelay(true);
-            let early = send.write_all(&Reply::Ok.encode()).await.is_ok()
-                && (used == filled || tcp.write_all(&buf[used..filled]).await.is_ok());
-            if early {
-                let (rd, wr) = tcp.into_split();
-                let mut out = relay(rd, wr, send, recv, cfg.tunnel.relay).await;
-                out.from_peer += (filled - used) as u64;
-                report.outcome = Some(out);
-            } else {
-                send.reset();
-                recv.stop();
+        Ok(p) if p.req.kind == Kind::Stream && p.req.service.has_tcp() => {
+            let addr =
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), p.req.service.target_port());
+            match timeout(cfg.tunnel.target_connect_timeout, TcpStream::connect(addr)).await {
+                Ok(Ok(mut tcp)) => {
+                    report.reply = Some(Reply::Ok);
+                    // 작은 쓰기를 모으지 않는다(A-1). 실패해도 동작은 한다.
+                    let _ = tcp.set_nodelay(true);
+                    let early = &buf[p.used..p.filled];
+                    let started = send.write_all(&Reply::Ok.encode()).await.is_ok()
+                        && (early.is_empty() || tcp.write_all(early).await.is_ok());
+                    if started {
+                        let (rd, wr) = tcp.into_split();
+                        let mut out = relay(rd, wr, send, recv, cfg.tunnel.relay).await;
+                        out.from_peer += early.len() as u64;
+                        report.outcome = Some(out);
+                    } else {
+                        send.reset();
+                        recv.stop();
+                    }
+                }
+                _ => {
+                    report.reply = Some(Reply::Unavailable);
+                    refuse(&mut send, &mut recv, Some(Reply::Unavailable)).await;
+                }
             }
+        }
+        Ok(p) if p.req.kind == Kind::Datagram => {
+            let flow = buf[p.used..]
+                .first_chunk::<FLOW_ID_LEN>()
+                .map(|b| u32::from_be_bytes(*b));
+            let opened = match (flow, p.req.service.udp_port(), conn.max_datagram_size()) {
+                (Some(flow), Some(port), Some(_)) => {
+                    flows.open(flow, port).await.map(|entry| (flow, entry))
+                }
+                _ => Err(Reply::Unsupported),
+            };
+            match opened {
+                Ok((flow, entry)) => {
+                    report.reply = Some(Reply::Ok);
+                    if send.write_all(&Reply::Ok.encode()).await.is_ok() {
+                        let stats = udp::serve_flow(
+                            conn.as_ref(),
+                            flow,
+                            &entry,
+                            &mut recv,
+                            cfg.tunnel.udp_flow_idle,
+                        )
+                        .await;
+                        report.datagrams = Some(stats);
+                    }
+                    flows.close(flow);
+                    let _ = send.finish().await;
+                    recv.stop();
+                }
+                Err(reply) => {
+                    report.reply = Some(reply);
+                    refuse(&mut send, &mut recv, Some(reply)).await;
+                }
+            }
+        }
+        Ok(_) => {
+            report.reply = Some(Reply::Unsupported);
+            refuse(&mut send, &mut recv, Some(Reply::Unsupported)).await;
         }
     }
     cfg.audit.stream_closed(&report);
@@ -374,10 +461,25 @@ pub struct ForwardConfig {
     pub audit: Arc<dyn Audit>,
 }
 
-/// `listener`로 들어오는 로컬 연결을 `conn` 너머의 서비스로 잇는다. 경로 정책이 끝내거나 연결이 닫힐 때까지 돈다.
+/// 접속 측이 로컬에서 받는 자리. 둘 다 loopback에 묶여 있어야 한다.
+#[derive(Debug, Default)]
+pub struct Listeners {
+    /// TCP 연결을 받는 리스너([`bind_loopback`]).
+    pub tcp: Option<TcpListener>,
+    /// UDP 흐름을 받는 소켓([`bind_loopback_udp`]) — 서비스가 UDP를 쓰고 전송이 데이터그램을 지원할 때만.
+    pub udp: Option<UdpSocket>,
+}
+
+/// loopback(127.0.0.1)에만 묶인 UDP 소켓을 연다. `port` 0이면 빈 포트.
+pub async fn bind_loopback_udp(port: u16) -> io::Result<UdpSocket> {
+    UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)).await
+}
+
+/// `listeners`로 들어오는 로컬 연결 · UDP 흐름을 `conn` 너머의 서비스로 잇는다.
+/// 경로 정책이 끝내거나 연결이 닫힐 때까지 돈다.
 ///
-/// 리스너는 loopback에 묶여 있어야 한다([`bind_loopback`]). 아니면 받지 않고 끝낸다.
-pub async fn forward<C>(conn: Arc<C>, listener: TcpListener, cfg: Arc<ForwardConfig>) -> TunnelEnd
+/// 받는 자리는 loopback에 묶여 있어야 한다. 아니면 받지 않고 끝낸다.
+pub async fn forward<C>(conn: Arc<C>, listeners: Listeners, cfg: Arc<ForwardConfig>) -> TunnelEnd
 where
     C: Connection + 'static,
     C::Send: 'static,
@@ -386,17 +488,31 @@ where
     if let Err(end) = check_policy(cfg.tunnel.policy) {
         return end;
     }
-    match listener.local_addr() {
-        Ok(addr) if is_loopback(&addr) => {}
-        Ok(_) => return TunnelEnd::NotLoopback,
-        Err(e) => return TunnelEnd::Listener(e.kind()),
+    let addrs = [
+        listeners.tcp.as_ref().map(TcpListener::local_addr),
+        listeners.udp.as_ref().map(UdpSocket::local_addr),
+    ];
+    for addr in addrs.into_iter().flatten() {
+        match addr {
+            Ok(addr) if is_loopback(&addr) => {}
+            Ok(_) => return TunnelEnd::NotLoopback,
+            Err(e) => return TunnelEnd::Listener(e.kind()),
+        }
     }
+    let Listeners { tcp, udp } = listeners;
     let mut streams = JoinSet::new();
     let watchdog = watch_path(conn.as_ref(), &cfg.tunnel, cfg.audit.as_ref());
     tokio::pin!(watchdog);
+    let udp_flows = async {
+        match udp {
+            Some(socket) => udp::forward_flows(Arc::clone(&conn), socket, &cfg).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::pin!(udp_flows);
     let end = loop {
         tokio::select! {
-            accepted = listener.accept() => match accepted {
+            accepted = accept_or_wait(tcp.as_ref()) => match accepted {
                 Ok((tcp, from)) => {
                     // loopback 리스너라 밖에서 올 수 없지만, 판정은 한 번 더 한다.
                     if is_loopback(&from) {
@@ -405,6 +521,7 @@ where
                 }
                 Err(e) => break TunnelEnd::Listener(e.kind()),
             },
+            end = &mut udp_flows => break end,
             end = &mut watchdog => break end,
             Some(_) = streams.join_next(), if !streams.is_empty() => {}
         }
@@ -413,19 +530,27 @@ where
     end
 }
 
-/// 스트림을 열어 서비스를 요청한다. 열렸으면 스트림을, 아니면 받은 응답(없으면 `None`)을 돌려준다.
-async fn open_service<C: Connection>(
+/// TCP 리스너가 있으면 연결을 받고, 없으면 영원히 기다린다(UDP만 받는 서비스).
+async fn accept_or_wait(listener: Option<&TcpListener>) -> io::Result<(TcpStream, SocketAddr)> {
+    match listener {
+        Some(listener) => listener.accept().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// 스트림을 열어 서비스를 요청한다. `extra`는 머리말 뒤에 붙여 보낼 바이트(데이터그램 요청의 흐름 번호).
+/// 열렸으면 스트림을, 아니면 받은 응답(없으면 `None`)을 돌려준다.
+pub(crate) async fn open_service<C: Connection>(
     conn: &C,
-    service: Service,
+    request: Request,
+    extra: &[u8],
 ) -> Result<(C::Send, C::Recv), Option<Reply>> {
     let (mut send, mut recv) = conn.open_stream().await.map_err(|_| None)?;
     let asked = async {
         send.restrict_to_direct().ok()?;
-        let req = Request {
-            kind: Kind::Stream,
-            service,
-        };
-        send.write_all(&req.encode()).await.ok()?;
+        let mut head = request.encode();
+        head.extend_from_slice(extra);
+        send.write_all(&head).await.ok()?;
         let mut buf = [0u8; RESPONSE_LEN];
         let mut filled = 0;
         while filled < buf.len() {
@@ -446,15 +571,23 @@ async fn open_service<C: Connection>(
     }
 }
 
+fn stream_request(service: Service) -> Request {
+    Request {
+        kind: Kind::Stream,
+        service,
+    }
+}
+
 async fn forward_stream<C: Connection>(tcp: TcpStream, conn: Arc<C>, cfg: Arc<ForwardConfig>) {
     let mut report = StreamReport {
         peer: conn.peer(),
         service: Some(cfg.service),
         reply: None,
         outcome: None,
+        datagrams: None,
     };
     let _ = tcp.set_nodelay(true);
-    match open_service(conn.as_ref(), cfg.service).await {
+    match open_service(conn.as_ref(), stream_request(cfg.service), &[]).await {
         Ok((send, recv)) => {
             report.reply = Some(Reply::Ok);
             let (rd, wr) = tcp.into_split();
@@ -486,9 +619,10 @@ where
         service: Some(cfg.service),
         reply: None,
         outcome: None,
+        datagrams: None,
     };
     let work = async {
-        match open_service(conn.as_ref(), cfg.service).await {
+        match open_service(conn.as_ref(), stream_request(cfg.service), &[]).await {
             Ok((send, recv)) => {
                 report.reply = Some(Reply::Ok);
                 let out = relay(local_rd, local_wr, send, recv, cfg.tunnel.relay).await;
@@ -607,7 +741,11 @@ mod tests {
             tunnel,
             audit: fwd_log.clone(),
         });
-        let fwd = tokio::spawn(forward(Arc::clone(&conn), listener, fcfg));
+        let listeners = Listeners {
+            tcp: Some(listener),
+            udp: None,
+        };
+        let fwd = tokio::spawn(forward(Arc::clone(&conn), listeners, fcfg));
         Rig {
             conn,
             local_port,
@@ -792,11 +930,13 @@ mod tests {
             .await
             .expect("connect");
 
-        let datagram = Request {
+        // 데이터그램 요청은 머리말 뒤에 흐름 번호가 붙는다. ssh는 UDP를 쓰지 않는 서비스다.
+        let mut datagram = Request {
             kind: Kind::Datagram,
             service: Service::Ssh,
         }
         .encode();
+        datagram.extend_from_slice(&7u32.to_be_bytes());
         // UDP 전용 서비스는 TCP 스트림으로 열 수 없다(허용 목록에 있어도).
         let udp_as_stream = Request {
             kind: Kind::Stream,

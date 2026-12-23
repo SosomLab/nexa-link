@@ -425,3 +425,98 @@ fn allow_list_file_pairs_devices_and_expose_honours_it() {
     let (_conn, local) = connect(&home_a, &id_b, &service, &addr);
     assert_eq!(refused_bytes(&local, b"paired?"), 0);
 }
+
+/// 받은 것을 보낸 곳으로 되돌리는 로컬 UDP 서비스.
+fn udp_echo_service() -> u16 {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind udp echo");
+    let port = socket.local_addr().expect("addr").port();
+    std::thread::spawn(move || {
+        let mut buf = vec![0u8; 65_536];
+        while let Ok((n, from)) = socket.recv_from(&mut buf) {
+            let _ = socket.send_to(&buf[..n], from);
+        }
+    });
+    port
+}
+
+#[test]
+fn two_agents_carry_udp_datagrams_both_ways() {
+    let (home_a, home_b) = (TempHome::new("ua"), TempHome::new("ub"));
+    let (id_a, id_b) = (agent_id(&home_a), agent_id(&home_b));
+    let port = udp_echo_service();
+    let service = format!("udp:{port}");
+    run_ok(&["allow", &id_a, &service, "--home", home_b.path()]);
+    let mut exposer = Agent::spawn(&["expose", "--home", home_b.path(), "--bind", "127.0.0.1:0"]);
+    let mut seen = Vec::new();
+    exposer.wait_line("ready", &mut seen);
+    let addr = seen
+        .iter()
+        .find_map(|l| l.strip_prefix("listen "))
+        .expect("listen line")
+        .to_owned();
+
+    let mut conn = Agent::spawn(&[
+        "connect",
+        &id_b,
+        &service,
+        "--port",
+        "0",
+        "--addr",
+        &addr,
+        "--home",
+        home_a.path(),
+        "--bind",
+        "127.0.0.1:0",
+    ]);
+    let line = conn.wait_line("forward-udp ", &mut Vec::new());
+    let local = line
+        .split(' ')
+        .next()
+        .expect("forward-udp address")
+        .to_owned();
+    assert!(
+        local.starts_with("127.0.0.1:"),
+        "local UDP socket must be loopback: {local}"
+    );
+
+    let app = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind app");
+    app.connect(&local).expect("connect app");
+    app.set_read_timeout(Some(STEP)).expect("timeout");
+    let mut buf = vec![0u8; 65_536];
+    // 작은 것 · RDP UDP가 쓰는 크기(1232바이트) 모두 그대로 돌아온다.
+    for (i, size) in [1usize, 64, 500, 1232, 1232, 64].into_iter().enumerate() {
+        let payload: Vec<u8> = (0..size).map(|b| (b + i) as u8).collect();
+        app.send(&payload).expect("send");
+        let n = app
+            .recv(&mut buf)
+            .unwrap_or_else(|e| panic!("no echo for datagram {i} ({size} bytes): {e}"));
+        assert_eq!(&buf[..n], &payload[..], "datagram {i}");
+    }
+
+    // 허용 목록에 없는 UDP 서비스는 열리지 않는다(같은 번호의 TCP도 마찬가지).
+    let other = format!("udp:{}", udp_echo_service());
+    let mut refused = Agent::spawn(&[
+        "connect",
+        &id_b,
+        &other,
+        "--port",
+        "0",
+        "--addr",
+        &addr,
+        "--home",
+        home_a.path(),
+        "--bind",
+        "127.0.0.1:0",
+    ]);
+    let line = refused.wait_line("forward-udp ", &mut Vec::new());
+    let app2 = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind app");
+    app2.connect(line.split(' ').next().expect("address"))
+        .expect("connect app");
+    app2.set_read_timeout(Some(Duration::from_millis(500)))
+        .expect("timeout");
+    app2.send(b"let me in").expect("send");
+    assert!(
+        app2.recv(&mut buf).is_err(),
+        "a refused flow must carry nothing"
+    );
+}

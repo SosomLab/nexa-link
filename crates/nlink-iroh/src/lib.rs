@@ -6,6 +6,8 @@
 //! - 연결 협상 이름(ALPN) = [`nlink_core::wire::ALPN`].
 //! - 직접 경로 고정: noq의 스트림 경로 고정(`StreamAffinity::Sticky` / `Block`)으로
 //!   [`SendStream::restrict_to_direct`]를 구현한다.
+//! - 데이터그램: QUIC 데이터그램(RFC 9221). noq는 데이터그램에 경로 고정 수단이 없어
+//!   `direct_only` 송신은 "열린 경로가 전부 직접(IP) 경로일 때만" 보낸다([`direct_only_allows`]).
 
 use core::future::{poll_fn, Future};
 use core::pin::pin;
@@ -15,7 +17,7 @@ use std::net::SocketAddr;
 use futures_core::Stream;
 use iroh::endpoint::{
     presets, ConnectError, ConnectWithOptsError, ConnectingError, ConnectionError, PathId,
-    ReadError, StoppedError, VarInt, WriteError,
+    QuicTransportConfig, ReadError, SendDatagramError, StoppedError, VarInt, WriteError,
 };
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, RelayUrl, SecretKey, TransportAddr};
 use nlink_core::id::PeerId;
@@ -37,6 +39,13 @@ pub struct BindOptions {
     pub relay_urls: Vec<String>,
     /// 묶을 UDP 소켓 주소. 비어 있으면 iroh 기본(IPv4 · IPv6 임의 주소 · 임의 포트).
     pub bind_addrs: Vec<SocketAddr>,
+    /// 데이터그램 송신 버퍼(바이트 · 대기열의 데이터그램 본문 + 항목당 부대 비용의 합). 가득 차면 새 것을
+    /// 넣을 자리가 날 때까지 **가장 오래된 것부터** 버린다. `None` = 라이브러리 기본(noq 1 MiB ·
+    /// `noq-proto` `config/transport.rs`의 `TransportConfig::default`). 대화형(RDP UDP)에는 작게
+    /// (예: 수십 KiB) 두어 밀렸을 때 낡은 조각이 쌓이지 않게 한다. 값이 한 데이터그램보다 작으면 그보다
+    /// 큰 데이터그램은 `TooLarge`가 된다. 끝점 단위 설정이다(iroh `QuicTransportConfigBuilder::
+    /// datagram_send_buffer_size` → `Endpoint::builder().transport_config`).
+    pub datagram_send_buffer: Option<usize>,
 }
 
 /// 새 32바이트 비밀키를 만든다(운영체제 난수). 저장은 호출자 몫이다.
@@ -53,6 +62,8 @@ pub fn peer_id_of(secret: &[u8; 32]) -> PeerId {
 #[derive(Debug, Clone)]
 pub struct IrohTransport {
     ep: Endpoint,
+    /// 데이터그램 송신 버퍼 크기(설정했을 때만) — `max_datagram_size`의 상한에 쓴다.
+    datagram_send_buffer: Option<usize>,
 }
 
 impl IrohTransport {
@@ -73,6 +84,13 @@ impl IrohTransport {
             .secret_key(SecretKey::from_bytes(&secret))
             .alpns(vec![nlink_core::wire::ALPN.to_vec()])
             .relay_mode(relay_mode);
+        if let Some(size) = opts.datagram_send_buffer {
+            // iroh 기본 전송 설정(홀펀칭 · 멀티패스용 조정 포함)에서 시작해 이 값만 바꾼다.
+            let cfg = QuicTransportConfig::builder()
+                .datagram_send_buffer_size(size)
+                .build();
+            builder = builder.transport_config(cfg);
+        }
         if !opts.bind_addrs.is_empty() {
             builder = builder.clear_ip_transports();
             for a in opts.bind_addrs {
@@ -85,7 +103,10 @@ impl IrohTransport {
             .bind()
             .await
             .map_err(|_| other("endpoint bind failed"))?;
-        Ok(Self { ep })
+        Ok(Self {
+            ep,
+            datagram_send_buffer: opts.datagram_send_buffer,
+        })
     }
 }
 
@@ -128,7 +149,7 @@ impl Transport for IrohTransport {
                 .connect(EndpointAddr::from_parts(id, addrs), nlink_core::wire::ALPN)
                 .await
                 .map_err(map_connect)?;
-            Ok(IrohConnection::new(conn))
+            Ok(IrohConnection::new(conn, self.datagram_send_buffer))
         }
     }
 
@@ -138,7 +159,7 @@ impl Transport for IrohTransport {
                 TransportError::new(TransportErrorKind::Closed, "endpoint closed")
             })?;
         let conn = incoming.await.map_err(map_connecting)?;
-        Ok(IrohConnection::new(conn))
+        Ok(IrohConnection::new(conn, self.datagram_send_buffer))
     }
 
     fn close(&self) -> impl Future<Output = ()> + Send {
@@ -150,12 +171,46 @@ impl Transport for IrohTransport {
 #[derive(Debug, Clone)]
 pub struct IrohConnection {
     conn: iroh::endpoint::Connection,
+    /// 데이터그램 송신 버퍼 크기(설정했을 때만).
+    datagram_send_buffer: Option<usize>,
 }
 
 impl IrohConnection {
-    fn new(conn: iroh::endpoint::Connection) -> Self {
-        Self { conn }
+    fn new(conn: iroh::endpoint::Connection, datagram_send_buffer: Option<usize>) -> Self {
+        Self {
+            conn,
+            datagram_send_buffer,
+        }
     }
+}
+
+/// `direct_only` 데이터그램을 지금 보내도 되는지 — 열린 경로가 하나 이상이고 **전부** 직접(IP) 경로일 때만.
+///
+/// 근거(iroh 1.7 · noq 1.7 소스):
+/// - noq의 데이터그램 대기열은 연결 하나에 하나다. 경로를 고르는 인자 · 설정이 없고(스트림의
+///   `StreamAffinity` 같은 것이 없다), 패킷을 짓는 경로가 데이터를 실어도 되면 그 경로로 나간다
+///   (`noq-proto` `connection/mod.rs`의 DATAGRAM 프레임 쓰기 · `scheduling_info`).
+/// - 어느 경로가 데이터를 싣는지는 경로 상태(Available / Backup)로 정해지고, iroh가 선택 경로를
+///   Available · 나머지를 Backup으로 바꾼다. Backup도 검증된 Available 경로가 없으면(직접 경로가
+///   죽어 가는 중 · 선택이 릴레이로 바뀐 직후 · 핸드셰이크 중) 데이터를 싣는다. 이 상태는 iroh 밖으로
+///   드러나지 않으므로 "직접 경로가 선택돼 있다"만으로는 릴레이로 새지 않는다고 보장할 수 없다.
+/// - 그래서 릴레이(또는 사용자 정의) 경로가 하나라도 열려 있으면 보내지 않는다. 덜 보낼 수는 있어도
+///   릴레이로 새지는 않는 쪽이다. 대가: 릴레이를 켠 끝점은 iroh가 릴레이 경로를 늘 열어 두므로
+///   (`remote_state.rs`의 `apply_selected_path` — 릴레이 경로는 닫지 않는다) `direct_only` 데이터그램이
+///   사실상 나가지 않는다. 기본(릴레이 없음)에서는 직접 경로가 있으면 그대로 나간다.
+/// - 남는 틈: 판정과 실제 전송 사이(대기열에 있는 동안)에 릴레이 경로가 새로 열리고 검증까지 끝나면
+///   그 짧은 동안 대기한 것이 릴레이로 나갈 수 있다. 데이터그램은 곧바로 나가고 새 경로 검증에는
+///   왕복 하나 이상이 걸리므로 좁은 틈이며, 송신 버퍼를 작게 두면(`BindOptions::datagram_send_buffer`)
+///   더 좁아진다.
+fn direct_only_allows(paths: &iroh::endpoint::PathList<'_>) -> bool {
+    let mut any = false;
+    for p in paths.iter() {
+        if !p.is_ip() {
+            return false;
+        }
+        any = true;
+    }
+    any
 }
 
 /// 열린 경로 목록에서 경로 상태를 판정한다. 직접(IP) 경로가 하나라도 열려 있으면 `Direct`
@@ -237,16 +292,35 @@ impl Connection for IrohConnection {
     }
 
     fn max_datagram_size(&self) -> Option<usize> {
-        // 데이터그램 중계는 아직 이 어댑터에 없다 — 터널 쪽은 UDP 흐름을 열지 않는다.
-        None
+        // noq: 열린 경로 중 가장 작은 경로 MTU − 패킷 부대 비용과 상대가 알린 한도 중 작은 것.
+        // 경로 MTU 탐색으로 연결 중에 바뀐다(처음 1200바이트 MTU에서 시작). 송신 버퍼보다 큰 것은
+        // noq가 `TooLarge`로 거절하므로 그 값으로도 자른다.
+        let max = self.conn.max_datagram_size()?;
+        Some(match self.datagram_send_buffer {
+            Some(buf) => max.min(buf),
+            None => max,
+        })
     }
 
-    fn send_datagram(&self, _data: &[u8], _direct_only: bool) -> Result<(), DatagramError> {
-        Err(DatagramError::Unsupported)
+    fn send_datagram(&self, data: &[u8], direct_only: bool) -> Result<(), DatagramError> {
+        if direct_only && !direct_only_allows(&self.conn.paths()) {
+            return Err(DatagramError::NoDirectPath);
+        }
+        // noq `send_datagram`은 기다리지 않는다 — 송신 버퍼가 차면 대기열의 가장 오래된 것부터 버리고
+        // 새것을 넣는다(`noq` `connection.rs`의 `send_datagram` → `datagrams().send(data, true)`).
+        match self.conn.send_datagram(data.to_vec().into()) {
+            Ok(()) => Ok(()),
+            Err(SendDatagramError::TooLarge) => Err(DatagramError::TooLarge),
+            Err(SendDatagramError::ConnectionLost(_)) => Err(DatagramError::Closed),
+            Err(SendDatagramError::UnsupportedByPeer | SendDatagramError::Disabled) => {
+                Err(DatagramError::Unsupported)
+            }
+        }
     }
 
     async fn recv_datagram(&self) -> TransportResult<Vec<u8>> {
-        core::future::pending().await
+        let b = self.conn.read_datagram().await.map_err(|e| map_conn(&e))?;
+        Ok(Vec::from(b))
     }
 
     fn close(&self, reason: &str) {

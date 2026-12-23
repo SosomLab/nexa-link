@@ -3,11 +3,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nlink_core::policy::PathState;
 use nlink_core::transport::{
-    Connection, PeerAddr, RecvStream, SendStream, Transport, TransportErrorKind,
+    Connection, DatagramError, PeerAddr, RecvStream, SendStream, Transport, TransportErrorKind,
 };
 use nlink_iroh::{generate_secret, peer_id_of, BindOptions, IrohConnection, IrohTransport};
 use tokio::time::timeout;
@@ -20,6 +20,7 @@ fn loopback_opts() -> BindOptions {
     BindOptions {
         relay_urls: Vec::new(),
         bind_addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0))],
+        ..BindOptions::default()
     }
 }
 
@@ -43,12 +44,16 @@ async fn read_to_end(r: &mut impl RecvStream) -> Vec<u8> {
 }
 
 async fn pair() -> (IrohTransport, IrohTransport, IrohConnection, IrohConnection) {
-    let a = IrohTransport::bind(generate_secret(), loopback_opts())
+    pair_with(loopback_opts()).await
+}
+
+async fn pair_with(
+    opts: BindOptions,
+) -> (IrohTransport, IrohTransport, IrohConnection, IrohConnection) {
+    let a = IrohTransport::bind(generate_secret(), opts.clone())
         .await
         .unwrap();
-    let b = IrohTransport::bind(generate_secret(), loopback_opts())
-        .await
-        .unwrap();
+    let b = IrohTransport::bind(generate_secret(), opts).await.unwrap();
     let b_addr = b.local_addr();
     assert!(b_addr.relay.is_none(), "relay must be off by default");
     assert!(
@@ -84,7 +89,7 @@ fn secret_maps_to_stable_id() {
 async fn bad_relay_url_is_rejected() {
     let opts = BindOptions {
         relay_urls: vec!["not a url".into()],
-        bind_addrs: loopback_opts().bind_addrs,
+        ..loopback_opts()
     };
     let e = IrohTransport::bind(generate_secret(), opts)
         .await
@@ -179,6 +184,127 @@ async fn loopback_roundtrip_reset_stop() {
         b.close().await;
         let e = b.accept().await.unwrap_err();
         assert_eq!(e.kind, TransportErrorKind::Closed);
+    })
+    .await
+    .expect("test timed out");
+}
+
+/// RDP UDP 한 패킷(약 1232바이트) + 흐름 번호(4바이트).
+const RDP_DGRAM: usize = 1232 + 4;
+
+/// 데이터그램 하나를 받는다(시험용 짧은 제한).
+async fn recv_dgram(c: &IrohConnection) -> Vec<u8> {
+    timeout(Duration::from_secs(5), c.recv_datagram())
+        .await
+        .expect("datagram did not arrive")
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn loopback_datagrams() {
+    timeout(LIMIT, async {
+        let (a, b, ca, cb) = pair().await;
+        wait_direct(&ca).await;
+        wait_direct(&cb).await;
+
+        // 1) 최대 크기 — 처음 값(초기 MTU 1200 기준)과 경로 MTU 탐색 뒤 값.
+        let first = ca.max_datagram_size().expect("datagrams must be enabled");
+        println!("max_datagram_size: initial = {first}");
+        let start = Instant::now();
+        let mut now = first;
+        while now < RDP_DGRAM && start.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            now = ca.max_datagram_size().unwrap();
+        }
+        println!(
+            "max_datagram_size: after {:?} = {now} (peer side = {:?})",
+            start.elapsed(),
+            cb.max_datagram_size()
+        );
+        assert!(now >= RDP_DGRAM, "max datagram size {now} < {RDP_DGRAM}");
+        while cb.max_datagram_size().unwrap() < RDP_DGRAM {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // 2) 양방향 왕복(내용 일치) — 4) direct_only=true가 직접 경로에서 통과.
+        let up = pattern(7, RDP_DGRAM);
+        ca.send_datagram(&up, false).unwrap();
+        assert_eq!(recv_dgram(&cb).await, up);
+        let down = pattern(9, RDP_DGRAM);
+        cb.send_datagram(&down, true).unwrap();
+        assert_eq!(recv_dgram(&ca).await, down);
+        ca.send_datagram(b"direct", true).unwrap();
+        assert_eq!(recv_dgram(&cb).await, b"direct");
+
+        // 3) 너무 큰 것은 TooLarge.
+        let max = ca.max_datagram_size().unwrap();
+        assert_eq!(
+            ca.send_datagram(&vec![0u8; max + 1], false),
+            Err(DatagramError::TooLarge)
+        );
+        assert_eq!(
+            ca.send_datagram(&vec![0u8; 64 * 1024], true),
+            Err(DatagramError::TooLarge)
+        );
+
+        // 6) 연결을 닫으면 recv_datagram이 오류 · 보내기는 Closed.
+        ca.close("test done");
+        assert!(ca.recv_datagram().await.is_err());
+        let e = timeout(Duration::from_secs(10), cb.recv_datagram())
+            .await
+            .expect("recv_datagram must end after close");
+        assert!(e.is_err(), "unexpected: {e:?}");
+        assert_eq!(ca.send_datagram(b"x", false), Err(DatagramError::Closed));
+        a.close().await;
+        b.close().await;
+    })
+    .await
+    .expect("test timed out");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn datagram_flood_never_blocks_and_newest_survives() {
+    // 5) 받는 쪽이 읽지 않을 때 많이 보내도 막히지 않는다 — 작은 송신 버퍼로 오래된 것부터 버린다.
+    const BUF: usize = 16 * 1024;
+    const N: u32 = 10_000;
+    timeout(LIMIT, async {
+        let opts = BindOptions {
+            datagram_send_buffer: Some(BUF),
+            ..loopback_opts()
+        };
+        let (a, b, ca, cb) = pair_with(opts).await;
+        wait_direct(&ca).await;
+        wait_direct(&cb).await;
+        assert!(ca.max_datagram_size().unwrap() <= BUF);
+
+        let mut buf = pattern(3, 1100);
+        let start = Instant::now();
+        for seq in 0..N {
+            buf[..4].copy_from_slice(&seq.to_be_bytes());
+            ca.send_datagram(&buf, false).unwrap();
+        }
+        let took = start.elapsed();
+        println!("flood: {N} x {} bytes queued in {took:?}", buf.len());
+        assert!(
+            took < Duration::from_secs(5),
+            "send_datagram blocked: {took:?}"
+        );
+
+        // 잠시 뒤 표지 하나 — 밀렸던 낡은 것은 버려지고 최신은 닿는다.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        ca.send_datagram(b"MARK", false).unwrap();
+        let mut got = 0u32;
+        loop {
+            let d = recv_dgram(&cb).await;
+            if d == b"MARK" {
+                break;
+            }
+            got += 1;
+        }
+        println!("flood: received {got} of {N} before marker");
+        assert!(got < N, "nothing was dropped with a {BUF}-byte buffer");
+        a.close().await;
+        b.close().await;
     })
     .await
     .expect("test timed out");

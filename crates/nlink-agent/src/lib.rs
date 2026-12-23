@@ -7,3 +7,4 @@ pub mod mem;
 pub mod relay;
 pub mod settings;
 pub mod tunnel;
+pub mod udp;
