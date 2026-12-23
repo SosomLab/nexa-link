@@ -463,6 +463,56 @@ fn running_expose_follows_allow_and_revoke_without_restart() {
     assert_eq!(round_trip(&local, b"repaired"), b"repaired");
 }
 
+/// 끝내라는 신호(SIGTERM)를 보내 정상 종료시킨다 — 상대가 닫힘을 곧바로 안다.
+#[cfg(unix)]
+fn terminate(agent: &mut Agent) {
+    let pid = agent.child.id().to_string();
+    assert!(Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .expect("kill")
+        .success());
+    let _ = agent.child.wait();
+}
+
+#[cfg(unix)]
+#[test]
+fn connect_keeps_its_local_port_and_redials_when_the_tunnel_drops() {
+    let (home_a, home_b) = (TempHome::new("ra"), TempHome::new("rb"));
+    let (id_a, id_b) = (agent_id(&home_a), agent_id(&home_b));
+    let port = echo_service();
+    let service = format!("tcp:{port}");
+    run_ok(&["allow", &id_a, &service, "--home", home_b.path()]);
+    // 제공 측이 다시 떠도 같은 주소이게 포트를 정해 둔다(빈 포트를 하나 얻어 그 번호를 쓴다).
+    let fixed = std::net::UdpSocket::bind("127.0.0.1:0")
+        .expect("probe port")
+        .local_addr()
+        .expect("addr");
+    let bind = fixed.to_string();
+    let expose = || {
+        let mut agent = Agent::spawn(&["expose", "--home", home_b.path(), "--bind", &bind]);
+        agent.wait_line("ready", &mut Vec::new());
+        agent
+    };
+
+    let mut exposer = expose();
+    let (mut conn, local) = connect(&home_a, &id_b, &service, &bind);
+    assert_eq!(round_trip(&local, b"first life"), b"first life");
+
+    // 제공 측이 내려간다 → 접속 측은 끝나지 않고 다시 잇기를 시작한다.
+    terminate(&mut exposer);
+    conn.wait_line("reconnecting", &mut Vec::new());
+    assert!(
+        conn.child.try_wait().expect("try_wait").is_none(),
+        "connect must stay up"
+    );
+
+    // 제공 측이 다시 뜬다 → 같은 로컬 포트로 다시 통한다.
+    let _exposer = expose();
+    conn.wait_line("reconnected", &mut Vec::new());
+    assert_eq!(round_trip(&local, b"second life"), b"second life");
+}
+
 fn udp_echo_service() -> u16 {
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind udp echo");
     let port = socket.local_addr().expect("addr").port();

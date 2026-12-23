@@ -115,6 +115,14 @@ pub enum TunnelEnd {
     Refused(Option<Reply>),
 }
 
+impl TunnelEnd {
+    /// 다시 연결해 볼 만한 끝인가 — 전송이 끊겼거나 직접 경로를 잃은 경우.
+    /// 설정 · 리스너 · 거절처럼 다시 해도 같은 결과인 것은 아니다.
+    pub const fn is_retryable(&self) -> bool {
+        matches!(self, Self::Path(_) | Self::Transport(_))
+    }
+}
+
 /// 이 판이 실행할 수 있는 정책인지. `Limited`(속도 제한 릴레이)는 확장 지점만 있고 아직 실행하지 않는다.
 fn check_policy(policy: PathPolicy) -> Result<(), TunnelEnd> {
     match policy {
@@ -505,7 +513,14 @@ pub async fn bind_loopback_udp(port: u16) -> io::Result<UdpSocket> {
 /// 경로 정책이 끝내거나 연결이 닫힐 때까지 돈다.
 ///
 /// 받는 자리는 loopback에 묶여 있어야 한다. 아니면 받지 않고 끝낸다.
-pub async fn forward<C>(conn: Arc<C>, listeners: Listeners, cfg: Arc<ForwardConfig>) -> TunnelEnd
+///
+/// 받는 자리는 빌려 쓴다 — 연결이 끊긴 뒤 호출자가 같은 자리로 새 연결을 다시 이을 수 있다
+/// (그 사이 들어온 로컬 연결은 OS 대기열에서 기다린다).
+pub async fn forward<C>(
+    conn: Arc<C>,
+    listeners: Arc<Listeners>,
+    cfg: Arc<ForwardConfig>,
+) -> TunnelEnd
 where
     C: Connection + 'static,
     C::Send: 'static,
@@ -525,7 +540,7 @@ where
             Err(e) => return TunnelEnd::Listener(e.kind()),
         }
     }
-    let Listeners { tcp, udp } = listeners;
+    let (tcp, udp) = (listeners.tcp.as_ref(), listeners.udp.as_ref());
     let mut streams = JoinSet::new();
     let watchdog = watch_path(conn.as_ref(), &cfg.tunnel, cfg.audit.as_ref());
     tokio::pin!(watchdog);
@@ -538,7 +553,7 @@ where
     tokio::pin!(udp_flows);
     let end = loop {
         tokio::select! {
-            accepted = accept_or_wait(tcp.as_ref()) => match accepted {
+            accepted = accept_or_wait(tcp) => match accepted {
                 Ok((tcp, from)) => {
                     // loopback 리스너라 밖에서 올 수 없지만, 판정은 한 번 더 한다.
                     if is_loopback(&from) {
@@ -783,7 +798,7 @@ mod tests {
             tcp: Some(listener),
             udp: None,
         };
-        let fwd = tokio::spawn(forward(Arc::clone(&conn), listeners, fcfg));
+        let fwd = tokio::spawn(forward(Arc::clone(&conn), Arc::new(listeners), fcfg));
         Rig {
             conn,
             local_port,

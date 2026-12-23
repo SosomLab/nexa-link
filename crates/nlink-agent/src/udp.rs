@@ -253,7 +253,7 @@ async fn control<C: Connection>(
 /// 접속 측: 로컬 UDP 소켓으로 들어오는 흐름들을 `conn` 너머의 서비스로 잇는다. 연결이 닫히면 끝난다.
 pub(crate) async fn forward_flows<C>(
     conn: Arc<C>,
-    socket: UdpSocket,
+    socket: &UdpSocket,
     cfg: &ForwardConfig,
 ) -> TunnelEnd
 where
@@ -503,7 +503,11 @@ mod tests {
             tcp: None,
             udp: Some(socket),
         };
-        tokio::spawn(forward(Arc::clone(&conn), listeners, Arc::new(cfg)));
+        tokio::spawn(forward(
+            Arc::clone(&conn),
+            Arc::new(listeners),
+            Arc::new(cfg),
+        ));
         Rig {
             conn,
             local,

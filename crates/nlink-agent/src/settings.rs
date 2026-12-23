@@ -50,6 +50,8 @@ pub const KEY_UDP_GUARD: &str = "udp.direct_guard";
 pub const KEY_UDP_SEND_BUF: &str = "udp.send_buffer_bytes";
 /// 기본 로컬 포트가 쓰이는 중일 때 옮겨 볼 포트 수.
 pub const KEY_PORT_TRIES: &str = "local.port_tries";
+/// 끊긴 터널을 다시 잇는 시도 사이의 최대 대기 초(0 = 다시 잇지 않음).
+pub const KEY_RECONNECT: &str = "connect.reconnect_max_secs";
 /// 터널 끝점을 묶을 로컬 UDP 주소 목록.
 pub const KEY_NET_BIND: &str = "net.bind";
 /// 랑데부 릴레이 URL 목록.
@@ -109,7 +111,12 @@ pub const KEYS: &[KeyInfo] = &[
         accepts: "1..=100",
         about: "how many ports to try, counting up, when the default local port is busy (1 = never move)",
     },
-        KeyInfo {
+            KeyInfo {
+        key: KEY_RECONNECT,
+        accepts: "0..=3600",
+        about: "when the tunnel drops, connect keeps its local port and redials, waiting 1s, 2s, 4s ... up to this many seconds between tries (0 = exit instead)",
+    },
+    KeyInfo {
         key: KEY_NET_INITIAL_MTU,
         accepts: "1200..=1452",
         about: "UDP payload size used before path MTU discovery; 1280 lets a 1232-byte RDP UDP packet through from the start, a path that cannot carry it falls back to 1200",
@@ -176,6 +183,8 @@ pub struct Settings {
     pub congestion: Congestion,
     /// 기본 로컬 포트가 쓰이는 중일 때 시도할 포트 수.
     pub port_tries: u16,
+    /// 재연결 시도 사이의 최대 대기 초(0 = 끔).
+    pub reconnect_max_secs: u64,
     /// 끝점 로컬 주소.
     pub bind: Vec<SocketAddr>,
     /// 랑데부 릴레이 URL.
@@ -205,6 +214,7 @@ impl Default for Settings {
             // 대량 전송 중에도 작은 왕복이 덜 밀리는 쪽(A-5 · 실측은 docs/journal 2026-12-24 §17).
             congestion: Congestion::Bbr,
             port_tries: 10,
+            reconnect_max_secs: 30,
             bind: Vec::new(),
             relay: Vec::new(),
         }
@@ -293,6 +303,7 @@ impl Settings {
                 number(value, 4096, 4_194_304).map(|v| self.udp_send_buffer_bytes = v)
             }
             KEY_PORT_TRIES => number(value, 1, 100).map(|v| self.port_tries = v),
+            KEY_RECONNECT => number(value, 0, 3600).map(|v| self.reconnect_max_secs = v),
             KEY_NET_INITIAL_MTU => number(value, 1200, 1452).map(|v| self.initial_mtu = v),
             KEY_STREAM_WINDOW => {
                 window(value, 16_384, 16_777_216_u32).map(|v| self.stream_window_bytes = v)
@@ -377,6 +388,7 @@ impl Settings {
                 DatagramGuard::Selected => "selected".to_owned(),
             },
             KEY_PORT_TRIES => self.port_tries.to_string(),
+            KEY_RECONNECT => self.reconnect_max_secs.to_string(),
             KEY_NET_INITIAL_MTU => self.initial_mtu.to_string(),
             KEY_STREAM_WINDOW => self.stream_window_bytes.unwrap_or(0).to_string(),
             KEY_SEND_WINDOW => self.send_window_bytes.unwrap_or(0).to_string(),
@@ -465,6 +477,7 @@ mod tests {
             send_window_bytes: None,
             congestion: Congestion::Bbr,
             port_tries: 3,
+            reconnect_max_secs: 0,
             bind: vec![
                 "127.0.0.1:0".parse().expect("addr"),
                 "[::1]:7000".parse().expect("addr"),

@@ -418,14 +418,38 @@ pub(crate) fn connect(
             tunnel: settings.tunnel(),
             audit: Arc::new(CONSOLE),
         };
-        let conn = Arc::new(conn);
+        let (listeners, cfg) = (Arc::new(listeners), Arc::new(cfg));
+        let max_wait = settings.reconnect_max_secs;
         let forwarded = until_signal(async {
-            Err::<(), _>(describe(
-                &forward(Arc::clone(&conn), listeners, Arc::new(cfg)).await,
-            ))
+            let mut conn = Arc::new(conn);
+            loop {
+                let end =
+                    forward(Arc::clone(&conn), Arc::clone(&listeners), Arc::clone(&cfg)).await;
+                conn.close("stopped");
+                if max_wait == 0 || !end.is_retryable() {
+                    return Err::<(), _>(describe(&end));
+                }
+                // 로컬 포트는 그대로 둔 채 다시 잇는다 — 원격 프로그램은 같은 주소로 다시 붙으면 된다.
+                eprintln!("tunnel ended: {}; reconnecting", describe(&end));
+                println!("reconnecting");
+                let mut wait = 1;
+                conn = loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+                    match transport.connect(&target).await {
+                        Ok(conn) => break Arc::new(conn),
+                        Err(e) => {
+                            eprintln!(
+                                "reconnect failed: {e}; next try in {}s",
+                                (wait * 2).min(max_wait)
+                            );
+                            wait = (wait * 2).min(max_wait);
+                        }
+                    }
+                };
+                println!("reconnected");
+            }
         })
         .await;
-        conn.close("stopped");
         transport.close().await;
         forwarded.map(|_| ())
     })
