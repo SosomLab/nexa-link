@@ -2,7 +2,7 @@
 # push 전 게이트 — 한 명령으로 순차 실행하고 요약만 출력한다(docs/15 §4 · docs/16 §4).
 #   scripts/gate.sh [quick|full]
 #   quick(기본): fmt → 호스트 clippy → 교차 clippy(core 계열 · Windows · Linux) → test → smoke
-#   full       : quick + 실제 ssh 실기 + 릴레이 구성 시험 + 릴리스 빌드 · 크기 보고
+#   full       : quick + 실제 ssh 실기 + 릴레이 구성 시험 + 릴리스 빌드 · 크기 보고 + 예산 판정(scripts/measure.sh)
 # 판정은 마지막 줄 "★ GATE OK(<수준>)" / "★ GATE 실패(<수준>): <단계>" 로만 한다.
 # 원 로그 = target/gate/<시각>/NN-<단계>.log (실패한 단계 것만 연다).
 set -u
@@ -44,6 +44,7 @@ if [ "${LEVEL}" = full ]; then
   flow_step e2e-ssh bash scripts/e2e-ssh.sh
   flow_step relay relay_test
   flow_step release-size release_size
+  flow_step budget bash scripts/measure.sh
   grep -h '^size ' "${FLOW_OUT}"/*-release-size.log >> "${FLOW_SUMMARY}" 2>/dev/null
 fi
 flow_end "${LEVEL}"

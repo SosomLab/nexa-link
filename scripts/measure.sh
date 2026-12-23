@@ -7,7 +7,8 @@
 # 재는 것(전부 이 PC의 loopback — 망 지연이 0에 가까워 터널 자신의 비용만 보인다):
 #   direct  = 측정 도구 ↔ 메아리 서버 직접
 #   tunnel  = 측정 도구 ↔ connect(접속 측) ↔ QUIC ↔ expose(제공 측) ↔ 메아리 서버
-# 예산 판정은 아직 하지 않는다(수치는 실측을 모은 뒤 확정 — DR-3). 지금은 수치만 남긴다.
+# 예산 판정: scripts/budget.conf의 값을 넘으면 실패한다(각 항목은 "budget ..." 줄로 남는다).
+#   NLINK_MEASURE_NO_BUDGET=1 이면 판정하지 않는다(빌드 옵션 · 설정값 비교처럼 일부러 벗어나 볼 때).
 # 격리 홈 · 내가 띄운 프로세스만 끝낸다 · 산출물은 target/measure/ 한 폴더.
 set -u
 cd "$(dirname "$0")/.."
@@ -95,5 +96,47 @@ print('added rtt_p50_us=%d rtt_p99_us=%d throughput_ratio=%.3f' % (
     float(t['mbps']) / float(d['mbps'])))
 PY
 [ $? -eq 0 ] || fail "compare"
+
+# 예산 판정 — 넘은 항목 이름을 모아 한 줄로 실패시킨다.
+if [ -z "${NLINK_MEASURE_NO_BUDGET:-}" ]; then
+  OVER="$(python3 - "${SUM}" scripts/budget.conf <<'PY'
+import re, sys
+vals = {}
+for line in open(sys.argv[1], encoding='utf-8'):
+    line = line.strip()
+    m = re.match(r'(direct|tunnel|added) (.*)', line)
+    if m:
+        for kv in m.group(2).split():
+            k, v = kv.split('=')
+            vals[m.group(1) + '_' + k] = float(v)
+        continue
+    for kv in line.split():
+        if '=' in kv and not line.startswith('#'):
+            k, v = kv.split('=', 1)
+            try:
+                vals.setdefault(k, float(v))
+            except ValueError:
+                pass
+over = []
+num = lambda v: '%d' % v if v == int(v) else '%.3f' % v
+out = open(sys.argv[1], 'a', encoding='utf-8')
+for line in open(sys.argv[2], encoding='utf-8'):
+    parts = line.split('#')[0].split()
+    if not parts:
+        continue
+    name, op, limit = parts[0], parts[1], float(parts[2])
+    if name not in vals:
+        out.write('budget %s MISSING\n' % name)
+        over.append(name)
+        continue
+    ok = vals[name] <= limit if op == 'max' else vals[name] >= limit
+    out.write('budget %s %s %s %s %s\n' % (name, num(vals[name]), op, num(limit), 'ok' if ok else 'OVER'))
+    if not ok:
+        over.append(name)
+print(' '.join(over))
+PY
+)" || fail "budget check"
+  [ -z "${OVER}" ] || { cat "${SUM}"; fail "budget ${OVER}"; }
+fi
 echo "★ MEASURE OK" >> "${SUM}"
 cat "${SUM}"

@@ -42,6 +42,7 @@ push 전에 돌린다. 빨강이면 push하지 않는다(DR-5). 단계를 순차
 | 6 | `smoke` | `cargo run -q -p nexa-link -- --smoke` | ● | ● |
 | 6-2 | `relay` | `cargo test -p nlink-iroh --features relay-test --test relay`(+ 같은 기능으로 clippy) — 이 PC에 시험용 릴레이를 띄워 릴레이로 만나 직접 경로로 옮겨 가는 흐름 · 빌드 폴더 `target/relay` | | ● |
 | 7 | `release-size` | `cargo build --release -p nexa-link` → `size <파일> <바이트> bytes` 한 줄 | | ● |
+| 8 | `budget` | `scripts/measure.sh` — 측정 뒤 `scripts/budget.conf`의 예산과 대조(넘으면 실패 · 항목별 `budget …` 줄) | | ● |
 
 - 인자를 생략하면 `quick`. `full`이 아닌 값은 모두 1~6단계만 돈다(값을 검사하지 않고 요약 머리와 판정 줄에 그대로 찍힌다).
 - 교차 clippy(3 · 4)는 그 타깃이 설치돼 있지 않으면 `target <타깃> 미설치`를 남기고 **SKIP**(종료 코드 99)한다.
