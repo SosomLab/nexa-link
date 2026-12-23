@@ -12,6 +12,8 @@
 # 재는 것:
 #   idle  = 다른 흐름이 없을 때의 작은 왕복 / bulk = 대량 전송 처리량
 #   busy  = 대량 전송이 도는 동안의 작은 왕복(같은 터널 · 연결 하나) — 입력이 화면에 밀리는 정도
+#   paced = 10ms 간격으로 기다리지 않고 보내는 작은 메시지의 왕복 — 스트림(TCP 서비스)과 데이터그램(UDP 서비스).
+#           손실이 있을 때 스트림은 재전송을 기다리느라 뒤 메시지까지 늦고, 데이터그램은 잃고 지나간다(DR-12).
 # 격리 홈 · 내가 띄운 프로세스만 끝낸다 · 산출물은 target/netem/ 한 폴더.
 set -u
 cd "$(dirname "$0")/.."
@@ -59,10 +61,14 @@ python3 scripts/lib/netbench.py serve > "${OUT}/echo.port" &
 PIDS="${PIDS} $!"
 wait_for 10 test -s "${OUT}/echo.port" || fail "echo server"
 PORT="$(cat "${OUT}/echo.port")"
+python3 scripts/lib/netbench.py serve-udp > "${OUT}/echo-udp.port" &
+PIDS="${PIDS} $!"
+wait_for 10 test -s "${OUT}/echo-udp.port" || fail "udp echo server"
+UPORT="$(cat "${OUT}/echo-udp.port")"
 
 ID_A="$("${BIN}" id --home "${OUT}/home-a")" || fail "id a"
 ID_B="$("${BIN}" id --home "${OUT}/home-b")" || fail "id b"
-"${BIN}" allow "${ID_A}" "tcp:${PORT}" --home "${OUT}/home-b" >/dev/null || fail "allow"
+"${BIN}" allow "${ID_A}" "tcp:${PORT},udp:${UPORT}" --home "${OUT}/home-b" >/dev/null || fail "allow"
 if [ -n "${NLINK_MEASURE_SETTINGS:-}" ]; then
   for home in "${OUT}/home-a" "${OUT}/home-b"; do printf '%s\n' "${NLINK_MEASURE_SETTINGS}" | tr ';' '\n' > "${home}/settings.conf"; done
   echo "settings=${NLINK_MEASURE_SETTINGS}" >> "${SUM}"
@@ -86,6 +92,20 @@ wait_for 30 grep -q '^forward ' "${OUT}/connect.out" || fail "connect did not st
 LOCAL_PORT="$(sed -n 's/^forward 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "${OUT}/connect.out" | head -1)"
 [ -n "${LOCAL_PORT}" ] || fail "no local port"
 
+# UDP 서비스용 두 번째 접속(망 흉내도 따로 하나 — 같은 조건).
+python3 scripts/lib/netem.py "${ADDR}" --delay-ms "${DELAY}" --mbps "${MBPS}" --loss-pct "${LOSS}" \
+  --jitter-ms "${JITTER}" --queue-ms "${QUEUE}" --seed 2 > "${OUT}/netem2.port" 2> "${OUT}/netem2.err" &
+PIDS="${PIDS} $!"
+wait_for 10 test -s "${OUT}/netem2.port" || fail "second netem did not start"
+"${BIN}" connect "${ID_B}" "udp:${UPORT}" --port 0 --addr "127.0.0.1:$(cat "${OUT}/netem2.port")" --home "${OUT}/home-a" \
+  --bind 127.0.0.1:0 > "${OUT}/connect-udp.out" 2> "${OUT}/connect-udp.err" &
+PIDS="${PIDS} $!"
+wait_for 30 grep -q '^forward-udp ' "${OUT}/connect-udp.out" || fail "udp connect did not start forwarding"
+UDP_LOCAL="$(sed -n 's/^forward-udp 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "${OUT}/connect-udp.out" | head -1)"
+[ -n "${UDP_LOCAL}" ] || fail "no local udp port"
+
+python3 scripts/lib/netbench.py tping "${LOCAL_PORT}" stream_paced --pings 1000 --gap-ms 10 >> "${SUM}" || fail "stream paced"
+python3 scripts/lib/netbench.py uping "${UDP_LOCAL}" dgram_paced --pings 1000 --gap-ms 10 >> "${SUM}" || fail "datagram paced"
 python3 scripts/lib/netbench.py bench "${LOCAL_PORT}" tunnel --pings "${PINGS}" --mib "${MIB}" >> "${SUM}" || fail "bench"
 python3 scripts/lib/netbench.py flood "${LOCAL_PORT}" 600 &
 FLOOD=$!; PIDS="${PIDS} ${FLOOD}"

@@ -148,6 +148,7 @@ scripts/tmp-clean.sh --apply   # 실제로 지운다
 | 12-24 | 릴레이 구성(시험용 릴레이 · loopback) — `tests/relay.rs` | 릴레이 주소만으로 연결 1.05초(같은 프로세스 두 번째 35~40ms) · 직접 경로까지 +6ms · 양방향 8 MiB 전송 중 릴레이 경로 0바이트 · 연결 준비 11~16 KB · 유휴 5초에 30바이트 · UDP는 `strict`에서 막히고 `selected`에서 1236바이트 왕복 | [journal §13 · §14](journal/2026-12-24.md) |
 | 12-24 | 부하 중의 작은 왕복(같은 터널 · 64바이트) | 20 Mbps 부하 중 203~216µs(유휴와 같음) · 포화 중 23~25ms(스트림 창 1.25 MB) → 512 KiB 11.8~12.8ms · 256 KiB 8.7ms · 64 KiB 4.6ms · 우선순위 효과 없음 · 부하 뒤 상주 18~20.6 → 11.5 MB(512 KiB) → **기본 512 KiB** | [journal §16](journal/2026-12-24.md) |
 | 12-24 | 망 흉내 `scripts/netem.sh`(왕복 50ms · 50 Mbps) — 혼잡 제어 비교 | CUBIC 46 Mbps · 대량 전송 중 작은 왕복 초과분 +38ms / NewReno 46 · +27ms / BBR 35 · +1.5ms · 손실 1%: 2 · 2 · 7 Mbps · 스트림 창 128 KiB는 +1.3ms지만 18 Mbps → **기본 BBR** | [journal §17](journal/2026-12-24.md) |
+| 12-24 | 망 흉내(왕복 50ms) — 스트림 vs 데이터그램 · 10ms 간격 64바이트 | 손실 0%: 같음(중앙값 51.7 · 90분위 52.2ms) · 손실 1%: 스트림 90분위 65.9 · 99분위 115ms / 데이터그램 52.4 · 82ms · 손실 3%: 스트림 104.9 · 176ms / 데이터그램 52.3 · 68ms(왕복 6.6% 잃음) | [journal §18](journal/2026-12-24.md) |
 
 ## 8. 측정 흐름 — `scripts/measure.sh` · `scripts/netem.sh`
 
@@ -156,7 +157,7 @@ scripts/tmp-clean.sh --apply   # 실제로 지운다
 | 스크립트 | 재는 것 | 판정 줄 | 산출물 |
 | --- | --- | --- | --- |
 | `scripts/measure.sh` | 망 지연이 없는 loopback — 터널 **자신의** 비용(더해진 왕복 지연 · 처리량 · 상주 · 크기 · 부하 중의 작은 왕복) → `scripts/budget.conf` 예산과 대조 | `★ MEASURE OK` | `target/measure/<시각>/summary.txt` |
-| `scripts/netem.sh [--delay-ms N] [--mbps F] [--loss-pct F] …` | 지연 · 손실 · 대역 제한이 있는 경로 — 유휴 왕복 · 대량 처리량 · **대량 전송 중의 작은 왕복** | `★ NETEM OK` | `target/netem/<시각>/summary.txt` |
+| `scripts/netem.sh [--delay-ms N] [--mbps F] [--loss-pct F] …` | 지연 · 손실 · 대역 제한이 있는 경로 — 유휴 왕복 · 대량 처리량 · **대량 전송 중의 작은 왕복** · 일정 간격 흐름의 스트림(TCP 서비스) vs 데이터그램(UDP 서비스) | `★ NETEM OK` | `target/netem/<시각>/summary.txt` |
 
 **예산**(`scripts/budget.conf` · 형식 `<이름> <max|min> <값>`): 넘으면 `★ MEASURE 실패: budget <이름들>`. 항목마다 `budget <이름> <값> <max|min> <한도> ok|OVER` 줄이 남는다. 일부러 벗어나 볼 때(빌드 옵션 · 설정값 비교)는 `NLINK_MEASURE_NO_BUDGET=1`. 예산을 늘릴 때는 까닭을 journal에 남긴다.
 

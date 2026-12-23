@@ -10,6 +10,13 @@
   netbench.py ping <포트> <이름> [--pings N] [--ping-bytes N]
       왕복 지연만 잰다(부하가 도는 동안의 값을 볼 때): <이름> rtt_p50_us=.. rtt_p90_us=.. rtt_p99_us=.. rtt_max_us=..
 
+  netbench.py serve-udp                   빈 포트에 UDP 메아리 서버를 띄우고 포트를 한 줄로 찍는다
+  netbench.py uping <포트> <이름> [--pings N] [--ping-bytes N] [--gap-ms N]
+      UDP 데이터그램을 일정 간격으로 보내고 되받는다(기다리지 않고 보낸다 — 잃은 것은 잃은 대로):
+      <이름> sent=.. lost_pct=.. rtt_p50_us=.. rtt_p90_us=.. rtt_p99_us=.. rtt_max_us=..
+  netbench.py tping <포트> <이름> [--pings N] [--ping-bytes N] [--gap-ms N]
+      같은 방식(일정 간격 · 기다리지 않음)을 TCP로 — 앞 메시지가 늦으면 뒤 메시지도 함께 늦는다.
+
 메아리 서버는 연결마다 프로세스를 따로 쓴다(되는 OS에서) — 대량 연결과 작은 왕복이 한 인터프리터의
 잠금을 두고 다투면 재려는 것(터널)이 아니라 측정 도구가 재어진다.
 
@@ -179,6 +186,87 @@ def bench(port, name, pings, ping_bytes, mib):
           f'mbps={mbps:.0f} bytes={total} secs={secs:.2f}', flush=True)
 
 
+def serve_udp():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind((HOST, 0))
+    print(sock.getsockname()[1], flush=True)
+    while True:
+        data, addr = sock.recvfrom(65536)
+        sock.sendto(data, addr)
+
+
+def report_paced(name, sent, rtts):
+    rtts.sort()
+
+    def pct(p):
+        return rtts[min(len(rtts) - 1, int(len(rtts) * p))] // 1000 if rtts else -1
+
+    lost = 100.0 * (sent - len(rtts)) / sent
+    print(f'{name} sent={sent} lost_pct={lost:.2f} rtt_p50_us={pct(0.50)} rtt_p90_us={pct(0.90)} '
+          f'rtt_p99_us={pct(0.99)} rtt_max_us={rtts[-1] // 1000 if rtts else -1}', flush=True)
+
+
+def paced(kind, port, name, pings, ping_bytes, gap_ms):
+    """일정 간격으로 번호 붙은 메시지를 보내고(답을 기다리지 않는다) 되돌아온 것의 왕복 시간을 잰다."""
+    size = max(ping_bytes, 16)
+    if kind == 'udp':
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.connect((HOST, port))
+    else:
+        sock = connect(port)
+    sent_at = {}
+    rtts = []
+    done = threading.Event()
+
+    def reader():
+        buf = bytearray()
+        sock.settimeout(0.2)
+        while not (done.is_set() and len(rtts) >= len(sent_at)):
+            try:
+                data = sock.recv(65536)
+            except socket.timeout:
+                if done.is_set() and time.perf_counter() > deadline[0]:
+                    return
+                continue
+            except OSError:
+                return
+            if not data:
+                return
+            now = time.perf_counter_ns()
+            if kind == 'udp':
+                frames = [data]
+            else:
+                buf.extend(data)
+                frames = []
+                while len(buf) >= size:
+                    frames.append(bytes(buf[:size]))
+                    del buf[:size]
+            for f in frames:
+                seq = int.from_bytes(f[:8], 'big')
+                if seq in sent_at:
+                    rtts.append(now - sent_at[seq])
+
+    deadline = [float('inf')]
+    th = threading.Thread(target=reader, daemon=True)
+    th.start()
+    pad = bytes(size - 8)
+    start = time.perf_counter()
+    for seq in range(pings):
+        wait = start + seq * gap_ms / 1000.0 - time.perf_counter()
+        if wait > 0:
+            time.sleep(wait)
+        sent_at[seq] = time.perf_counter_ns()
+        try:
+            sock.sendall(seq.to_bytes(8, 'big') + pad)
+        except OSError:
+            break
+    deadline[0] = time.perf_counter() + (3.0 if kind == 'udp' else 30.0)
+    done.set()
+    th.join()
+    sock.close()
+    report_paced(name, len(sent_at), rtts)
+
+
 def main(argv):
     if len(argv) >= 2 and argv[1] == 'serve':
         return serve()
@@ -190,6 +278,17 @@ def main(argv):
                 sys.exit(__doc__)
             opts[rest[i]] = int(rest[i + 1])
         return bench(int(argv[2]), argv[3], opts['--pings'], opts['--ping-bytes'], opts['--mib'])
+    if len(argv) == 2 and argv[1] == 'serve-udp':
+        return serve_udp()
+    if len(argv) >= 4 and argv[1] in ('uping', 'tping'):
+        opts = {'--pings': 1000, '--ping-bytes': 64, '--gap-ms': 10}
+        rest = argv[4:]
+        for i in range(0, len(rest), 2):
+            if rest[i] not in opts or i + 1 >= len(rest):
+                sys.exit(__doc__)
+            opts[rest[i]] = int(rest[i + 1])
+        return paced('udp' if argv[1] == 'uping' else 'tcp', int(argv[2]), argv[3],
+                     opts['--pings'], opts['--ping-bytes'], opts['--gap-ms'])
     if len(argv) in (4, 5) and argv[1] == 'flood':
         return flood(int(argv[2]), float(argv[3]), float(argv[4]) if len(argv) == 5 else 0)
     if len(argv) >= 4 and argv[1] == 'ping':
