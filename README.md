@@ -130,6 +130,8 @@ Settings live in `settings.conf` in the settings folder (macOS `~/Library/Applic
 | `path.policy` | `direct-only` | Session data never goes through a relay. `limited` is reserved and not implemented. |
 | `net.relay` | empty | Rendezvous relays used to find peers. |
 | `net.relay_token` | empty | Access token sent to the relays, for a relay that admits only token holders. Needs `https` relays. `config` never prints it. |
+| `audit.file` | empty | `expose` appends one line per connection event (UTC time, full device ID, service, result, bytes) to this file. A relative path is inside the home folder. |
+| `audit.max_bytes` | `1048576` | At this size the audit file is renamed to `<file>.1` and a new one starts. |
 | `net.bind` | empty | Local UDP addresses of the tunnel endpoint. |
 | `acl.recheck_secs` | `5` | How often open sessions are re-checked against the allow list. |
 | `acl.silent_deny` | `off` | `on` = a request that is not allowed gets no refusal reply; the stream is just cut. The peer cannot tell "not allowed" from a network failure. Still logged on this side. |

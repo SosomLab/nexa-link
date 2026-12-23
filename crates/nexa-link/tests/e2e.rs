@@ -313,6 +313,58 @@ fn run_config(home: &TempHome, extra: &[&str]) -> std::process::Output {
         .expect("run config")
 }
 
+/// 접속 기록 파일(`audit.file`): 거절과 성공이 시각 · 줄이지 않은 기기 ID와 함께 남는다.
+#[test]
+fn audit_file_records_refusals_and_sessions_with_full_ids() {
+    let (home_a, home_b) = (TempHome::new("aa"), TempHome::new("ab"));
+    let (id_a, id_b) = (agent_id(&home_a), agent_id(&home_b));
+    let port = echo_service();
+    let service = format!("tcp:{port}");
+    std::fs::write(home_b.0.join("settings.conf"), "audit.file=audit.log\n").expect("settings");
+
+    let mut exposer = Agent::spawn(&["expose", "--home", home_b.path(), "--bind", "127.0.0.1:0"]);
+    let mut seen = Vec::new();
+    exposer.wait_line("ready", &mut seen);
+    let addr = seen
+        .iter()
+        .find_map(|l| l.strip_prefix("listen "))
+        .expect("listen line")
+        .to_owned();
+    let (_conn, local) = connect(&home_a, &id_b, &service, &addr);
+    assert_eq!(refused_bytes(&local, b"not yet"), 0);
+    run_ok(&["allow", &id_a, &service, "--home", home_b.path()]);
+    assert_eq!(round_trip(&local, b"hello"), b"hello");
+
+    // 기록은 스트림이 끝난 뒤에 쓰인다 — 두 줄이 다 나올 때까지 잠깐 기다린다.
+    let file = home_b.0.join("audit.log");
+    let mut text = String::new();
+    for _ in 0..100 {
+        text = std::fs::read_to_string(&file).unwrap_or_default();
+        if text.contains("reply=Denied") && text.contains("reply=Ok") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let denied = text
+        .lines()
+        .find(|l| l.contains("reply=Denied"))
+        .expect(&text);
+    let ok = text.lines().find(|l| l.contains("reply=Ok")).expect(&text);
+    for line in [denied, ok] {
+        assert!(
+            line.contains(&format!("peer={id_a} service={service}")),
+            "{line}"
+        );
+        // 맨 앞은 UTC 시각(예: 2026-12-24T04:35:00Z).
+        let stamp = line.split(' ').next().expect("stamp");
+        assert!(
+            stamp.len() == 20 && stamp.ends_with('Z') && stamp.contains('T'),
+            "{line}"
+        );
+    }
+    assert!(ok.contains("sent=5 received=5"), "{ok}");
+}
+
 /// 기한부 허가: `allow --for`로 준 허용은 기한이 지나면 스스로 닫힌다 — 실행 중인 `expose`가 다음
 /// 요청부터 거절하고, `allowed`는 남은 시간을 주석으로 보여 준다.
 #[test]

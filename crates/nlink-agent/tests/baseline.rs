@@ -30,6 +30,8 @@ const REVIEWED_KEYS: &[&str] = &[
     "net.bind",
     "net.relay",
     "net.relay_token",
+    "audit.file",
+    "audit.max_bytes",
     "net.initial_mtu",
     "quic.stream_window_bytes",
     "quic.send_window_bytes",

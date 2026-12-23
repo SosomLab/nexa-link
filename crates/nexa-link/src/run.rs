@@ -19,19 +19,23 @@ use nlink_iroh::{BindOptions, IrohTransport};
 
 use nlink_agent::settings::Settings;
 
+use crate::audit_log;
 use crate::cli::Common;
 use crate::hint;
 use crate::home;
 
-/// 기록을 표준 출력 · 표준 오류로 내보낸다. 기기 ID는 줄여 적는다.
+/// 기록을 표준 출력 · 표준 오류로 내보낸다. 기기 ID는 줄여 적는다. `file`이 있으면 같은 일을 파일에도
+/// 남긴다(시각 + 줄이지 않은 기기 ID · 옵션 `audit.file`).
 #[derive(Debug)]
 struct ConsoleAudit {
     /// 표준 출력이 데이터 통로일 때(`proxy`)는 고정 줄도 표준 오류로 보낸다.
     stdout_is_data: bool,
+    file: Option<audit_log::AuditFile>,
 }
 
 const CONSOLE: ConsoleAudit = ConsoleAudit {
     stdout_is_data: false,
+    file: None,
 };
 
 impl Audit for ConsoleAudit {
@@ -45,44 +49,23 @@ impl Audit for ConsoleAudit {
         } else {
             println!("path {name} {}", peer.short());
         }
+        if let Some(file) = &self.file {
+            file.append(&format!("path {name} peer={peer}"));
+        }
     }
 
     fn stream_closed(&self, r: &StreamReport) {
-        let service = r.service.map_or_else(|| "-".to_owned(), |s| s.to_string());
-        let reply = r.reply.map_or_else(|| "-".to_owned(), |x| format!("{x:?}"));
-        if r.revoked {
-            eprintln!(
-                "revoked peer={} service={service} (access withdrawn while open)",
-                r.peer.short()
-            );
-            return;
-        }
-        match r.outcome {
-            Some(o) => eprintln!(
-                "stream peer={} service={service} reply={reply} sent={} received={} end={:?}",
-                r.peer.short(),
-                o.to_peer,
-                o.from_peer,
-                o.end
-            ),
-            None => match r.datagrams {
-                Some(d) => eprintln!(
-                    "flow peer={} service={service} reply={reply} sent={} received={} dropped={}",
-                    r.peer.short(),
-                    d.sent,
-                    d.received,
-                    d.dropped
-                ),
-                None => eprintln!(
-                    "stream peer={} service={service} reply={reply}",
-                    r.peer.short()
-                ),
-            },
+        eprintln!("{}", audit_log::stream_line(r, &r.peer.short()));
+        if let Some(file) = &self.file {
+            file.append(&audit_log::stream_line(r, &r.peer.to_string()));
         }
     }
 
     fn path_ended(&self, peer: PeerId, reason: EndReason) {
-        eprintln!("path ended peer={} reason={reason:?}", peer.short());
+        eprintln!("{}", audit_log::path_ended_line(&peer.short(), reason));
+        if let Some(file) = &self.file {
+            file.append(&audit_log::path_ended_line(&peer.to_string(), reason));
+        }
     }
 }
 
@@ -397,10 +380,20 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
             eprintln!("warning: nobody is allowed yet (run 'nexa-link allow <peer-id> <service>')");
         }
         println!("ready");
+        // 접속 기록 파일(옵션): 상대 경로는 홈 폴더 기준.
+        let file = (!settings.audit_file.is_empty()).then(|| {
+            audit_log::AuditFile::new(
+                home_dir.join(&settings.audit_file),
+                settings.audit_max_bytes,
+            )
+        });
         let cfg = ServeConfig {
             acl: Arc::new(acl),
             tunnel: settings.tunnel(),
-            audit: Arc::new(CONSOLE),
+            audit: Arc::new(ConsoleAudit {
+                stdout_is_data: false,
+                file,
+            }),
         };
         let served = until_signal(async {
             Err::<(), _>(describe(
@@ -574,6 +567,7 @@ pub(crate) fn proxy(
             .map_err(|e| e.to_string())?;
         let audit = Arc::new(ConsoleAudit {
             stdout_is_data: true,
+            file: None,
         });
         let cfg = ForwardConfig {
             service,

@@ -52,6 +52,10 @@ pub const KEY_UDP_GUARD: &str = "udp.direct_guard";
 pub const KEY_UDP_SEND_BUF: &str = "udp.send_buffer_bytes";
 /// 기본 로컬 포트가 쓰이는 중일 때 옮겨 볼 포트 수.
 pub const KEY_PORT_TRIES: &str = "local.port_tries";
+/// 접속 기록을 덧붙일 파일.
+pub const KEY_AUDIT_FILE: &str = "audit.file";
+/// 접속 기록 파일의 크기 상한.
+pub const KEY_AUDIT_MAX: &str = "audit.max_bytes";
 /// 끊긴 터널을 다시 잇는 시도 사이의 최대 대기 초(0 = 다시 잇지 않음).
 pub const KEY_RECONNECT: &str = "connect.reconnect_max_secs";
 /// 터널 끝점을 묶을 로컬 UDP 주소 목록.
@@ -162,6 +166,16 @@ pub const KEYS: &[KeyInfo] = &[
                 about: "rendezvous relays used to find peers; they never carry session data in direct-only",
     },
     KeyInfo {
+        key: KEY_AUDIT_FILE,
+        accepts: "file path (empty = off; a relative path is inside the home folder)",
+        about: "'expose' appends one line per connection event (UTC time, full device ID, service, result, bytes) to this file",
+    },
+    KeyInfo {
+        key: KEY_AUDIT_MAX,
+        accepts: "4096..=1073741824",
+        about: "when the audit file reaches this size it is renamed to <file>.1 (replacing the older one) and a new file starts",
+    },
+    KeyInfo {
         key: KEY_NET_RELAY_TOKEN,
         accepts: "token of 1 to 256 letters, digits and ._~+/=- (empty = none)",
         about: "access token sent to the relays (for a relay that admits only token holders); needs https relays; 'config' never prints it",
@@ -248,6 +262,10 @@ pub struct Settings {
     pub relay: Vec<String>,
     /// 릴레이 접근 토큰(없으면 보내지 않는다).
     pub relay_token: Secret,
+    /// 접속 기록 파일(빈 글 = 끔).
+    pub audit_file: String,
+    /// 접속 기록 파일의 크기 상한(바이트).
+    pub audit_max_bytes: u64,
 }
 
 impl Default for Settings {
@@ -279,6 +297,8 @@ impl Default for Settings {
             bind: Vec::new(),
             relay: Vec::new(),
             relay_token: Secret::default(),
+            audit_file: String::new(),
+            audit_max_bytes: 1_048_576,
         }
     }
 }
@@ -399,6 +419,12 @@ impl Settings {
                     .all(|u| u.starts_with("https://") || u.starts_with("http://"));
                 fine.then(|| self.relay = urls)
             }
+            KEY_AUDIT_FILE => {
+                (!value.chars().any(char::is_control)).then(|| self.audit_file = value.to_owned())
+            }
+            KEY_AUDIT_MAX => {
+                number(value, 4096, 1_073_741_824_u64).map(|v| self.audit_max_bytes = v)
+            }
             KEY_NET_RELAY_TOKEN => {
                 token_ok(value).then(|| self.relay_token = Secret(value.to_owned()))
             }
@@ -481,6 +507,8 @@ impl Settings {
                 .join(","),
             KEY_NET_RELAY => self.relay.join(","),
             KEY_NET_RELAY_TOKEN => self.relay_token.0.clone(),
+            KEY_AUDIT_FILE => self.audit_file.clone(),
+            KEY_AUDIT_MAX => self.audit_max_bytes.to_string(),
             _ => String::new(),
         }
     }
@@ -573,6 +601,8 @@ mod tests {
             ],
             relay: vec!["https://relay.example".to_owned()],
             relay_token: Secret("tok-1.A.b~c+d/e=".to_owned()),
+            audit_file: "logs/audit log.txt".to_owned(),
+            audit_max_bytes: 4096,
         };
         for s in [Settings::default(), custom] {
             let text = s.to_text();
@@ -628,6 +658,7 @@ mod tests {
             ("net.relay=relay.example", 1, KEY_NET_RELAY),
             ("net.relay_token=has space", 1, KEY_NET_RELAY_TOKEN),
             ("acl.silent_deny=yes", 1, KEY_ACL_SILENT),
+            ("audit.max_bytes=4095", 1, KEY_AUDIT_MAX),
             ("net.relay_token=<hidden>", 1, KEY_NET_RELAY_TOKEN),
         ] {
             let got = Settings::from_text(text).expect_err(text);

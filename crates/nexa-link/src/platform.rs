@@ -40,6 +40,18 @@ pub(crate) fn create_private_file(path: &Path) -> io::Result<fs::File> {
     opts.open(path)
 }
 
+/// 본인만 읽고 쓸 수 있는 파일을 덧붙이기 모드로 연다. 없으면 만든다.
+pub(crate) fn append_private_file(path: &Path) -> io::Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
 /// 끝내라는 신호가 올 때까지 기다린다 — Ctrl-C, 그리고 유닉스에서는 SIGTERM · SIGHUP
 /// (ssh는 끝날 때 `ProxyCommand` 프로세스에 SIGHUP을 보낸다).
 /// 신호를 받을 수 없는 환경이면 영원히 기다린다(신호 없이도 동작은 한다).
