@@ -10,6 +10,7 @@ pub mod acl;
 pub mod id;
 pub mod policy;
 pub mod service;
+pub mod wire;
 
 /// 크레이트 버전(작업공간 버전과 같다).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
