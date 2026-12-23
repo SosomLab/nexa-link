@@ -4,6 +4,7 @@
 
 ## 2026-12-24
 
+- 12-24 36차 — **Windows 결함 수정(CI가 잡음)**: 로컬 포트 옮기기가 `AddrInUse`만 봐서 Windows의 접근 거부(10013 · 독점 · 예약 범위 포트)에서 멈췄다 → `port_unusable` 판정으로 · CI는 작업별 결론으로 본다([journal §36](journal/2026-12-24.md)).
 - 12-24 35차 — **`status`에 릴레이 연결 상태**(`relay <URL> connected|refused|…`) — 판을 올리지 않고 줄만 더함(모르는 줄은 건너뛴다는 규칙의 첫 사용)([journal §35](journal/2026-12-24.md)).
 - 12-24 34차 — **제어 통로 첫 조각 `nexa-link status`**(T-34): 형식은 core(`control` 판 1) · 세션 등록부는 agent(표를 버리면 지워짐) · 통로는 홈 폴더의 유닉스 소켓 — 떠 있는 `expose`의 기기 ID · 떠 있은 시간 · 열린 세션. Windows는 아직 없음([journal §34](journal/2026-12-24.md)).
 - 12-24 33차 — **독립 검토 반영**(읽기 전용 에이전트 · 중간 4 · 낮음 9): `acl.silent_deny`가 허용 판정 앞의 거절로 새던 것 · `autostart`의 `NLINK_HOME` 누락(새 신원으로 뜸) · schtasks 따옴표 · 거절 줄로 기록 밀어내기(분당 20줄 제한) · 경고로 새는 토큰 등 10건 고침([journal §33](journal/2026-12-24.md)).

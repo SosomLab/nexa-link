@@ -152,14 +152,27 @@ pub fn port_candidates(first: u16, tries: u16) -> impl Iterator<Item = u16> {
     (0..tries).map_while(move |i| first.checked_add(i))
 }
 
-/// loopback 리스너를 `first` 포트에 열고, 그 포트가 쓰이는 중이면 다음 포트로 옮겨 가며 연다.
-/// 쓰이는 중(`AddrInUse`)이 아닌 오류는 곧바로 돌려준다.
+/// 이 오류는 "그 포트를 쓸 수 없다"는 뜻인가 — 그렇다면 다음 포트를 해 볼 만하다.
+///
+/// 쓰이는 중(`AddrInUse`)과 함께 `PermissionDenied`도 넣는다: Windows는 다른 프로그램이 혼자 쓰겠다고
+/// 잡은 포트나 OS가 따로 떼어 둔 범위의 포트에 "쓰이는 중"이 아니라 접근 거부(10013)를 돌려준다
+/// (CI의 Windows에서 실제로 났다). 유닉스에서 권한이 없어 못 여는 낮은 포트도 같은 종류다 — 다음
+/// 포트들도 못 열면 마지막 오류가 그대로 나간다.
+pub fn port_unusable(kind: io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+    )
+}
+
+/// loopback 리스너를 `first` 포트에 열고, 그 포트를 쓸 수 없으면 다음 포트로 옮겨 가며 연다.
+/// 포트 탓([`port_unusable`])이 아닌 오류는 곧바로 돌려준다.
 pub async fn bind_loopback_near(first: u16, tries: u16) -> io::Result<TcpListener> {
     let mut last = io::Error::new(io::ErrorKind::InvalidInput, "no port to try");
     for port in port_candidates(first, tries) {
         match bind_loopback(port).await {
             Ok(listener) => return Ok(listener),
-            Err(e) if e.kind() == io::ErrorKind::AddrInUse => last = e,
+            Err(e) if port_unusable(e.kind()) => last = e,
             Err(e) => return Err(e),
         }
     }
@@ -1251,7 +1264,17 @@ mod tests {
         );
         // 옮길 여지를 주지 않으면 쓰이는 중이라고 알린다.
         let err = bind_loopback_near(first, 1).await.expect_err("must fail");
-        assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
+        assert!(port_unusable(err.kind()), "{err}");
+    }
+
+    #[test]
+    fn only_port_trouble_moves_on_to_the_next_port() {
+        assert!(port_unusable(io::ErrorKind::AddrInUse));
+        // Windows: 남이 혼자 잡은 포트 · OS가 떼어 둔 범위(10013).
+        assert!(port_unusable(io::ErrorKind::PermissionDenied));
+        // 포트를 바꿔도 소용없는 오류는 곧바로 알린다.
+        assert!(!port_unusable(io::ErrorKind::AddrNotAvailable));
+        assert!(!port_unusable(io::ErrorKind::InvalidInput));
     }
 
     #[test]

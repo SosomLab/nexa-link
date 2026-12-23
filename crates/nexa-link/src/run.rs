@@ -622,7 +622,7 @@ pub(crate) fn connect(
             println!("forward {local} {service} {peer}");
             if local.port() != first && first != 0 {
                 eprintln!(
-                    "note: local port {first} is in use; using {} instead",
+                    "note: local port {first} is not available; using {} instead",
                     local.port()
                 );
             }
