@@ -75,6 +75,23 @@ LOCAL_PORT="$(sed -n 's/^forward 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "${OUT}/connec
 
 python3 scripts/lib/netbench.py bench "${PORT}" direct ${BENCH_ARGS[@]+"${BENCH_ARGS[@]}"} >> "${SUM}" || fail "direct bench"
 python3 scripts/lib/netbench.py bench "${LOCAL_PORT}" tunnel ${BENCH_ARGS[@]+"${BENCH_ARGS[@]}"} >> "${SUM}" || fail "tunnel bench"
+# 부하 중의 작은 왕복 — 같은 터널(연결 하나)에서 대량 전송이 도는 동안 입력 크기의 왕복이 얼마나
+# 밀리는가(DR-13 · 흐름 우선순위의 근거). 부하는 내가 띄워서 끝나면 내가 끝낸다.
+busy() {
+  # shellcheck disable=SC2086
+  python3 scripts/lib/netbench.py flood "$1" 60 ${3:-} &
+  local flood=$!
+  sleep 0.5
+  python3 scripts/lib/netbench.py ping "$1" "$2" --pings 1000 >> "${SUM}"
+  local rc=$?
+  kill "${flood}" 2>/dev/null; wait "${flood}" 2>/dev/null
+  return "${rc}"
+}
+busy "${PORT}" direct_busy || fail "direct busy ping"
+busy "${LOCAL_PORT}" tunnel_busy || fail "tunnel busy ping"
+# 화면 전송에 가까운 부하(20 Mbps 고른 흐름) — 포화가 아닐 때의 값.
+busy "${PORT}" direct_load20 20 || fail "direct load ping"
+busy "${LOCAL_PORT}" tunnel_load20 20 || fail "tunnel load ping"
 {
   echo "loaded_expose_rss_kb=$(rss_kb "${EXPOSE}") cpu_time=$(cpu_time "${EXPOSE}")"
   echo "loaded_connect_rss_kb=$(rss_kb "${CONNECT}") cpu_time=$(cpu_time "${CONNECT}")"
@@ -86,10 +103,18 @@ python3 - "${SUM}" >> "${SUM}" <<'PY'
 import re, sys
 rows = {}
 for line in open(sys.argv[1], encoding='utf-8'):
-    m = re.match(r'(direct|tunnel) (.*)', line)
+    m = re.match(r'(direct|tunnel|direct_busy|tunnel_busy|direct_load20|tunnel_load20) (.*)', line)
     if m:
         rows[m.group(1)] = dict(kv.split('=') for kv in m.group(2).split())
 d, t = rows['direct'], rows['tunnel']
+db, tb = rows['direct_busy'], rows['tunnel_busy']
+print('added_busy rtt_p50_us=%d rtt_p99_us=%d' % (
+    int(tb['rtt_p50_us']) - int(db['rtt_p50_us']),
+    int(tb['rtt_p99_us']) - int(db['rtt_p99_us'])))
+dl, tl = rows['direct_load20'], rows['tunnel_load20']
+print('added_load20 rtt_p50_us=%d rtt_p99_us=%d' % (
+    int(tl['rtt_p50_us']) - int(dl['rtt_p50_us']),
+    int(tl['rtt_p99_us']) - int(dl['rtt_p99_us'])))
 print('added rtt_p50_us=%d rtt_p99_us=%d throughput_ratio=%.3f' % (
     int(t['rtt_p50_us']) - int(d['rtt_p50_us']),
     int(t['rtt_p99_us']) - int(d['rtt_p99_us']),
@@ -104,7 +129,7 @@ import re, sys
 vals = {}
 for line in open(sys.argv[1], encoding='utf-8'):
     line = line.strip()
-    m = re.match(r'(direct|tunnel|added) (.*)', line)
+    m = re.match(r'(direct|tunnel|added|direct_busy|tunnel_busy|added_busy|direct_load20|tunnel_load20|added_load20) (.*)', line)
     if m:
         for kv in m.group(2).split():
             k, v = kv.split('=')
