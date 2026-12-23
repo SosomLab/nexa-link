@@ -1,0 +1,19 @@
+[package]
+name = "nlink-agent"
+description = "Nexa Link agent runtime: stream relay and tunnel serving on top of the transport port."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+nlink-core = { workspace = true }
+# 비동기 런타임 — 필요한 기능만 켠다(docs/10 §3 원장).
+tokio = { workspace = true }

@@ -13,7 +13,7 @@ FLOW_NAME=gate
 
 # 외부 C 의존이 없는 크레이트만 교차 clippy 한다 — 전송 어댑터(외부 암호 라이브러리의 빌드 스크립트가
 # 대상 OS용 C 컴파일러를 요구)는 호스트 clippy + CI(3-OS 실행)가 본다.
-CROSS_PKGS="-p nlink-core"
+CROSS_PKGS="-p nlink-core -p nlink-agent"
 cross_clippy() {
   local target="$1"
   rustup target list --installed 2>/dev/null | grep -qx "${target}" || { echo "target ${target} 미설치"; return 99; }

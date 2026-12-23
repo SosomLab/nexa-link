@@ -47,4 +47,4 @@ nexa-sql의 라이선스에는 약관 말고도 **활성화 구조**(공유 라�
 
 | crate | 쓰는 곳(가둔 자리) | 왜 | 라이선스 | 날짜 |
 | --- | --- | --- | --- | --- |
-| (아직 없음) | | | | |
+| `tokio` 1.x(기능 = rt · net · io-util · time · sync · macros만) | `nlink-agent`(wrapper) — core에는 들이지 않는다 | 비동기 런타임 · TCP · 타이머. 전송 권장안(iroh)이 tokio를 요구하므로 같은 것을 쓴다(런타임 둘 금지) · 전이 의존 = bytes · mio · socket2 · pin-project-lite · libc + 매크로(빌드 때만) | MIT | 2026-12-24 |
