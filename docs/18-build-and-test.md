@@ -1,0 +1,142 @@
+# 18 · 빌드 · 테스트 · 점검 하네스 (SSOT)
+
+> 빌드 · 시험 · 게이트 · CI · 임시물 정리 절차의 **단일 원천**. 절차(스크립트 · 워크플로)를 바꾼 그 커밋에서 이 문서도 같이 고친다([16 §2](16-doc-git-conventions.md) 규칙 4). 검증 시점 · 흐름 원칙 = [15 §4](15-dev-methodology.md) · 결정 = DR-5 · DR-6([10](10-decision-record.md)).
+> 작성 2026-12-24(M0 스캐폴딩 시점 · 미커밋). 경과 = [journal 12-24 §6](journal/2026-12-24.md).
+
+## 1. 도구
+
+| 항목 | 내용 | 자리 |
+| --- | --- | --- |
+| 도구 체인 | Rust **stable** 고정 · 구성 요소 `rustfmt` · `clippy` | `rust-toolchain.toml` |
+| 교차 타깃 | `x86_64-pc-windows-msvc` · `aarch64-pc-windows-msvc` · `x86_64-apple-darwin` · `aarch64-apple-darwin` · `x86_64-unknown-linux-gnu`(rustup이 설치 · 표준 라이브러리만) | `rust-toolchain.toml` |
+| 최소 판 | `rust-version = "1.91"` | 루트 `Cargo.toml` `[workspace.package]` |
+| Windows 정적 CRT | MSVC 두 타깃에 `+crt-static`(외부 런타임 의존 0) · `RUSTFLAGS` 환경 변수가 있으면 이 설정이 통째로 무시되므로 워크플로에 두지 않는다 | `.cargo/config.toml` |
+| 공통 린트 | `unsafe_code = deny` · `unreachable_pub` · `missing_debug_implementations` · clippy `unwrap_used` 등 — 크레이트는 `[lints] workspace = true`로 상속 · 시험 코드의 `unwrap` · `expect`는 허용 | 루트 `Cargo.toml` · `clippy.toml` |
+
+**rustup의 cargo를 쓴다(실측 12-24)**: 교차 타깃은 rustup 도구 체인에만 설치돼 있다. Homebrew 등 다른 cargo가 `PATH` 앞에 있으면 교차 clippy가 ``error[E0463]: can't find crate for `std` ``로 실패한다. 그래서 흐름 공용 함수(`scripts/lib/flow.sh`)가 `~/.cargo/bin/rustup`이 있으면 `~/.cargo/bin`을 `PATH` 앞에 둔다 — 스크립트를 거치지 않고 손으로 교차 clippy를 돌릴 때도 같은 조건을 맞춘다. 경위 = [journal 12-24 §6](journal/2026-12-24.md).
+
+## 2. 빌드
+
+```bash
+cargo build --workspace                  # Debug(기본 — 15 §4)
+cargo build --release -p nexa-link       # 릴리스 프로필
+cargo run -q -p nexa-link -- --version   # 버전 = 루트 Cargo.toml [workspace.package] 한 곳
+cargo run -q -p nexa-link -- --smoke     # 스모크(실행 파일이 뜨고 core에 닿는지만) → "smoke ok <버전>"
+```
+
+- 릴리스 프로필(루트 `Cargo.toml`): `opt-level = "z"`(크기 우선) · `lto = "fat"` · `codegen-units = 1` · `panic = "abort"` · `strip = true`. 데이터 경로 속도(DR-10)에 영향이 측정되면 해당 크레이트만 올린다(측정으로 결정).
+- 작업공간 멤버(M0) = `nlink-core`(core · 의존 0) · `nexa-link`(bin · wrapper). 크레이트는 그 기능을 만들 때 늘린다([01 §2](01-architecture.md)).
+- Release 빌드는 사용자 요청 · 성능 측정 · 릴리스 작업 때만([15 §4](15-dev-methodology.md)).
+
+## 3. 한 명령 게이트 — `scripts/gate.sh [quick|full]`
+
+push 전에 돌린다. 빨강이면 push하지 않는다(DR-5). 단계를 순차로 돌리고 **실패해도 끝까지** 간 뒤 요약만 출력한다.
+
+| # | 단계 이름 | 명령 | quick | full |
+| --- | --- | --- | --- | --- |
+| 1 | `fmt` | `cargo fmt --all --check` | ● | ● |
+| 2 | `clippy-host` | `cargo clippy --workspace --all-targets -- -D warnings` | ● | ● |
+| 3 | `clippy-windows` | `cargo clippy -p nlink-core --target x86_64-pc-windows-msvc --all-targets -- -D warnings` | ● | ● |
+| 4 | `clippy-linux` | `cargo clippy -p nlink-core --target x86_64-unknown-linux-gnu --all-targets -- -D warnings` | ● | ● |
+| 5 | `test` | `cargo test --workspace --quiet` | ● | ● |
+| 6 | `smoke` | `cargo run -q -p nexa-link -- --smoke` | ● | ● |
+| 7 | `release-size` | `cargo build --release -p nexa-link` → `size <파일> <바이트> bytes` 한 줄 | | ● |
+
+- 인자를 생략하면 `quick`. `full`이 아닌 값은 모두 1~6단계만 돈다(값을 검사하지 않고 요약 머리와 판정 줄에 그대로 찍힌다).
+- 교차 clippy(3 · 4)는 그 타깃이 설치돼 있지 않으면 `target <타깃> 미설치`를 남기고 **SKIP**(종료 코드 99)한다.
+- `full`의 `release-size`는 크기를 **보고만** 한다(`size …` 줄을 요약에 덧붙인다) — 한도 판정은 아직 없다(§8).
+- 판정은 요약 **마지막 줄 하나로만** 한다(출력 중간의 `test result: ok`를 성공으로 읽지 않는다 — [15 §4](15-dev-methodology.md)):
+
+  ```
+  ★ GATE OK(quick)
+  ★ GATE 실패(quick): fmt clippy-windows      ← 실패한 단계 이름이 공백으로 이어진다
+  ```
+
+  스크립트 종료 코드도 같다(OK = 0 · 실패 = 1).
+
+### 3-1. 요약과 로그
+
+| 무엇 | 자리 |
+| --- | --- |
+| 실행 폴더 | `target/gate/<YYYYMMDD-HHMMSS>/` (환경 변수 `FLOW_OUT`으로 바꿀 수 있다) |
+| 요약 | `target/gate/<시각>/summary.txt` — 끝나면 화면에도 그대로 출력 |
+| 마지막 실행 | `target/gate/latest` → 마지막 실행 폴더(심볼릭 링크) |
+| 단계 원 로그 | `target/gate/<시각>/NN-<단계>.log`(예 `03-clippy-windows.log`) — **실패한 단계 것만 연다** |
+
+요약 형식:
+
+```
+# gate quick  commit=<짧은 해시>
+PASS fmt                       0s
+FAIL clippy-windows            0s
+     | 2:error[E0463]: can't find crate for `std`     ← 첫 오류 최대 6줄(줄당 200자)
+     | log: target/gate/<시각>/03-clippy-windows.log
+...
+★ GATE 실패(quick): clippy-windows
+```
+
+FAIL 단계 아래의 발췌는 로그에서 `error[` · `error:` · `FAILED` · `panicked` · `^Diff in` · `warning: unused`에 맞는 줄이다.
+
+### 3-2. 단계 종료 코드 규약
+
+| 종료 코드 | 판정 | 게이트 |
+| --- | --- | --- |
+| 0 | PASS | 통과 |
+| 99 | SKIP | 통과(실패 목록에 넣지 않는다) — 전제가 없어 돌릴 수 없을 때만 쓴다 |
+| 그 밖 | FAIL | 실패 목록에 이름을 더하고 다음 단계로 계속 |
+
+### 3-3. 교차 정적 분석이 `nlink-core` 계열만인 이유
+
+`scripts/gate.sh`의 주석 그대로:
+
+> 외부 C 의존이 없는 크레이트만 교차 clippy 한다 — 전송 어댑터(외부 암호 라이브러리의 빌드 스크립트가 대상 OS용 C 컴파일러를 요구)는 호스트 clippy + CI(3-OS 실행)가 본다.
+
+교차 대상은 변수 `CROSS_PKGS`(현재 `-p nlink-core`) 한 곳에서 정한다. 그 밖의 크레이트(`nexa-link` 등)는 호스트 clippy(2단계)와 **CI의 3-OS 실행**(§4)이 본다. macOS(x86_64)는 이 PC가 호스트라 2단계가 맡는다(12-24 기준).
+
+## 4. CI — `.github/workflows/ci.yml`
+
+| 항목 | 내용 |
+| --- | --- |
+| 계기 | `main`에 push · pull request |
+| 행렬 | `windows-latest` · `macos-latest` · `ubuntu-latest` · `fail-fast: false`(한 OS가 실패해도 나머지를 끝까지) |
+| 준비 | `actions/checkout@v4` · `dtolnay/rust-toolchain@stable`(`rustfmt` · `clippy`) · `Swatinem/rust-cache@v2` |
+| 단계 | `cargo fmt --all --check` → `cargo clippy --workspace --all-targets -- -D warnings` → `cargo test --workspace` → `cargo run -q -p nexa-link -- --smoke` |
+| 환경 | `CARGO_TERM_COLOR: always` · `RUSTFLAGS`를 두지 않는다(§1 정적 CRT) |
+
+- 로컬 게이트 통과는 CI 통과가 아니다(도구 체인 판 차이 · 로컬 교차 분석은 `nlink-core`만) — push 뒤 CI 결과를 확인해 journal에 적는다([15 §4](15-dev-methodology.md)).
+- M0 시점 CI는 아직 한 번도 돌지 않았다(미커밋 · 첫 push 대기 — [TODO](TODO.md) T-07).
+
+## 5. 임시물 정리 — `scripts/tmp-clean.sh`
+
+```bash
+scripts/tmp-clean.sh           # 지울 후보와 크기만 보인다
+scripts/tmp-clean.sh --apply   # 실제로 지운다
+```
+
+- 대상(나이 가드 = 마지막 수정이 `NLINK_TMP_AGE_DAYS`일(기본 7) 넘은 것만):
+  - OS 임시 폴더(`TMPDIR`, 없으면 `/tmp`) 바로 아래의 `nlink-*`
+  - `target/gate` · `target/verify` · `target/perf` 바로 아래의 실행 폴더(지금 있는 것은 `target/gate`뿐 — 나머지는 흐름이 생기면 쓰인다)
+- 다른 프로젝트의 임시물은 건드리지 않는다(접두 화이트리스트). 빌드 캐시 본체(`target/` 자체)는 대상이 아니다 — `cargo clean`은 사용자 지시 때만([15 §5](15-dev-methodology.md)).
+- 판정 줄: `★ TMP-CLEAN 후보 <n>(삭제하려면 --apply)` / `★ TMP-CLEAN OK(삭제 <n>)`.
+- 직접 `rm`은 권한상 확인 창이 뜨므로 정리는 이 스크립트로 한다([15 §9-3](15-dev-methodology.md)).
+
+## 6. 새 스크립트를 더할 때
+
+1. **흐름 공용 함수를 쓴다** — `FLOW_NAME=<흐름>`을 정한 뒤 `scripts/lib/flow.sh`를 source하고 `flow_begin <수준>` → `flow_step <이름> <명령…>` 반복 → `flow_end <수준>`. 산출은 `target/<흐름>/<시각>/` · `target/<흐름>/latest`로 자동 정리되고 rustup `PATH` 처방도 함께 적용된다.
+2. **요약은 짧게** — 단계별 PASS/FAIL/SKIP · 소요 초 · 첫 오류 몇 줄 · 원 로그 경로만. 긴 출력은 단계 로그 파일에만 둔다(DR-6 입출력 토큰 최소).
+3. **실패해도 끝까지** — `flow_step`은 단계가 실패해도 0을 돌려주고 다음으로 간다. 싼 단계를 앞에 둔다. 판정은 `flow_end`가 쓰는 고정 판정 줄 `★ <흐름 대문자> OK(<수준>)` / `★ <흐름 대문자> 실패(<수준>): <단계…>` 하나로만.
+4. 단계 함수는 §3-2 종료 코드 규약(0 / 99 / 그 밖)을 지킨다.
+5. 새 흐름이 산출 폴더를 만들면 `scripts/tmp-clean.sh`의 정리 대상에 들어 있는지 확인한다.
+6. 스크립트를 더하거나 바꾼 **그 커밋에서** 이 문서를 고친다. 같은 종류의 수작업을 두 번째 만나면 스크립트로 올린다([15 §4](15-dev-methodology.md)).
+
+## 7. 실측 이력
+
+| 날짜 | 무엇 | 결과 | 근거 |
+| --- | --- | --- | --- |
+| 12-24 | `scripts/gate.sh` quick 첫 실행 | `★ GATE 실패(quick): fmt clippy-windows clippy-linux` — 교차 clippy `E0463 can't find crate for std` | [journal §6](journal/2026-12-24.md) |
+| 12-24 | 처방(rustup `PATH` 앞 · 형식 정리) 뒤 재실행 | `★ GATE OK(quick)` — 6단계 PASS(단계당 0~1초) | [journal §6](journal/2026-12-24.md) |
+
+## 8. 예정
+
+- **예산 게이트(M4)** — [00 §6](00-product-scope.md)의 품질 예산(실행 파일 크기 · 유휴 상주 메모리 · 유휴 CPU · 추가 지연 · 처리량)을 측정 흐름으로 재고 수치를 확정한 뒤 게이트 단계로 넣는다([TODO](TODO.md) T-28 · T-32). 그 전까지 `full`의 `release-size`는 보고만 한다.
+- 전송 어댑터 크레이트가 들어오면 그 크레이트는 교차 clippy에 넣지 않는다(§3-3) — CI 3-OS 실행이 맡는다.
