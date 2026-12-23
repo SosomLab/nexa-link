@@ -52,7 +52,7 @@
 | T-21 | P0 | 중 | T-16 | 설정 파일 — `NLINK_HOME` → 사용자 설정 폴더 · 설정 키 레지스트리 한 곳 · `path.direct_wait_secs` · `path.repunch_grace_secs` · 저장은 형제 `nexa-conf` 후보([01 §3-2](01-architecture.md)) | ✅ 12-24 `settings.conf`(key=value · nexa-conf와 같은 글 형식) · 키 8개 레지스트리 `nlink-agent::settings` · `nexa-link config` · 틀린 값은 멈춤 · 모르는 키는 경고. `nexa-conf` 크레이트 직접 의존은 UI 단계에서(형제 path 의존은 CI에 형제 저장소가 있어야 한다) |
 | T-22 | P0 | 중 | T-21 | 짝짓기 — 기기 ID 문자열을 대역 외로 주고받아 허용 목록 파일에 올린다 · 기기별 허용 서비스([01 §4-1](01-architecture.md)) | ✅ 12-24 `allow` · `revoke` · `allowed` · 파일 `allow.conf`(원자적 쓰기 · 깨지면 통째 거부) · expose = 파일 ∪ `--allow` · 남은 것 = 실행 중 반영(지금은 expose를 다시 띄워야 한다 — T-34 제어 통로에서) |
 | T-23 | P1 | 소 | T-21 | 로컬 포트가 쓰는 중이면 다음 빈 포트로 옮기고 알림([00 §3-1](00-product-scope.md)) | ✅ 12-24 기본 포트만 옮긴다(직접 고른 `--port`는 옮기지 않고 실패) · `local.port_tries`(기본 10) · 옮기면 표준 오류에 알림 |
-| T-24 | P1 | 소 | T-22 | 실행 도우미 — RDP `.rdp`(로컬 포트 13389 · 3389 회피) | 🚧 12-24 접속 안내 한 줄(`hint: mstsc /v:127.0.0.1:13389`) · 남은 것 = `.rdp` 파일 생성 |
+| T-24 | P1 | 소 | T-22 | 실행 도우미 — RDP `.rdp`(로컬 포트 13389 · 3389 회피) | ✅ 12-24 접속 안내 한 줄 + `--rdp-file <경로>`([journal §22](journal/2026-12-24.md)) · 실제 프로그램 확인 = R-2 |
 | T-25 | P1 | 소 | T-22 | 실행 도우미 — 화면 공유 `vnc://127.0.0.1:15900` | 🚧 12-24 접속 안내 한 줄(`hint: open vnc://127.0.0.1:15900`) · 남은 것 = 실기 확인(R-2) |
 | T-26 | P0 | 소 | T-20 | 실행 도우미 — ssh 설정(별칭 · `ProxyCommand` · 기기별 `HostKeyAlias`) | ✅ 12-24 `nexa-link ssh-config <ID> [--name 별칭]` — 블록을 출력만 한다(사용자 파일은 고치지 않는다) · `HostKeyAlias nexa-link-<ID>` · 경로 따옴표 처리 |
 | T-27 | P0 | 소 | T-26 | `ssh <별칭>`이 터널로 붙는다(M3 끝 조건 시험) | ✅ 12-24 `scripts/e2e-ssh.sh` — 임시 sshd(loopback) + 실제 `ssh`가 ProxyCommand로 접속 2회 · 호스트 키가 기기 ID 별칭으로 기억됨 · 허용 회수 뒤 거부 · gate full 단계 |

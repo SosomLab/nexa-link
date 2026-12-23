@@ -340,6 +340,22 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
     })
 }
 
+/// `.rdp` 파일을 쓴다. 이미 있는 파일은 우리가 쓴 것(loopback 주소 한 줄)일 때만 덮어쓴다.
+fn write_rdp_file(path: &Path, local: std::net::SocketAddr) -> Result<(), String> {
+    match std::fs::read_to_string(path) {
+        Ok(existing) if !hint::rdp_file_is_ours(&existing) => {
+            return Err(format!(
+                "{} already exists and was not written by nexa-link; not overwriting it",
+                path.display()
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    }
+    std::fs::write(path, hint::rdp_file(local)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// `connect` — 상대 PC의 서비스를 이 PC의 loopback 포트로 가져온다.
 pub(crate) fn connect(
     home_dir: &Path,
@@ -348,6 +364,7 @@ pub(crate) fn connect(
     service: Service,
     port: Option<u16>,
     addrs: Vec<std::net::SocketAddr>,
+    rdp_file: Option<&Path>,
 ) -> Result<(), String> {
     let settings = settings(home_dir, common)?;
     // 직접 고른 포트는 옮기지 않는다(그 포트를 기대하는 쪽이 있다). 기본 포트만 다음 빈 포트로 옮긴다.
@@ -388,6 +405,10 @@ pub(crate) fn connect(
             }
             if let Some(hint) = hint::connect_hint(service, local, crate::platform::OS_KIND) {
                 eprintln!("hint: {hint}");
+            }
+            if let Some(path) = rdp_file {
+                write_rdp_file(path, local)?;
+                println!("rdp-file {}", path.display());
             }
             // 원격 프로그램은 TCP와 같은 번호의 UDP로 말을 건다.
             udp_port = local.port();

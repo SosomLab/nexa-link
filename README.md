@@ -102,7 +102,7 @@ If a default local port is busy, `connect` moves to the next free one and says s
 | `revoke <peer-id> [<service>[,...]]` | Remove services, or the whole peer when no service is given. |
 | `allowed` | Show the allow file. |
 | `expose [--allow <peer-id>=<service>[,...]]...` | Serve allowed peers. |
-| `connect <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...` | Bring a peer's service to a local loopback port. |
+| `connect <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...` | Bring a peer's service to a local loopback port. With `rdp`, `--rdp-file <path>` also writes a `.rdp` file that opens that port (address only; a file you edited is never overwritten). |
 | `proxy <peer-id> <service> [--addr <ip:port>]...` | Carry a service over stdin/stdout (SSH `ProxyCommand`). |
 | `ssh-config <peer-id> [<service>] [--name <alias>] [--addr <ip:port>]...` | Print a `~/.ssh/config` block. |
 

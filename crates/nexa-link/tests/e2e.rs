@@ -513,6 +513,79 @@ fn connect_keeps_its_local_port_and_redials_when_the_tunnel_drops() {
     assert_eq!(round_trip(&local, b"second life"), b"second life");
 }
 
+#[test]
+fn connect_rdp_writes_an_rdp_file_and_never_overwrites_a_users_file() {
+    let (home_a, home_b) = (TempHome::new("fa"), TempHome::new("fb"));
+    let id_b = agent_id(&home_b);
+    let mut exposer = Agent::spawn(&["expose", "--home", home_b.path(), "--bind", "127.0.0.1:0"]);
+    let mut seen = Vec::new();
+    exposer.wait_line("ready", &mut seen);
+    let addr = seen
+        .iter()
+        .find_map(|l| l.strip_prefix("listen "))
+        .expect("listen line")
+        .to_owned();
+    let file = Path::new(home_a.path()).join("office.rdp");
+    let file_arg = file.to_str().expect("utf-8 path");
+    let args = [
+        "connect",
+        &id_b,
+        "rdp",
+        "--port",
+        "0",
+        "--addr",
+        &addr,
+        "--home",
+        home_a.path(),
+        "--bind",
+        "127.0.0.1:0",
+        "--rdp-file",
+        file_arg,
+    ];
+
+    // 처음: 파일이 생기고, 터널의 로컬 포트를 가리킨다.
+    let mut conn = Agent::spawn(&args);
+    let forward = conn.wait_line("forward ", &mut Vec::new());
+    let local = forward.split(' ').next().expect("forward address");
+    assert_eq!(conn.wait_line("rdp-file ", &mut Vec::new()), file_arg);
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("rdp file"),
+        format!("full address:s:{local}\r\n")
+    );
+    drop(conn);
+
+    // 다시: 우리가 쓴 파일은 새 포트로 고쳐 쓴다.
+    let mut conn = Agent::spawn(&args);
+    let forward = conn.wait_line("forward ", &mut Vec::new());
+    let local = forward
+        .split(' ')
+        .next()
+        .expect("forward address")
+        .to_owned();
+    conn.wait_line("rdp-file ", &mut Vec::new());
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("rdp file"),
+        format!("full address:s:{local}\r\n")
+    );
+    drop(conn);
+
+    // 사용자가 손본 파일은 덮어쓰지 않고 멈춘다.
+    let edited = format!("full address:s:{local}\r\nusername:s:someone\r\n");
+    std::fs::write(&file, &edited).expect("edit");
+    let out = Command::new(BIN)
+        .args(args)
+        .env_remove("NLINK_HOME")
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("not overwriting"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&file).expect("rdp file"), edited);
+}
+
 fn udp_echo_service() -> u16 {
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind udp echo");
     let port = socket.local_addr().expect("addr").port();

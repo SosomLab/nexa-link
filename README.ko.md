@@ -102,7 +102,7 @@ PC 두 대: **A**에 서비스(예: SSH 서버)가 있고 **B**가 A에 접속�
 | `revoke <peer-id> [<service>[,...]]` | 서비스를 뺍니다. 서비스를 주지 않으면 그 기기를 통째로 뺍니다. |
 | `allowed` | 허용 목록 파일을 보여 줍니다. |
 | `expose [--allow <peer-id>=<service>[,...]]...` | 허용된 기기에게 서비스를 엽니다. |
-| `connect <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...` | 상대의 서비스를 이 PC의 loopback 포트로 가져옵니다. |
+| `connect <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...` | 상대의 서비스를 이 PC의 loopback 포트로 가져옵니다. `rdp`일 때 `--rdp-file <경로>`를 주면 그 포트를 여는 `.rdp` 파일도 쓴다(주소만 · 사용자가 손본 파일은 덮어쓰지 않는다). |
 | `proxy <peer-id> <service> [--addr <ip:port>]...` | 서비스를 표준 입출력으로 나릅니다(SSH `ProxyCommand`). |
 | `ssh-config <peer-id> [<service>] [--name <alias>] [--addr <ip:port>]...` | `~/.ssh/config` 블록을 출력합니다. |
 

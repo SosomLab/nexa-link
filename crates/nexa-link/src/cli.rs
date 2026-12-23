@@ -15,7 +15,8 @@ Usage:
   nexa-link revoke <peer-id> [<service>[,<service>...]]
   nexa-link allowed
   nexa-link expose [--allow <peer-id>=<service>[,<service>...]]...
-  nexa-link connect <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...
+    nexa-link connect <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...
+      (with the rdp service, --rdp-file <path> also writes a .rdp file that opens the tunnel's local port)
   nexa-link proxy <peer-id> <service> [--addr <ip:port>]...
       (carries the service over stdin/stdout, e.g. ssh -o ProxyCommand='nexa-link proxy <peer-id> ssh')
   nexa-link ssh-config <peer-id> [<service>] [--name <alias>] [--addr <ip:port>]...
@@ -71,6 +72,8 @@ pub(crate) enum Command {
         service: Service,
         port: Option<u16>,
         addrs: Vec<SocketAddr>,
+        /// 접속 정보를 적어 둘 `.rdp` 파일(서비스가 rdp일 때만).
+        rdp_file: Option<std::path::PathBuf>,
     },
     /// ssh 설정 블록을 출력한다.
     SshConfig {
@@ -99,6 +102,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
     let mut port = None;
     let mut addrs = Vec::new();
     let mut name = None;
+    let mut rdp_file = None;
     let mut words = Vec::new();
     let mut it = args.iter().copied();
     while let Some(arg) = it.next() {
@@ -129,6 +133,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                 );
             }
             "--name" => name = Some(value(arg, &mut it)?.to_owned()),
+            "--rdp-file" => rdp_file = Some(std::path::PathBuf::from(value(arg, &mut it)?)),
             "--addr" => {
                 let v = value(arg, &mut it)?;
                 addrs.push(
@@ -155,6 +160,9 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
     };
     if name.is_some() && words.first() != Some(&"ssh-config") {
         return Err("--name is only an option of 'ssh-config'".to_owned());
+    }
+    if rdp_file.is_some() && !matches!(words.as_slice(), ["connect", _, "rdp"]) {
+        return Err("--rdp-file is only an option of 'connect <peer-id> rdp'".to_owned());
     }
     match words.as_slice() {
         ["id"] => {
@@ -223,6 +231,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                 service,
                 port,
                 addrs,
+                rdp_file,
             })
         }
         ["proxy", peer, service] => {
@@ -280,6 +289,32 @@ mod tests {
 
     fn id_text(b: u8) -> String {
         PeerId::from_bytes([b; 32]).to_string()
+    }
+
+    #[test]
+    fn rdp_file_belongs_to_connect_rdp_only() {
+        let id = PeerId::from_bytes([7; 32]).to_string();
+        let got = parse(&["connect", &id, "rdp", "--rdp-file", "office.rdp"]);
+        let Ok(Command::Connect { rdp_file, .. }) = got else {
+            panic!("{got:?}")
+        };
+        assert_eq!(
+            rdp_file.as_deref(),
+            Some(std::path::Path::new("office.rdp"))
+        );
+        for args in [
+            &["connect", &id, "vnc", "--rdp-file", "x.rdp"][..],
+            &["connect", &id, "tcp:3389", "--rdp-file", "x.rdp"],
+            &["proxy", &id, "rdp", "--rdp-file", "x.rdp"],
+            &["expose", "--rdp-file", "x.rdp"],
+        ] {
+            let err = parse(args).expect_err("must be refused");
+            assert!(
+                err.contains("--rdp-file is only an option"),
+                "{args:?}: {err}"
+            );
+        }
+        assert!(parse(&["connect", &id, "rdp", "--rdp-file"]).is_err());
     }
 
     #[test]

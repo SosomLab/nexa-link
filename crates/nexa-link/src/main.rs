@@ -70,8 +70,18 @@ fn main() -> ExitCode {
             service,
             port,
             addrs,
-        } => home_dir(common.home.as_deref())
-            .and_then(|dir| run::connect(&dir, &common, peer, service, port, addrs)),
+            rdp_file,
+        } => home_dir(common.home.as_deref()).and_then(|dir| {
+            run::connect(
+                &dir,
+                &common,
+                peer,
+                service,
+                port,
+                addrs,
+                rdp_file.as_deref(),
+            )
+        }),
         Command::Proxy {
             common,
             peer,

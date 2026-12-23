@@ -29,6 +29,28 @@ pub(crate) fn connect_hint(service: Service, local: SocketAddr, os: OsKind) -> O
     }
 }
 
+/// 터널의 로컬 포트를 여는 `.rdp` 파일 내용(원격 데스크톱 연결 · Windows App이 읽는 `키:형:값` 줄).
+///
+/// 주소만 적는다 — 계정 · 암호 · 화면 설정은 넣지 않는다(사용자가 원격 프로그램에서 정한다).
+/// 줄 끝은 CRLF(Windows 프로그램이 만드는 형식).
+pub(crate) fn rdp_file(local: SocketAddr) -> String {
+    format!("full address:s:{}:{}\r\n", local.ip(), local.port())
+}
+
+/// 그 파일을 우리가 덮어써도 되는가 — 없거나, 우리가 쓴 것(loopback 주소 한 줄뿐)일 때만.
+/// 사용자가 손본 `.rdp`(다른 줄이 있는 것)는 건드리지 않는다.
+pub(crate) fn rdp_file_is_ours(existing: &str) -> bool {
+    let mut lines = existing.lines().filter(|l| !l.trim().is_empty());
+    match (lines.next(), lines.next()) {
+        (Some(only), None) => only
+            .strip_prefix("full address:s:")
+            .and_then(|addr| addr.parse::<SocketAddr>().ok())
+            .is_some_and(|addr| addr.ip().is_loopback()),
+        (None, _) => true,
+        _ => false,
+    }
+}
+
 /// 명령 줄 한 칸으로 안전한 글자만이면 그대로, 아니면 큰따옴표로 감싼다(ssh는 `ProxyCommand`를 셸로 돌린다).
 fn shell_word(text: &str) -> String {
     let plain = !text.is_empty()
@@ -71,6 +93,22 @@ pub(crate) fn ssh_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rdp_file_points_at_the_local_port_and_only_ours_may_be_overwritten() {
+        let local: SocketAddr = "127.0.0.1:13389".parse().expect("addr");
+        let text = rdp_file(local);
+        assert_eq!(text, "full address:s:127.0.0.1:13389\r\n");
+        // 우리가 쓴 것 · 빈 파일은 덮어써도 된다.
+        assert!(rdp_file_is_ours(&text));
+        assert!(rdp_file_is_ours(""));
+        assert!(rdp_file_is_ours("full address:s:127.0.0.1:13390\n\n"));
+        // 사용자가 손본 것 · 다른 곳을 가리키는 것 · 다른 내용은 건드리지 않는다.
+        assert!(!rdp_file_is_ours(&format!("{text}username:s:someone\r\n")));
+        assert!(!rdp_file_is_ours("full address:s:192.0.2.10:3389\r\n"));
+        assert!(!rdp_file_is_ours("full address:s:not-an-address\r\n"));
+        assert!(!rdp_file_is_ours("screen mode id:i:2\r\n"));
+    }
 
     fn at(port: u16) -> SocketAddr {
         SocketAddr::from(([127, 0, 0, 1], port))
