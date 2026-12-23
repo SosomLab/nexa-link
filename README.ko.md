@@ -105,9 +105,9 @@ PC 두 대: **A**에 서비스(예: SSH 서버)가 있고 **B**가 A에 접속�
 | `connect <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...` | 상대의 서비스를 이 PC의 loopback 포트로 가져옵니다. `rdp`일 때 `--rdp-file <경로>`를 주면 그 포트를 여는 `.rdp` 파일도 쓴다(주소만 · 사용자가 손본 파일은 덮어쓰지 않는다). |
 | `proxy <peer-id> <service> [--addr <ip:port>]...` | 서비스를 표준 입출력으로 나릅니다(SSH `ProxyCommand`). |
 | `ssh-config <peer-id> [<service>] [--name <alias>] [--addr <ip:port>]...` | `~/.ssh/config` 블록을 출력합니다. |
-| `verify <peer-id>` | 이 기기와 그 상대의 안전번호를 출력합니다. 양쪽이 같은 숫자를 보면 주고받은 ID가 중간에 바뀌지 않은 것입니다. |
-| `status` | 이 홈으로 떠 있는 `expose`에게 기기 ID · 떠 있은 시간 · 릴레이 연결 상태 · 열린 세션을 묻습니다(지금은 macOS · Linux). |
-| `stop` | 이 홈으로 떠 있는 `expose`를 정상 종료시킵니다. 사라진 뒤에 `stopped`를 찍으므로 곧바로 같은 홈으로 다시 띄울 수 있습니다(지금은 macOS · Linux). `autostart` 정의로 띄운 `expose`는 실패했을 때만 다시 뜨고 `stop` 뒤에는 다시 뜨지 않습니다. |
+| `verify <peer-id>` | 이 기기와 그 상대의 안전번호를 출력합니다. 양쪽이 같은 숫자(다섯 자리 열두 묶음)를 보면 주고받은 ID가 중간에 바뀌지 않은 것입니다. |
+| `status` | 이 홈으로 떠 있는 `expose`에게 기기 ID · 떠 있은 시간 · 프로그램 버전 · 릴레이 연결 상태 · 열린 세션을 묻습니다(지금은 macOS · Linux). |
+| `stop` | 이 홈으로 떠 있는 `expose`를 정상 종료시킵니다. 사라진 뒤에 `stopped`를 찍으므로 곧바로 같은 홈으로 다시 띄울 수 있습니다(지금은 macOS · Linux). `autostart` 정의로 띄운 `expose`는 실패했을 때만 다시 뜨고 `stop` 뒤에는 다시 뜨지 않습니다. 한 홈에는 `expose`가 하나만 뜹니다 — 둘째는 먼저 뜬 것이 끝날 때까지 거절됩니다. |
 | `relay-id [<peer-id>]` | 기기 ID를 릴레이 서버의 허용 목록이 받는 표기로 출력합니다(생략하면 이 기기). |
 | `autostart` | 로그인할 때 `expose`를 띄우는 이 OS의 정의(LaunchAgent · systemd 사용자 유닛 · `schtasks` 줄)를 출력합니다. 아무것도 설치하지 않습니다. |
 

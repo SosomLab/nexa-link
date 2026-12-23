@@ -105,9 +105,9 @@ If a default local port is busy, `connect` moves to the next free one and says s
 | `connect <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...` | Bring a peer's service to a local loopback port. With `rdp`, `--rdp-file <path>` also writes a `.rdp` file that opens that port (address only; a file you edited is never overwritten). |
 | `proxy <peer-id> <service> [--addr <ip:port>]...` | Carry a service over stdin/stdout (SSH `ProxyCommand`). |
 | `ssh-config <peer-id> [<service>] [--name <alias>] [--addr <ip:port>]...` | Print a `~/.ssh/config` block. |
-| `verify <peer-id>` | Print a safety number for this device and that peer. If both sides read the same number, the IDs were not swapped on the way. |
-| `status` | Ask the running `expose` of this home for its device ID, uptime, relay connection state and open sessions (macOS and Linux for now). |
-| `stop` | Ask the running `expose` of this home to shut down cleanly. Prints `stopped` once it is gone, so the same home can be started again right away (macOS and Linux for now). An `expose` started from the `autostart` definition is restarted only when it fails, not after `stop`. |
+| `verify <peer-id>` | Print a safety number for this device and that peer. If both sides read the same number (twelve groups of five digits), the IDs were not swapped on the way. |
+| `status` | Ask the running `expose` of this home for its device ID, uptime, program version, relay connection state and open sessions (macOS and Linux for now). |
+| `stop` | Ask the running `expose` of this home to shut down cleanly. Prints `stopped` once it is gone, so the same home can be started again right away (macOS and Linux for now). An `expose` started from the `autostart` definition is restarted only when it fails, not after `stop`. Only one `expose` runs per home; a second one is refused until the first ends. |
 | `relay-id [<peer-id>]` | Print a device ID in the form a relay server's allow list takes (this device when omitted). |
 | `autostart` | Print how to start `expose` when you log in on this OS (LaunchAgent, systemd user unit, or `schtasks` line). Installs nothing. |
 
