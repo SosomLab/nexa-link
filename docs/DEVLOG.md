@@ -4,6 +4,7 @@
 
 ## 2026-12-24
 
+- 12-24 37차 — **보호 옵션 ④ 안전번호 대조** `nexa-link verify <ID>`: 두 ID의 SHA-256에서 다섯 자리 × 6묶음 — ID를 주고받는 길의 바꿔치기를 사람이 견줘 잡는다 · SHA-256은 core에 직접(표준 벡터 · 파이썬 값과 대조)([journal §37](journal/2026-12-24.md)).
 - 12-24 36차 — **Windows 결함 수정(CI가 잡음)**: 로컬 포트 옮기기가 `AddrInUse`만 봐서 Windows의 접근 거부(10013 · 독점 · 예약 범위 포트)에서 멈췄다 → `port_unusable` 판정으로 · CI는 작업별 결론으로 본다([journal §36](journal/2026-12-24.md)).
 - 12-24 35차 — **`status`에 릴레이 연결 상태**(`relay <URL> connected|refused|…`) — 판을 올리지 않고 줄만 더함(모르는 줄은 건너뛴다는 규칙의 첫 사용)([journal §35](journal/2026-12-24.md)).
 - 12-24 34차 — **제어 통로 첫 조각 `nexa-link status`**(T-34): 형식은 core(`control` 판 1) · 세션 등록부는 agent(표를 버리면 지워짐) · 통로는 홈 폴더의 유닉스 소켓 — 떠 있는 `expose`의 기기 ID · 떠 있은 시간 · 열린 세션. Windows는 아직 없음([journal §34](journal/2026-12-24.md)).

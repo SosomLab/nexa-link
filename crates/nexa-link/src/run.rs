@@ -255,6 +255,24 @@ pub(crate) fn id_of(home_dir: &Path) -> Result<PeerId, String> {
     Ok(nlink_iroh::peer_id_of(&identity(home_dir)?))
 }
 
+/// `verify` — 이 기기와 `peer`의 안전번호. 양쪽이 같은 숫자를 보면 서로의 ID를 바르게 갖고 있다.
+// 다른 명령과 같은 모양으로 받는다(`and_then`에 넘기는 값).
+#[allow(clippy::needless_pass_by_value)]
+pub(crate) fn verify(home_dir: &Path, peer: PeerId) -> Result<(), String> {
+    let own = id_of(home_dir)?;
+    if own == peer {
+        return Err("that is this device's own ID; give the other device's ID".to_owned());
+    }
+    println!(
+        "safety-number {}",
+        nlink_core::safety::safety_number(&own, &peer)
+    );
+    eprintln!(
+        "Read this number to the other person (by voice or in person, not over the channel that carried the ID). They run 'nexa-link verify <your-id>' and must see the same number. If it differs, do not allow that device."
+    );
+    Ok(())
+}
+
 /// `relay-id` — 기기 ID를 릴레이 서버의 허용 · 차단 목록이 받는 표기로 출력한다.
 // 깔때기 하나로 쓰려고 값으로 받는다(`and_then`에 그대로 넘긴다).
 #[allow(clippy::needless_pass_by_value)]

@@ -23,7 +23,9 @@ Usage:
   nexa-link ssh-config <peer-id> [<service>] [--name <alias>] [--addr <ip:port>]...
             (prints a block for ~/.ssh/config; it does not edit the file; <service> defaults to ssh,
        use tcp:<port> when the peer's SSH server listens on another port)
-    nexa-link status
+    nexa-link verify <peer-id>
+      (prints a safety number; if both sides read the same number, the device IDs were not swapped on the way)
+  nexa-link status
       (asks the running 'expose' of this home: device ID, uptime, open sessions)
   nexa-link relay-id [<peer-id>]
       (prints a device ID in the form a relay server's allow list takes; this device when omitted)
@@ -76,6 +78,11 @@ pub(crate) enum Command {
     Allowed(Common),
     /// 떠 있는 `expose`의 상태를 보여 준다.
     Status(Common),
+    /// 상대 기기와의 안전번호를 출력한다.
+    Verify {
+        common: Common,
+        peer: PeerId,
+    },
     /// 기기 ID를 릴레이 서버 설정이 받는 표기로 출력한다(`peer`가 없으면 이 기기).
     RelayId {
         common: Common,
@@ -265,6 +272,11 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                 services: Vec::new(),
             })
         }
+        ["verify", peer] => {
+            no_extra("verify")?;
+            let peer = peer.parse().map_err(|e| format!("peer id: {e}"))?;
+            Ok(Command::Verify { common, peer })
+        }
         ["status"] => {
             no_extra("status")?;
             Ok(Command::Status(common))
@@ -340,6 +352,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                     | "autostart"
                     | "relay-id"
                     | "status"
+                    | "verify"
                     | "allow"
                     | "revoke"
                     | "allowed"
@@ -586,6 +599,18 @@ mod tests {
         assert!(parse(&["autostart", "rdp"]).is_err());
         assert!(parse(&["autostart", "--port", "1"]).is_err());
     }
+    #[test]
+    fn verify_needs_exactly_one_peer() {
+        let a = PeerId::from_bytes([7; 32]).to_string();
+        assert!(matches!(
+            parse(&["verify", &a]),
+            Ok(Command::Verify { peer, .. }) if peer == PeerId::from_bytes([7; 32])
+        ));
+        assert!(parse(&["verify"]).is_err());
+        assert!(parse(&["verify", "nope"]).is_err());
+        assert!(parse(&["verify", &a, &a]).is_err());
+    }
+
     #[test]
     fn status_takes_only_common_options() {
         assert!(matches!(parse(&["status"]), Ok(Command::Status(_))));

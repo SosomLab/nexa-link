@@ -472,6 +472,34 @@ fn timed_permission_expires_by_itself_while_expose_is_running() {
     assert!(!listed.contains("until="), "{listed}");
 }
 
+/// `verify`: 두 기기가 서로를 넣어 계산한 안전번호는 같고, 다른 기기를 넣으면 다르다.
+#[test]
+fn verify_prints_the_same_safety_number_on_both_sides() {
+    let (home_a, home_b, home_c) = (
+        TempHome::new("va"),
+        TempHome::new("vb"),
+        TempHome::new("vc"),
+    );
+    let (id_a, id_b, id_c) = (agent_id(&home_a), agent_id(&home_b), agent_id(&home_c));
+    let at_a = run_ok(&["verify", &id_b, "--home", home_a.path()]);
+    let at_b = run_ok(&["verify", &id_a, "--home", home_b.path()]);
+    assert_eq!(at_a, at_b);
+    let number = at_a
+        .trim()
+        .strip_prefix("safety-number ")
+        .expect("fixed line");
+    assert_eq!(number.split(' ').count(), 6, "{number}");
+    // 중간에 누가 ID를 바꿔치기했다면(B 대신 C) 숫자가 달라진다.
+    assert_ne!(at_a, run_ok(&["verify", &id_c, "--home", home_a.path()]));
+    // 자기 ID를 넣으면 오류.
+    let own = Command::new(BIN)
+        .args(["verify", &id_a, "--home", home_a.path()])
+        .env_remove("NLINK_HOME")
+        .output()
+        .expect("run");
+    assert_eq!(own.status.code(), Some(1));
+}
+
 /// `relay-id`는 같은 기기 ID를 릴레이 서버가 받는 표기(64자리 소문자 16진)로 낸다.
 #[test]
 fn relay_id_prints_the_same_key_in_the_relay_servers_form() {

@@ -40,6 +40,9 @@ fn main() -> ExitCode {
             Ok(())
         }
         Command::Autostart(common) => run::autostart(&common),
+        Command::Verify { common, peer } => {
+            home_dir(common.home.as_deref()).and_then(|dir| run::verify(&dir, peer))
+        }
         Command::Status(common) => {
             home_dir(common.home.as_deref()).and_then(|dir| run::status(&dir))
         }

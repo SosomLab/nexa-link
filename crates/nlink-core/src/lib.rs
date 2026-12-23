@@ -11,7 +11,9 @@ pub mod class;
 pub mod control;
 pub mod id;
 pub mod policy;
+pub mod safety;
 pub mod service;
+pub mod sha256;
 pub mod transport;
 pub mod wire;
 
