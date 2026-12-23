@@ -472,6 +472,10 @@ fn status_lists_open_sessions_of_the_running_expose() {
     let idle = run_ok(&["status", "--home", home_b.path()]);
     assert!(idle.contains(&format!("id {id_b}\n")), "{idle}");
     assert!(idle.contains("\nsessions 0\n"), "{idle}");
+    assert!(
+        idle.contains(concat!("\nversion ", env!("CARGO_PKG_VERSION"), "\n")),
+        "{idle}"
+    );
 
     // 세션 하나를 열어 둔 채로 묻는다.
     let (_conn, local) = connect(&home_a, &id_b, &service, &addr);

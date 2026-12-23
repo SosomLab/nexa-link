@@ -134,6 +134,9 @@ pub(crate) fn status_text(status: &nlink_core::control::Status) -> String {
         status.id,
         duration(status.uptime_secs)
     );
+    if !status.version.is_empty() {
+        out.push_str(&format!("version {}\n", status.version));
+    }
     for r in &status.relays {
         out.push_str(&format!("relay {} {}\n", r.url, r.health.word()));
     }
@@ -369,6 +372,7 @@ mod tests {
         let text = status_text(&Status {
             id: peer,
             uptime_secs: 3720,
+            version: "0.1.0".to_owned(),
             relays: vec![RelayInfo {
                 url: "https://relay.example/".to_owned(),
                 health: RelayHealth::Refused,
@@ -383,7 +387,7 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "id {peer}\nuptime 1h2m\nrelay https://relay.example/ refused\nsessions 1\nsession {peer} rdp udp 1m5s\n"
+                "id {peer}\nuptime 1h2m\nversion 0.1.0\nrelay https://relay.example/ refused\nsessions 1\nsession {peer} rdp udp 1m5s\n"
             )
         );
     }

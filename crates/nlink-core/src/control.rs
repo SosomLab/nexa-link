@@ -157,10 +157,17 @@ pub struct Status {
     pub id: PeerId,
     /// 에이전트가 떠 있은 시간(초).
     pub uptime_secs: u64,
+    /// 에이전트 프로그램의 버전(낱말 하나). 이 줄을 모르는 옛 에이전트의 답이면 비어 있다.
+    pub version: String,
     /// 쓰는 릴레이의 상태(릴레이를 쓰지 않거나 아직 고르지 못했으면 비어 있다).
     pub relays: Vec<RelayInfo>,
     /// 열린 세션.
     pub sessions: Vec<SessionInfo>,
+}
+
+/// 한 줄의 낱말 하나로 실을 수 있는 글인가(비어 있지 않고 빈칸 · 제어 문자가 없다).
+fn is_word(text: &str) -> bool {
+    !text.is_empty() && !text.contains(|c: char| c.is_whitespace() || c.is_control())
 }
 
 fn kind_word(kind: Kind) -> &'static str {
@@ -177,13 +184,12 @@ impl Status {
             "ok {VERSION}\nid {}\nuptime {}\n",
             self.id, self.uptime_secs
         );
+        if is_word(&self.version) {
+            out.push_str(&format!("version {}\n", self.version));
+        }
         for r in &self.relays {
             // 한 줄 = 낱말 세 개여야 한다 — 빈칸 · 제어 문자가 든 URL은 싣지 않는다.
-            if !r.url.is_empty()
-                && !r
-                    .url
-                    .contains(|c: char| c.is_whitespace() || c.is_control())
-            {
+            if is_word(&r.url) {
                 out.push_str(&format!("relay {} {}\n", r.url, r.health.word()));
             }
         }
@@ -220,7 +226,7 @@ impl Status {
             return Err(ControlError::Version(version));
         }
         let (mut id, mut uptime, mut sessions, mut ended) = (None, None, Vec::new(), false);
-        let mut relays = Vec::new();
+        let (mut relays, mut program) = (Vec::new(), String::new());
         for line in lines {
             let mut words = line.split(' ');
             match (words.next(), ended) {
@@ -228,6 +234,10 @@ impl Status {
                 (Some("end"), _) => ended = words.next().is_none(),
                 (Some("id"), _) => id = words.next().and_then(|w| w.parse().ok()),
                 (Some("uptime"), _) => uptime = words.next().and_then(|w| w.parse().ok()),
+                (Some("version"), _) => match (words.next(), words.next()) {
+                    (Some(word), None) if is_word(word) => word.clone_into(&mut program),
+                    _ => return Err(bad()),
+                },
                 (Some("relay"), _) => {
                     let (Some(url), Some(health), None) = (
                         words.next().filter(|w| !w.is_empty()),
@@ -271,6 +281,7 @@ impl Status {
             (Some(id), Some(uptime_secs), true) => Ok(Self {
                 id,
                 uptime_secs,
+                version: program,
                 relays,
                 sessions,
             }),
@@ -314,6 +325,25 @@ pub fn encode_error(error: &ControlError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 버전 줄은 낱말 하나 — 없으면(옛 에이전트) 빈 글로 읽고, 빈칸이 든 버전은 싣지 않는다.
+    #[test]
+    fn version_line_is_optional_and_one_word() {
+        let with = status();
+        assert!(with.encode().contains("\nversion 0.1.0\n"));
+        assert_eq!(Status::parse(&with.encode()), Ok(with.clone()));
+        let old = with.encode().replace("version 0.1.0\n", "");
+        assert_eq!(Status::parse(&old).map(|s| s.version), Ok(String::new()));
+        let spaced = Status {
+            version: "0.1.0 beta".to_owned(),
+            ..with.clone()
+        };
+        assert!(!spaced.encode().contains("version"));
+        let two = with
+            .encode()
+            .replace("version 0.1.0", "version 0.1.0 extra");
+        assert_eq!(Status::parse(&two), Err(ControlError::Malformed));
+    }
 
     #[test]
     fn ack_round_trips_and_a_cut_or_refused_answer_is_not_an_ack() {
@@ -363,6 +393,7 @@ mod tests {
         Status {
             id: PeerId::from_bytes([1; 32]),
             uptime_secs: 3723,
+            version: "0.1.0".to_owned(),
             relays: vec![
                 RelayInfo {
                     url: "https://relay.example/".to_owned(),

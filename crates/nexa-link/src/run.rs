@@ -518,6 +518,7 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
                     Ok(control::Request::Status) => control::Status {
                         id,
                         uptime_secs: started.elapsed().as_secs(),
+                        version: env!("CARGO_PKG_VERSION").to_owned(),
                         relays: relay_board
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
