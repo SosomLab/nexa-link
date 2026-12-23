@@ -95,6 +95,8 @@ pub enum TunnelEnd {
     Unsupported(&'static str),
     /// 리스너가 loopback이 아니다 — 받지 않는다.
     NotLoopback,
+    /// 상대가 서비스를 열어 주지 않았다(응답을 받기 전에 끊겼으면 `None`).
+    Refused(Option<Reply>),
 }
 
 /// 이 판이 실행할 수 있는 정책인지. `Limited`(속도 제한 릴레이)는 확장 지점만 있고 아직 실행하지 않는다.
@@ -390,6 +392,39 @@ where
     end
 }
 
+/// 스트림을 열어 서비스를 요청한다. 열렸으면 스트림을, 아니면 받은 응답(없으면 `None`)을 돌려준다.
+async fn open_service<C: Connection>(
+    conn: &C,
+    service: Service,
+) -> Result<(C::Send, C::Recv), Option<Reply>> {
+    let (mut send, mut recv) = conn.open_stream().await.map_err(|_| None)?;
+    let asked = async {
+        send.restrict_to_direct().ok()?;
+        let req = Request {
+            kind: Kind::Stream,
+            service,
+        };
+        send.write_all(&req.encode()).await.ok()?;
+        let mut buf = [0u8; RESPONSE_LEN];
+        let mut filled = 0;
+        while filled < buf.len() {
+            match recv.read(&mut buf[filled..]).await {
+                Ok(0) | Err(_) => return None,
+                Ok(n) => filled += n,
+            }
+        }
+        Reply::decode(&buf).ok().flatten()
+    }
+    .await;
+    if asked == Some(Reply::Ok) {
+        Ok((send, recv))
+    } else {
+        send.reset();
+        recv.stop();
+        Err(asked)
+    }
+}
+
 async fn forward_stream<C: Connection>(tcp: TcpStream, conn: Arc<C>, cfg: Arc<ForwardConfig>) {
     let mut report = StreamReport {
         peer: conn.peer(),
@@ -398,35 +433,60 @@ async fn forward_stream<C: Connection>(tcp: TcpStream, conn: Arc<C>, cfg: Arc<Fo
         outcome: None,
     };
     let _ = tcp.set_nodelay(true);
-    if let Ok((mut send, mut recv)) = conn.open_stream().await {
-        let asked = async {
-            send.restrict_to_direct().ok()?;
-            let req = Request {
-                kind: Kind::Stream,
-                service: cfg.service,
-            };
-            send.write_all(&req.encode()).await.ok()?;
-            let mut buf = [0u8; RESPONSE_LEN];
-            let mut filled = 0;
-            while filled < buf.len() {
-                match recv.read(&mut buf[filled..]).await {
-                    Ok(0) | Err(_) => return None,
-                    Ok(n) => filled += n,
-                }
-            }
-            Reply::decode(&buf).ok().flatten()
-        }
-        .await;
-        report.reply = asked;
-        if asked == Some(Reply::Ok) {
+    match open_service(conn.as_ref(), cfg.service).await {
+        Ok((send, recv)) => {
+            report.reply = Some(Reply::Ok);
             let (rd, wr) = tcp.into_split();
             report.outcome = Some(relay(rd, wr, send, recv, cfg.tunnel.relay).await);
-        } else {
-            send.reset();
-            recv.stop();
         }
+        Err(reply) => report.reply = reply,
     }
     cfg.audit.stream_closed(&report);
+}
+
+/// 로컬 읽기/쓰기 한 쌍(표준 입출력 등)을 `conn` 너머의 서비스 하나에 잇는다 — 리스너 없이 스트림 하나만.
+///
+/// SSH의 `ProxyCommand`처럼, 부르는 프로그램이 이 프로세스의 표준 입출력을 연결로 쓰는 경우에 쓴다.
+/// 중계가 끝나면 결과를, 서비스가 열리지 않았거나 경로 정책이 끝냈으면 그 까닭을 돌려준다.
+pub async fn proxy<C, R, W>(
+    conn: Arc<C>,
+    local_rd: R,
+    local_wr: W,
+    cfg: Arc<ForwardConfig>,
+) -> Result<RelayOutcome, TunnelEnd>
+where
+    C: Connection,
+    R: tokio::io::AsyncRead + Unpin + Send,
+    W: tokio::io::AsyncWrite + Unpin + Send,
+{
+    check_policy(cfg.tunnel.policy)?;
+    let mut report = StreamReport {
+        peer: conn.peer(),
+        service: Some(cfg.service),
+        reply: None,
+        outcome: None,
+    };
+    let work = async {
+        match open_service(conn.as_ref(), cfg.service).await {
+            Ok((send, recv)) => {
+                report.reply = Some(Reply::Ok);
+                let out = relay(local_rd, local_wr, send, recv, cfg.tunnel.relay).await;
+                report.outcome = Some(out);
+                Ok(out)
+            }
+            Err(reply) => {
+                report.reply = reply;
+                Err(TunnelEnd::Refused(reply))
+            }
+        }
+    };
+    let result = tokio::select! {
+        r = work => r,
+        end = watch_path(conn.as_ref(), &cfg.tunnel, cfg.audit.as_ref()) => Err(end),
+    };
+    cfg.audit.stream_closed(&report);
+    conn.close("proxy ended");
+    result
 }
 
 #[cfg(test)]
@@ -744,6 +804,76 @@ mod tests {
             rig.fwd.await.expect("join"),
             TunnelEnd::Unsupported(_)
         ));
+    }
+
+    /// B가 `acl`로 서비스하는 상대에 붙은 A의 연결.
+    async fn served_conn(
+        path: PathState,
+        acl: AccessList,
+    ) -> (Arc<MemConn>, tokio::task::JoinHandle<TunnelEnd>) {
+        let hub = MemHub::with_path(path);
+        let a = hub.endpoint(PeerId::from_bytes(A));
+        let b = Arc::new(hub.endpoint(PeerId::from_bytes(B)));
+        let cfg = ServeConfig {
+            acl,
+            tunnel: TunnelConfig::default(),
+            audit: Arc::new(NoAudit),
+        };
+        let task = tokio::spawn(serve(Arc::clone(&b), Arc::new(cfg)));
+        (
+            Arc::new(
+                a.connect(&PeerAddr::new(b.local_id()))
+                    .await
+                    .expect("connect"),
+            ),
+            task,
+        )
+    }
+
+    fn fwd_cfg(service: Service) -> Arc<ForwardConfig> {
+        Arc::new(ForwardConfig {
+            service,
+            tunnel: TunnelConfig::default(),
+            audit: Arc::new(NoAudit),
+        })
+    }
+
+    #[tokio::test]
+    async fn proxy_carries_one_stream_over_plain_io() {
+        let svc = Service::Port(echo_service().await);
+        let (conn, _serve) = served_conn(PathState::Direct, allow(svc)).await;
+        let (mut app, agent_side) = tokio::io::duplex(256);
+        let (rd, wr) = tokio::io::split(agent_side);
+        let task = tokio::spawn(proxy(conn, rd, wr, fwd_cfg(svc)));
+        app.write_all(b"SSH-2.0-client\r\n").await.expect("write");
+        app.shutdown().await.expect("shutdown");
+        let mut back = Vec::new();
+        app.read_to_end(&mut back).await.expect("read");
+        assert_eq!(back, b"SSH-2.0-client\r\n");
+        let out = task.await.expect("join").expect("relay outcome");
+        assert_eq!(
+            (out.to_peer, out.from_peer, out.end),
+            (16, 16, RelayEnd::Clean)
+        );
+    }
+
+    #[tokio::test]
+    async fn proxy_reports_refusal() {
+        let (conn, _serve) = served_conn(PathState::Direct, AccessList::new()).await;
+        let (_app, agent_side) = tokio::io::duplex(64);
+        let (rd, wr) = tokio::io::split(agent_side);
+        let end = proxy(conn, rd, wr, fwd_cfg(Service::Ssh)).await;
+        assert_eq!(end, Err(TunnelEnd::Refused(Some(Reply::Denied))));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn proxy_gives_up_without_direct_path() {
+        let (conn, _serve) = served_conn(PathState::RelayOnly, allow(Service::Ssh)).await;
+        let (_app, agent_side) = tokio::io::duplex(64);
+        let (rd, wr) = tokio::io::split(agent_side);
+        let end = proxy(Arc::clone(&conn), rd, wr, fwd_cfg(Service::Ssh)).await;
+        assert_eq!(end, Err(TunnelEnd::Path(EndReason::NoDirectPath)));
+        assert_eq!(conn.off_direct_bytes(), 0);
     }
 
     #[test]

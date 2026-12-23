@@ -48,6 +48,13 @@ fn main() -> ExitCode {
             addrs,
         } => home_dir(common.home.as_deref())
             .and_then(|dir| run::connect(&dir, &common, peer, service, port, addrs)),
+        Command::Proxy {
+            common,
+            peer,
+            service,
+            addrs,
+        } => home_dir(common.home.as_deref())
+            .and_then(|dir| run::proxy(&dir, &common, peer, service, addrs)),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

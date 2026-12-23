@@ -228,6 +228,55 @@ fn two_agents_carry_a_tcp_service_both_ways() {
     let (_stranger, local_c) = connect(&home_c, &id_b, &service, &addr);
     assert_eq!(refused_bytes(&local_c, b"let me in"), 0);
 
+    // 표준 입출력 프록시: 표준 출력에는 서비스의 바이트만 나온다.
+    let mut proxy = Command::new(BIN)
+        .args([
+            "proxy",
+            &id_b,
+            &service,
+            "--addr",
+            &addr,
+            "--home",
+            home_a.path(),
+            "--bind",
+            "127.0.0.1:0",
+        ])
+        .env_remove("NLINK_HOME")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn proxy");
+    let mut stdin = proxy.stdin.take().expect("stdin");
+    stdin
+        .write_all(b"SSH-2.0-over-stdio\r\n")
+        .expect("write stdin");
+    drop(stdin);
+    let out = proxy.wait_with_output().expect("proxy output");
+    assert_eq!(out.stdout, b"SSH-2.0-over-stdio\r\n");
+    assert_eq!(out.status.code(), Some(0));
+
+    // 프록시도 허용 목록을 넘지 못한다 — 표준 출력 0바이트 · 실패 종료.
+    let denied = Command::new(BIN)
+        .args([
+            "proxy",
+            &id_b,
+            "ssh",
+            "--addr",
+            &addr,
+            "--home",
+            home_a.path(),
+            "--bind",
+            "127.0.0.1:0",
+        ])
+        .env_remove("NLINK_HOME")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run proxy");
+    assert!(denied.stdout.is_empty());
+    assert_eq!(denied.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("refused"));
+
     // 허용된 기기라도 허용 안 된 서비스는 열리지 않는다.
     let (_other, local_ssh) = connect(&home_a, &id_b, "ssh", &addr);
     assert_eq!(refused_bytes(&local_ssh, b"SSH-2.0-test\r\n"), 0);

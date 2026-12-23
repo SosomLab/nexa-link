@@ -12,6 +12,8 @@ Usage:
   nexa-link id
   nexa-link expose [--allow <peer-id>=<service>[,<service>...]]...
   nexa-link connect <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...
+  nexa-link proxy <peer-id> <service> [--addr <ip:port>]...
+      (carries the service over stdin/stdout, e.g. ssh -o ProxyCommand='nexa-link proxy <peer-id> ssh')
 
 Common options:
   --home <dir>       settings folder (default: NLINK_HOME, then the per-user settings folder)
@@ -45,6 +47,12 @@ pub(crate) enum Command {
         peer: PeerId,
         service: Service,
         port: Option<u16>,
+        addrs: Vec<SocketAddr>,
+    },
+    Proxy {
+        common: Common,
+        peer: PeerId,
+        service: Service,
         addrs: Vec<SocketAddr>,
     },
 }
@@ -131,8 +139,20 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                 addrs,
             })
         }
+        ["proxy", peer, service] => {
+            only_for("proxy", "--allow", !allow_lines.is_empty())?;
+            only_for("proxy", "--port", port.is_some())?;
+            let peer = peer.parse().map_err(|e| format!("peer id: {e}"))?;
+            let service = service.parse().map_err(|e| format!("service: {e}"))?;
+            Ok(Command::Proxy {
+                common,
+                peer,
+                service,
+                addrs,
+            })
+        }
         [] => Err("missing command".to_owned()),
-        [cmd, ..] if !matches!(*cmd, "id" | "expose" | "connect") => {
+        [cmd, ..] if !matches!(*cmd, "id" | "expose" | "connect" | "proxy") => {
             Err(format!("unknown command: {cmd}"))
         }
         _ => Err("wrong number of arguments".to_owned()),
@@ -235,6 +255,27 @@ mod tests {
         assert_eq!(service, Service::Rdp);
         assert_eq!(port, Some(0));
         assert_eq!(addrs.len(), 2);
+    }
+
+    #[test]
+    fn proxy_reads_peer_service_and_addrs() {
+        let a = id_text(7);
+        let got = parse(&["proxy", &a, "ssh", "--addr", "127.0.0.1:4000"]);
+        let Ok(Command::Proxy {
+            peer,
+            service,
+            addrs,
+            ..
+        }) = got
+        else {
+            panic!("{got:?}")
+        };
+        assert_eq!(
+            (peer, service, addrs.len()),
+            (PeerId::from_bytes([7; 32]), Service::Ssh, 1)
+        );
+        assert!(parse(&["proxy", &a, "ssh", "--port", "22"]).is_err());
+        assert!(parse(&["proxy", &a]).is_err());
     }
 
     #[test]

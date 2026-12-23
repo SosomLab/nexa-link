@@ -7,8 +7,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use nlink_agent::tunnel::{
-    bind_loopback, forward, serve, Audit, ForwardConfig, ServeConfig, StreamReport, TunnelConfig,
-    TunnelEnd,
+    bind_loopback, forward, proxy as proxy_stream, serve, Audit, ForwardConfig, ServeConfig,
+    StreamReport, TunnelConfig, TunnelEnd,
 };
 use nlink_core::acl::AccessList;
 use nlink_core::id::PeerId;
@@ -22,7 +22,14 @@ use crate::home;
 
 /// 기록을 표준 출력 · 표준 오류로 내보낸다. 기기 ID는 줄여 적는다.
 #[derive(Debug)]
-struct ConsoleAudit;
+struct ConsoleAudit {
+    /// 표준 출력이 데이터 통로일 때(`proxy`)는 고정 줄도 표준 오류로 보낸다.
+    stdout_is_data: bool,
+}
+
+const CONSOLE: ConsoleAudit = ConsoleAudit {
+    stdout_is_data: false,
+};
 
 impl Audit for ConsoleAudit {
     fn route_ready(&self, peer: PeerId, route: Route) {
@@ -30,7 +37,11 @@ impl Audit for ConsoleAudit {
             Route::Direct => "direct",
             Route::RelayLimited => "relay-limited",
         };
-        println!("path {name} {}", peer.short());
+        if self.stdout_is_data {
+            eprintln!("path {name} {}", peer.short());
+        } else {
+            println!("path {name} {}", peer.short());
+        }
     }
 
     fn stream_closed(&self, r: &StreamReport) {
@@ -91,6 +102,8 @@ fn describe(end: &TunnelEnd) -> String {
         TunnelEnd::Listener(kind) => format!("local listener failed: {kind:?}"),
         TunnelEnd::Unsupported(what) => (*what).to_owned(),
         TunnelEnd::NotLoopback => "local listener is not bound to loopback".to_owned(),
+        TunnelEnd::Refused(Some(reply)) => format!("the peer refused the service: {reply:?}"),
+        TunnelEnd::Refused(None) => "the peer closed the stream before answering".to_owned(),
     }
 }
 
@@ -115,7 +128,7 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, acl: AccessList) -> Resul
         let cfg = ServeConfig {
             acl,
             tunnel: TunnelConfig::default(),
-            audit: Arc::new(ConsoleAudit),
+            audit: Arc::new(CONSOLE),
         };
         let end = serve(Arc::clone(&transport), Arc::new(cfg)).await;
         transport.close().await;
@@ -154,10 +167,58 @@ pub(crate) fn connect(
         let cfg = ForwardConfig {
             service,
             tunnel: TunnelConfig::default(),
-            audit: Arc::new(ConsoleAudit),
+            audit: Arc::new(CONSOLE),
         };
         let end = forward(Arc::new(conn), listener, Arc::new(cfg)).await;
         transport.close().await;
         Err(describe(&end))
     })
+}
+
+/// `proxy` — 상대 PC의 서비스 하나를 이 프로세스의 표준 입출력에 잇는다(SSH `ProxyCommand`용).
+/// 표준 출력에는 서비스의 바이트만 나간다.
+pub(crate) fn proxy(
+    home_dir: &Path,
+    common: &Common,
+    peer: PeerId,
+    service: Service,
+    addrs: Vec<std::net::SocketAddr>,
+) -> Result<(), String> {
+    let rt = runtime()?;
+    let result = rt.block_on(async {
+        let transport = endpoint(home_dir, common).await?;
+        let target = PeerAddr {
+            id: peer,
+            relay: common.relay.first().cloned(),
+            direct: addrs,
+        };
+        let conn = transport
+            .connect(&target)
+            .await
+            .map_err(|e| e.to_string())?;
+        let audit = Arc::new(ConsoleAudit {
+            stdout_is_data: true,
+        });
+        let cfg = ForwardConfig {
+            service,
+            tunnel: TunnelConfig::default(),
+            audit,
+        };
+        let out = proxy_stream(
+            Arc::new(conn),
+            tokio::io::stdin(),
+            tokio::io::stdout(),
+            Arc::new(cfg),
+        )
+        .await;
+        transport.close().await;
+        match out {
+            Ok(o) if o.end == nlink_agent::relay::RelayEnd::Clean => Ok(()),
+            Ok(o) => Err(format!("tunnel stream ended: {:?}", o.end)),
+            Err(end) => Err(describe(&end)),
+        }
+    });
+    // 표준 입력을 읽는 스레드는 입력이 닫히기 전에는 끝나지 않는다 — 기다리지 않고 내려간다.
+    rt.shutdown_background();
+    result
 }
