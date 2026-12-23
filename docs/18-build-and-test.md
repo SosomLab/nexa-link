@@ -87,7 +87,7 @@ FAIL 단계 아래의 발췌는 로그에서 `error[` · `error:` · `FAILED` ·
 | 99 | SKIP | 통과(실패 목록에 넣지 않는다) — 전제가 없어 돌릴 수 없을 때만 쓴다 |
 | 그 밖 | FAIL | 실패 목록에 이름을 더하고 다음 단계로 계속 |
 
-### 3-3. 교차 정적 분석이 `nlink-core` 계열만인 이유
+### 3-3. 교차 정적 분석이 C 의존 없는 크레이트만인 이유
 
 `scripts/gate.sh`의 주석 그대로:
 
@@ -105,7 +105,7 @@ FAIL 단계 아래의 발췌는 로그에서 `error[` · `error:` · `FAILED` ·
 | 단계 | `cargo fmt --all --check` → `cargo clippy --workspace --all-targets -- -D warnings` → `cargo test --workspace` → `cargo run -q -p nexa-link -- --smoke` |
 | 환경 | `CARGO_TERM_COLOR: always` · `RUSTFLAGS`를 두지 않는다(§1 정적 CRT) |
 
-- 로컬 게이트 통과는 CI 통과가 아니다(도구 체인 판 차이 · 로컬 교차 분석은 `nlink-core`만) — push 뒤 CI 결과를 확인해 journal에 적는다([15 §4](15-dev-methodology.md)).
+- 로컬 게이트 통과는 CI 통과가 아니다(도구 체인 판 차이 · 로컬 교차 분석은 `nlink-core` · `nlink-agent` · `nlink-plat`만 — 실행 파일 · 전송 어댑터는 CI가 본다) — push 뒤 CI 결과를 확인해 journal에 적는다([15 §4](15-dev-methodology.md)).
 - M0 시점 CI는 아직 한 번도 돌지 않았다(미커밋 · 첫 push 대기 — [TODO](TODO.md) T-07).
 
 ## 5. 임시물 정리 — `scripts/tmp-clean.sh`
