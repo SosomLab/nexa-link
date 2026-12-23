@@ -10,7 +10,7 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use nlink_core::policy::{PathPolicy, PathTimers};
+use nlink_core::policy::{DatagramGuard, PathPolicy, PathTimers};
 
 use crate::relay::RelayConfig;
 use crate::tunnel::TunnelConfig;
@@ -42,6 +42,8 @@ pub const KEY_TARGET_TIMEOUT: &str = "tunnel.target_connect_timeout_secs";
 pub const KEY_ACL_RECHECK: &str = "acl.recheck_secs";
 /// UDP 흐름을 닫는 유휴 초.
 pub const KEY_UDP_IDLE: &str = "udp.flow_idle_secs";
+/// direct-only에서 데이터그램을 내보내는 판정 방식.
+pub const KEY_UDP_GUARD: &str = "udp.direct_guard";
 /// 데이터그램 송신 대기열 바이트.
 pub const KEY_UDP_SEND_BUF: &str = "udp.send_buffer_bytes";
 /// 기본 로컬 포트가 쓰이는 중일 때 옮겨 볼 포트 수.
@@ -78,6 +80,11 @@ pub const KEYS: &[KeyInfo] = &[
         key: KEY_UDP_IDLE,
         accepts: "5..=3600",
         about: "seconds of silence after which a UDP flow is closed",
+    },
+        KeyInfo {
+        key: KEY_UDP_GUARD,
+        accepts: "strict | selected",
+        about: "strict sends UDP datagrams only while no relay path is open (never leaks, but UDP is off when a relay is configured); selected sends while the direct path is the selected one (up to one send queue may leave through the relay at the moment the direct path dies)",
     },
     KeyInfo {
         key: KEY_UDP_SEND_BUF,
@@ -125,6 +132,8 @@ pub struct Settings {
     pub udp_flow_idle_secs: u64,
     /// 열린 세션의 허용 재확인 간격(초).
     pub acl_recheck_secs: u64,
+    /// direct-only 데이터그램 판정 방식.
+    pub udp_direct_guard: DatagramGuard,
     /// 데이터그램 송신 대기열(바이트).
     pub udp_send_buffer_bytes: usize,
     /// 경로 MTU 탐색 전 UDP 페이로드 크기.
@@ -150,6 +159,7 @@ impl Default for Settings {
             udp_flow_idle_secs: tunnel.udp_flow_idle.as_secs(),
             acl_recheck_secs: tunnel.acl_recheck.as_secs(),
             udp_send_buffer_bytes: 65_536,
+            udp_direct_guard: DatagramGuard::Strict,
             initial_mtu: 1280,
             port_tries: 10,
             bind: Vec::new(),
@@ -211,6 +221,12 @@ impl Settings {
             }
             KEY_UDP_IDLE => number(value, 5, 3600).map(|v| self.udp_flow_idle_secs = v),
             KEY_ACL_RECHECK => number(value, 1, 3600).map(|v| self.acl_recheck_secs = v),
+            KEY_UDP_GUARD => match value {
+                "strict" => Some(DatagramGuard::Strict),
+                "selected" => Some(DatagramGuard::Selected),
+                _ => None,
+            }
+            .map(|v| self.udp_direct_guard = v),
             KEY_UDP_SEND_BUF => {
                 number(value, 4096, 4_194_304).map(|v| self.udp_send_buffer_bytes = v)
             }
@@ -279,6 +295,10 @@ impl Settings {
             KEY_UDP_IDLE => self.udp_flow_idle_secs.to_string(),
             KEY_ACL_RECHECK => self.acl_recheck_secs.to_string(),
             KEY_UDP_SEND_BUF => self.udp_send_buffer_bytes.to_string(),
+            KEY_UDP_GUARD => match self.udp_direct_guard {
+                DatagramGuard::Strict => "strict".to_owned(),
+                DatagramGuard::Selected => "selected".to_owned(),
+            },
             KEY_PORT_TRIES => self.port_tries.to_string(),
             KEY_NET_INITIAL_MTU => self.initial_mtu.to_string(),
             KEY_NET_BIND => self
@@ -351,6 +371,7 @@ mod tests {
             udp_flow_idle_secs: 120,
             acl_recheck_secs: 2,
             udp_send_buffer_bytes: 8192,
+            udp_direct_guard: DatagramGuard::Selected,
             initial_mtu: 1300,
             port_tries: 3,
             bind: vec![

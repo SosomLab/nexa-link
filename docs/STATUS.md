@@ -6,8 +6,8 @@
 
 - **지금 되는 것**(전부 시험 · 실기로 확인): `expose` ↔ `connect`로 TCP 서비스(rdp · vnc · ssh · tcp:N)와 UDP 흐름(rdp · vnc · udp:N) 터널 · `proxy`로 실제 `ssh`가 ProxyCommand 접속 · 허용 목록 파일(`allow` · `revoke` · `allowed`) — 실행 중인 `expose`에 바로 반영 · 회수하면 열린 세션도 5초 안에 끊김 · 설정 파일(`config`) · ssh 설정 도우미 · direct-only 강제 · 종료 신호 때 정상 닫기.
 - **실측**: 릴리스 3.96 MB · 유휴 RSS 3.8 MB · 부하 뒤 16 MB · 더해진 왕복 지연 p50 약 170µs · 처리량 약 450 Mbps(loopback · [18 §7](18-build-and-test.md)).
-- **가장 큰 미해결** = ① 상대 찾기: 지금은 `--addr`로 주소를 직접 준다(같은 LAN · 시험). 서로 다른 NAT 뒤는 릴레이(랑데부)가 필요하고 `--relay` 자리만 있다(미시험 · R-4) ② direct-only + 릴레이 구성에서 UDP 데이터그램이 버려진다([journal §10](journal/2026-12-24.md) 한계 1) — 전송 기술 확정 때 함께 판단.
-- **다음 후보**([TODO](TODO.md)): 자체 릴레이를 띄운 구성의 통합 시험(R-4의 이 PC 가능 부분) → 서비스 상주(T-34 계열) → `.rdp` 파일 → 측정 흐름에 UDP · 동시 연결 추가.
+- **가장 큰 미해결** = ① 실제 릴레이: "릴레이로 만나 직접 경로로"는 이 PC의 시험용 릴레이로 확인했다([journal §13](journal/2026-12-24.md)). 남은 것은 실제 릴레이 서버(운영 주체 · 주소)와 서로 다른 NAT 뒤 2대 실측(R-4) ② **사용자 결정 대기** — 릴레이 구성에서 UDP를 살릴지(`udp.direct_guard` 기본 `strict` → `selected` · [10 §2](10-decision-record.md)).
+- **다음 후보**([TODO](TODO.md)): 서비스 상주(T-34 계열) → `.rdp` 파일 → 측정 흐름에 UDP · 동시 연결 추가.
 - **확인 남음**: CI macOS 러너(GitHub 쪽 용량 문제로 대기/취소 — Windows · Linux 작업은 통과) · 실제 2대 PC 실측 R-1~R-8.
 - 확정 대기(기술 스택 · 0단계 시제품 · 자체 화면 프로토콜)는 [10 §2](10-decision-record.md) — 권장안으로 진행 중([15 §9](15-dev-methodology.md)). 권한 설정 제안본은 사용자 적용 대기.
 - 커밋 제목의 T 번호: 초기 여섯 커밋은 임시 번호 · 정본은 TODO 표.

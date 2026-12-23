@@ -21,7 +21,7 @@ use iroh::endpoint::{
 };
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, RelayUrl, SecretKey, TransportAddr};
 use nlink_core::id::PeerId;
-use nlink_core::policy::PathState;
+use nlink_core::policy::{DatagramGuard, PathState};
 use nlink_core::transport::{
     Connection, DatagramError, PeerAddr, RecvStream, SendStream, Transport, TransportError,
     TransportErrorKind, TransportResult,
@@ -53,6 +53,8 @@ pub struct BindOptions {
     /// 감지해 1200으로 내려간다(noq `TransportConfig::initial_mtu`의 계약 — 최소 MTU는 건드리지
     /// 않는다. 최소 MTU를 올리면 못 견디는 경로에서 복구 없이 끊긴다).
     pub initial_mtu: Option<u16>,
+    /// `direct_only` 데이터그램의 판정 방식([`DatagramGuard`]). 기본은 엄격.
+    pub datagram_guard: DatagramGuard,
 }
 
 /// 새 32바이트 비밀키를 만든다(운영체제 난수). 저장은 호출자 몫이다.
@@ -71,11 +73,33 @@ pub struct IrohTransport {
     ep: Endpoint,
     /// 데이터그램 송신 버퍼 크기(설정했을 때만) — `max_datagram_size`의 상한에 쓴다.
     datagram_send_buffer: Option<usize>,
+    datagram_guard: DatagramGuard,
 }
 
 impl IrohTransport {
     /// 주어진 비밀키 · 선택으로 끝점을 묶는다.
     pub async fn bind(secret: [u8; 32], opts: BindOptions) -> TransportResult<Self> {
+        Self::bind_inner(secret, opts, false).await
+    }
+
+    /// 시험 전용 — 릴레이 서버의 TLS 인증서를 검증하지 않고 묶는다.
+    ///
+    /// 이 PC에서 띄운 시험용 릴레이(자체 서명 인증서)에 붙기 위한 것이다. `relay-test` 기능을 켠
+    /// 빌드에만 있고, 배포 실행 파일은 그 기능 없이 만들어지므로 이 코드가 들어가지 않는다.
+    /// 기기 간 상호 인증 · 종단 간 암호화(터널 본체)는 이 선택과 무관하게 그대로다.
+    #[cfg(feature = "relay-test")]
+    pub async fn bind_trusting_test_relay(
+        secret: [u8; 32],
+        opts: BindOptions,
+    ) -> TransportResult<Self> {
+        Self::bind_inner(secret, opts, true).await
+    }
+
+    async fn bind_inner(
+        secret: [u8; 32],
+        opts: BindOptions,
+        trust_test_relay: bool,
+    ) -> TransportResult<Self> {
         let relay_mode = if opts.relay_urls.is_empty() {
             RelayMode::Disabled
         } else {
@@ -102,6 +126,12 @@ impl IrohTransport {
             }
             builder = builder.transport_config(cfg.build());
         }
+        #[cfg(feature = "relay-test")]
+        if trust_test_relay {
+            builder = builder.ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify());
+        }
+        #[cfg(not(feature = "relay-test"))]
+        let _ = trust_test_relay;
         if !opts.bind_addrs.is_empty() {
             builder = builder.clear_ip_transports();
             for a in opts.bind_addrs {
@@ -117,6 +147,7 @@ impl IrohTransport {
         Ok(Self {
             ep,
             datagram_send_buffer: opts.datagram_send_buffer,
+            datagram_guard: opts.datagram_guard,
         })
     }
 }
@@ -160,7 +191,7 @@ impl Transport for IrohTransport {
                 .connect(EndpointAddr::from_parts(id, addrs), nlink_core::wire::ALPN)
                 .await
                 .map_err(map_connect)?;
-            Ok(IrohConnection::new(conn, self.datagram_send_buffer))
+            Ok(IrohConnection::new(conn, self))
         }
     }
 
@@ -170,7 +201,7 @@ impl Transport for IrohTransport {
                 TransportError::new(TransportErrorKind::Closed, "endpoint closed")
             })?;
         let conn = incoming.await.map_err(map_connecting)?;
-        Ok(IrohConnection::new(conn, self.datagram_send_buffer))
+        Ok(IrohConnection::new(conn, self))
     }
 
     fn close(&self) -> impl Future<Output = ()> + Send {
@@ -184,13 +215,15 @@ pub struct IrohConnection {
     conn: iroh::endpoint::Connection,
     /// 데이터그램 송신 버퍼 크기(설정했을 때만).
     datagram_send_buffer: Option<usize>,
+    datagram_guard: DatagramGuard,
 }
 
 impl IrohConnection {
-    fn new(conn: iroh::endpoint::Connection, datagram_send_buffer: Option<usize>) -> Self {
+    fn new(conn: iroh::endpoint::Connection, from: &IrohTransport) -> Self {
         Self {
             conn,
-            datagram_send_buffer,
+            datagram_send_buffer: from.datagram_send_buffer,
+            datagram_guard: from.datagram_guard,
         }
     }
 }
@@ -213,15 +246,25 @@ impl IrohConnection {
 ///   그 짧은 동안 대기한 것이 릴레이로 나갈 수 있다. 데이터그램은 곧바로 나가고 새 경로 검증에는
 ///   왕복 하나 이상이 걸리므로 좁은 틈이며, 송신 버퍼를 작게 두면(`BindOptions::datagram_send_buffer`)
 ///   더 좁아진다.
-fn direct_only_allows(paths: &iroh::endpoint::PathList<'_>) -> bool {
-    let mut any = false;
-    for p in paths.iter() {
-        if !p.is_ip() {
-            return false;
+///
+/// [`DatagramGuard::Selected`]는 위 보장을 한 단계 내린 선택이다: 선택된 경로(= iroh가 Available로
+/// 둔 경로)가 직접이면 보낸다. 평소에는 Backup인 릴레이 경로가 데이터를 싣지 않으므로(noq
+/// `scheduling_info` — Backup은 검증된 Available 경로가 없을 때만) 직접 경로로 나간다. 새는 경우는
+/// 직접 경로가 죽어 선택이 릴레이로 넘어가는 순간 대기열에 남아 있던 것 — 최대 송신 버퍼 크기만큼이다.
+fn direct_only_allows(paths: &iroh::endpoint::PathList<'_>, guard: DatagramGuard) -> bool {
+    match guard {
+        DatagramGuard::Strict => {
+            let mut any = false;
+            for p in paths.iter() {
+                if !p.is_ip() {
+                    return false;
+                }
+                any = true;
+            }
+            any
         }
-        any = true;
+        DatagramGuard::Selected => paths.iter().any(|p| p.is_selected() && p.is_ip()),
     }
-    any
 }
 
 /// 열린 경로 목록에서 경로 상태를 판정한다. 직접(IP) 경로가 하나라도 열려 있으면 `Direct`
@@ -314,7 +357,7 @@ impl Connection for IrohConnection {
     }
 
     fn send_datagram(&self, data: &[u8], direct_only: bool) -> Result<(), DatagramError> {
-        if direct_only && !direct_only_allows(&self.conn.paths()) {
+        if direct_only && !direct_only_allows(&self.conn.paths(), self.datagram_guard) {
             return Err(DatagramError::NoDirectPath);
         }
         // noq `send_datagram`은 기다리지 않는다 — 송신 버퍼가 차면 대기열의 가장 오래된 것부터 버리고

@@ -128,6 +128,22 @@ pub fn decide(policy: PathPolicy, state: PathState, phase: Phase, timers: PathTi
     }
 }
 
+/// direct-only에서 데이터그램을 내보내도 되는지 가리는 방식.
+///
+/// 스트림은 전송이 경로에 묶어 주지만 데이터그램은 묶을 수 없는 전송이 있다(대기열이 연결에 하나).
+/// 그때 "지금 보내도 릴레이로 나가지 않는가"를 보내기 직전에 판정하는데, 그 엄격함을 고른다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DatagramGuard {
+    /// 열린 경로가 전부 직접 경로일 때만 보낸다. 릴레이 경로가 예비로라도 열려 있으면 보내지 않는다 —
+    /// 릴레이로 나갈 수 있는 경우가 없다. 릴레이로 상대를 찾는 구성에서는 데이터그램이 사실상 꺼진다.
+    #[default]
+    Strict,
+    /// 데이터를 싣도록 선택된 경로가 직접 경로일 때 보낸다. 릴레이 경로가 예비로 열려 있어도 된다.
+    /// 직접 경로가 죽어 선택이 릴레이로 넘어가는 순간, 이미 대기열에 있던 것(최대 송신 대기열 크기)이
+    /// 릴레이로 나갈 수 있다.
+    Selected,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

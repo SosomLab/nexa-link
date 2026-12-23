@@ -2,7 +2,7 @@
 # push 전 게이트 — 한 명령으로 순차 실행하고 요약만 출력한다(docs/15 §4 · docs/16 §4).
 #   scripts/gate.sh [quick|full]
 #   quick(기본): fmt → 호스트 clippy → 교차 clippy(core 계열 · Windows · Linux) → test → smoke
-#   full       : quick + 릴리스 빌드 + 크기 보고
+#   full       : quick + 실제 ssh 실기 + 릴레이 구성 시험 + 릴리스 빌드 · 크기 보고
 # 판정은 마지막 줄 "★ GATE OK(<수준>)" / "★ GATE 실패(<수준>): <단계>" 로만 한다.
 # 원 로그 = target/gate/<시각>/NN-<단계>.log (실패한 단계 것만 연다).
 set -u
@@ -20,6 +20,12 @@ cross_clippy() {
   # shellcheck disable=SC2086
   cargo clippy ${CROSS_PKGS} --target "${target}" --all-targets -- -D warnings
 }
+# 이 PC에 시험용 릴레이를 띄워 "릴레이로 만나 직접 경로로 옮겨 가는" 흐름을 본다. 서버 쪽 의존이
+# 딸린 기능(relay-test)이라 빌드 폴더를 따로 쓴다 — 평소 빌드 캐시를 뒤집지 않게.
+relay_test() {
+  CARGO_TARGET_DIR=target/relay cargo clippy -p nlink-iroh --features relay-test --all-targets -- -D warnings || return 1
+  CARGO_TARGET_DIR=target/relay cargo test -p nlink-iroh --features relay-test --test relay --quiet
+}
 release_size() {
   cargo build --release -p nexa-link || return 1
   local f="target/release/nexa-link"
@@ -36,6 +42,7 @@ flow_step test           cargo test --workspace --quiet
 flow_step smoke          cargo run -q -p nexa-link -- --smoke
 if [ "${LEVEL}" = full ]; then
   flow_step e2e-ssh bash scripts/e2e-ssh.sh
+  flow_step relay relay_test
   flow_step release-size release_size
   grep -h '^size ' "${FLOW_OUT}"/*-release-size.log >> "${FLOW_SUMMARY}" 2>/dev/null
 fi

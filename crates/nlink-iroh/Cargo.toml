@@ -24,6 +24,12 @@ inefficient_to_string = "warn"
 unwrap_used = "warn"
 expect_used = "warn"
 
+[features]
+# 이 PC에서 띄운 시험용 릴레이 서버로 "릴레이로 상대를 찾고 직접 경로로 옮겨 가는" 흐름을 시험한다
+# (tests/relay.rs · scripts/gate.sh full). 서버 쪽 의존(axum 등)이 딸려 오므로 기본은 끈다 —
+# 배포 실행 파일과 평소 시험에는 들어가지 않는다.
+relay-test = ["iroh/test-utils"]
+
 [dependencies]
 nlink-core = { path = "../nlink-core" }
 # 기본 기능(metrics · portmapper · fast-apple-datapath · ML-KEM)은 끄고 TLS 백엔드(ring)만 켠다.
@@ -36,3 +42,7 @@ futures-core = { version = "0.3", default-features = false }
 
 [dev-dependencies]
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "time"] }
+
+[[test]]
+name = "relay"
+required-features = ["relay-test"]

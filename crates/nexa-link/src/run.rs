@@ -142,6 +142,7 @@ async fn endpoint(home_dir: &Path, settings: &Settings) -> Result<IrohTransport,
         bind_addrs: settings.bind.clone(),
         datagram_send_buffer: Some(settings.udp_send_buffer_bytes),
         initial_mtu: Some(settings.initial_mtu),
+        datagram_guard: settings.udp_direct_guard,
     };
     IrohTransport::bind(secret, opts)
         .await
