@@ -132,6 +132,7 @@ Settings live in `settings.conf` in the settings folder (macOS `~/Library/Applic
 | `net.relay_token` | empty | Access token sent to the relays, for a relay that admits only token holders. Needs `https` relays. `config` never prints it. |
 | `net.bind` | empty | Local UDP addresses of the tunnel endpoint. |
 | `acl.recheck_secs` | `5` | How often open sessions are re-checked against the allow list. |
+| `acl.silent_deny` | `off` | `on` = a request that is not allowed gets no refusal reply; the stream is just cut. The peer cannot tell "not allowed" from a network failure. Still logged on this side. |
 | `connect.reconnect_max_secs` | `30` | Longest wait between reconnect tries when the tunnel drops (0 = exit instead). |
 | `udp.direct_guard` | `strict` | `strict` sends UDP only while no relay path is open; `selected` sends while the direct path is selected. |
 | `quic.congestion` | `bbr` | Congestion control (`default`, `cubic`, `newreno`, `bbr`). |

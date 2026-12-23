@@ -49,6 +49,8 @@ pub struct TunnelConfig {
     pub udp_flow_idle: Duration,
     /// 제공 측이 열린 세션의 허용 여부를 다시 확인하는 간격 — 회수가 열린 세션에 닿는 최대 시간.
     pub acl_recheck: Duration,
+    /// 허용되지 않은 요청에 거절 응답을 보내지 않고 스트림만 끊는다(인증 전 무응답 · 옵션).
+    pub silent_deny: bool,
 }
 
 impl Default for TunnelConfig {
@@ -61,6 +63,7 @@ impl Default for TunnelConfig {
             target_connect_timeout: Duration::from_secs(5),
             udp_flow_idle: Duration::from_secs(60),
             acl_recheck: Duration::from_secs(5),
+            silent_deny: false,
         }
     }
 }
@@ -391,7 +394,9 @@ async fn serve_stream<C: Connection>(
     match checked {
         Err(reply) => {
             report.reply = reply;
-            refuse(&mut send, &mut recv, reply).await;
+            // 무응답 옵션: 허용되지 않은 요청에는 응답 없이 끊는다(기록에는 거절로 남는다).
+            let silent = cfg.tunnel.silent_deny && reply == Some(Reply::Denied);
+            refuse(&mut send, &mut recv, if silent { None } else { reply }).await;
         }
         Ok(p) if p.req.kind == Kind::Stream && p.req.service.has_tcp() => {
             let addr =
@@ -841,6 +846,7 @@ mod tests {
         let switch = Arc::new(Switch(std::sync::atomic::AtomicBool::new(true)));
         let tunnel = TunnelConfig {
             acl_recheck: Duration::from_millis(20),
+            silent_deny: false,
             ..TunnelConfig::default()
         };
         let rig = rig_with(PathState::Direct, switch.clone(), svc, tunnel).await;
@@ -1136,6 +1142,31 @@ mod tests {
         let (rd, wr) = tokio::io::split(agent_side);
         let end = proxy(conn, rd, wr, fwd_cfg(Service::Ssh)).await;
         assert_eq!(end, Err(TunnelEnd::Refused(Some(Reply::Denied))));
+    }
+
+    /// 무응답 옵션: 허용되지 않은 요청은 거절 응답 없이 끊긴다 — 접속 측은 "거절"을 받지 못한다.
+    /// 제공 측 기록에는 거절로 남는다.
+    #[tokio::test]
+    async fn silent_deny_cuts_the_stream_without_a_reply_but_still_audits_denied() {
+        let svc = Service::Port(echo_service().await);
+        let rig = rig(
+            PathState::Direct,
+            AccessList::new(),
+            svc,
+            TunnelConfig {
+                silent_deny: true,
+                ..TunnelConfig::default()
+            },
+        )
+        .await;
+        let mut app = local(rig.local_port).await;
+        let mut back = Vec::new();
+        let _ = app.read_to_end(&mut back).await;
+        assert!(back.is_empty(), "refused connection must carry no data");
+        let served = rig.serve_log.wait_reports(1).await[0];
+        assert_eq!((served.reply, served.outcome), (Some(Reply::Denied), None));
+        // 접속 측은 어떤 응답도 받지 못했다.
+        assert_eq!(rig.fwd_log.wait_reports(1).await[0].reply, None);
     }
 
     #[tokio::test(start_paused = true)]

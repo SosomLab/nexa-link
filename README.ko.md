@@ -132,6 +132,7 @@ PC 두 대: **A**에 서비스(예: SSH 서버)가 있고 **B**가 A에 접속�
 | `net.relay_token` | 비어 있음 | 릴레이에 보내는 접근 토큰(토큰을 가진 쪽만 받는 릴레이용). `https` 릴레이에서만 씁니다. `config`는 이 값을 보여 주지 않습니다. |
 | `net.bind` | 비어 있음 | 터널 끝점의 로컬 UDP 주소. |
 | `acl.recheck_secs` | `5` | 열린 세션을 허용 목록과 다시 대조하는 간격(초). |
+| `acl.silent_deny` | `off` | `on` = 허용되지 않은 요청에 거절 응답을 보내지 않고 스트림만 끊습니다. 상대는 "허용 안 됨"과 네트워크 장애를 구분하지 못합니다. 이쪽 기록에는 남습니다. |
 | `connect.reconnect_max_secs` | `30` | 터널이 끊겼을 때 재연결 시도 사이의 최대 대기(초 · 0 = 재연결 없이 끝냄). |
 | `udp.direct_guard` | `strict` | `strict`는 릴레이 경로가 열려 있지 않을 때만 UDP를 보내고, `selected`는 직접 경로가 선택돼 있는 동안 보냅니다. |
 | `quic.congestion` | `bbr` | 혼잡 제어(`default` · `cubic` · `newreno` · `bbr`). |

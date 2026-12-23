@@ -42,6 +42,8 @@ pub const KEY_HEADER_TIMEOUT: &str = "tunnel.header_timeout_secs";
 pub const KEY_TARGET_TIMEOUT: &str = "tunnel.target_connect_timeout_secs";
 /// 열린 세션의 허용 여부를 다시 확인하는 간격(초).
 pub const KEY_ACL_RECHECK: &str = "acl.recheck_secs";
+/// 허용되지 않은 요청에 응답 없이 끊을지.
+pub const KEY_ACL_SILENT: &str = "acl.silent_deny";
 /// UDP 흐름을 닫는 유휴 초.
 pub const KEY_UDP_IDLE: &str = "udp.flow_idle_secs";
 /// direct-only에서 데이터그램을 내보내는 판정 방식.
@@ -93,6 +95,11 @@ pub const KEYS: &[KeyInfo] = &[
         key: KEY_ACL_RECHECK,
         accepts: "1..=3600",
         about: "seconds between allow-list checks of open sessions; a revoked device is cut off within this time",
+    },
+    KeyInfo {
+        key: KEY_ACL_SILENT,
+        accepts: "off | on",
+        about: "on = a request that is not allowed gets no refusal reply, the stream is just cut (the peer cannot tell 'not allowed' from a network failure and may keep retrying); the refusal is still logged here",
     },
     KeyInfo {
         key: KEY_UDP_IDLE,
@@ -213,6 +220,8 @@ pub struct Settings {
     pub udp_flow_idle_secs: u64,
     /// 열린 세션의 허용 재확인 간격(초).
     pub acl_recheck_secs: u64,
+    /// 허용되지 않은 요청에 응답 없이 끊는다.
+    pub acl_silent_deny: bool,
     /// direct-only 데이터그램 판정 방식.
     pub udp_direct_guard: DatagramGuard,
     /// 데이터그램 송신 대기열(바이트).
@@ -254,6 +263,7 @@ impl Default for Settings {
             target_connect_timeout_secs: tunnel.target_connect_timeout.as_secs(),
             udp_flow_idle_secs: tunnel.udp_flow_idle.as_secs(),
             acl_recheck_secs: tunnel.acl_recheck.as_secs(),
+            acl_silent_deny: tunnel.silent_deny,
             udp_send_buffer_bytes: 65_536,
             udp_direct_guard: DatagramGuard::Strict,
             initial_mtu: 1280,
@@ -345,6 +355,12 @@ impl Settings {
             }
             KEY_UDP_IDLE => number(value, 5, 3600).map(|v| self.udp_flow_idle_secs = v),
             KEY_ACL_RECHECK => number(value, 1, 3600).map(|v| self.acl_recheck_secs = v),
+            KEY_ACL_SILENT => match value {
+                "off" => Some(false),
+                "on" => Some(true),
+                _ => None,
+            }
+            .map(|v| self.acl_silent_deny = v),
             KEY_UDP_GUARD => match value {
                 "strict" => Some(DatagramGuard::Strict),
                 "selected" => Some(DatagramGuard::Selected),
@@ -438,6 +454,7 @@ impl Settings {
             KEY_TARGET_TIMEOUT => self.target_connect_timeout_secs.to_string(),
             KEY_UDP_IDLE => self.udp_flow_idle_secs.to_string(),
             KEY_ACL_RECHECK => self.acl_recheck_secs.to_string(),
+            KEY_ACL_SILENT => if self.acl_silent_deny { "on" } else { "off" }.to_owned(),
             KEY_UDP_SEND_BUF => self.udp_send_buffer_bytes.to_string(),
             KEY_UDP_GUARD => match self.udp_direct_guard {
                 DatagramGuard::Strict => "strict".to_owned(),
@@ -510,6 +527,7 @@ impl Settings {
             target_connect_timeout: Duration::from_secs(self.target_connect_timeout_secs),
             udp_flow_idle: Duration::from_secs(self.udp_flow_idle_secs),
             acl_recheck: Duration::from_secs(self.acl_recheck_secs),
+            silent_deny: self.acl_silent_deny,
         }
     }
 }
@@ -539,6 +557,7 @@ mod tests {
             target_connect_timeout_secs: 9,
             udp_flow_idle_secs: 120,
             acl_recheck_secs: 2,
+            acl_silent_deny: true,
             udp_send_buffer_bytes: 8192,
             udp_direct_guard: DatagramGuard::Selected,
             initial_mtu: 1300,
@@ -608,6 +627,7 @@ mod tests {
             ("net.bind=127.0.0.1", 1, KEY_NET_BIND),
             ("net.relay=relay.example", 1, KEY_NET_RELAY),
             ("net.relay_token=has space", 1, KEY_NET_RELAY_TOKEN),
+            ("acl.silent_deny=yes", 1, KEY_ACL_SILENT),
             ("net.relay_token=<hidden>", 1, KEY_NET_RELAY_TOKEN),
         ] {
             let got = Settings::from_text(text).expect_err(text);
