@@ -1,0 +1,195 @@
+//! 설정 폴더와 기기 신원(비밀키) 파일.
+//!
+//! 폴더 우선순위 = `--home` → `NLINK_HOME` → 사용자 설정 폴더. 시험은 격리 홈(`NLINK_HOME`)만 쓴다.
+
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use crate::platform;
+
+/// 폴더 이름(사용자 설정 폴더 아래).
+const APP_DIR: &str = "nexa-link";
+/// 신원 파일 이름. 내용 = 비밀키 32바이트의 16진 글 64자.
+const IDENTITY_FILE: &str = "identity.key";
+
+/// 사용자 설정 폴더 규칙이 갈리는 OS 갈래.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OsKind {
+    Windows,
+    MacOs,
+    /// Linux와 그 밖의 유닉스(XDG 규칙).
+    Xdg,
+}
+
+/// 설정 폴더를 정한다(순수 함수 — 환경 변수는 `env`로 받는다).
+pub(crate) fn resolve_home(
+    flag: Option<&str>,
+    env: impl Fn(&str) -> Option<String>,
+    os: OsKind,
+) -> Option<PathBuf> {
+    let set = |name: &str| env(name).filter(|v| !v.is_empty());
+    if let Some(dir) = flag.filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    if let Some(dir) = set("NLINK_HOME") {
+        return Some(PathBuf::from(dir));
+    }
+    let base = match os {
+        OsKind::Windows => PathBuf::from(set("APPDATA")?),
+        OsKind::MacOs => Path::new(&set("HOME")?)
+            .join("Library")
+            .join("Application Support"),
+        OsKind::Xdg => match set("XDG_CONFIG_HOME") {
+            Some(dir) => PathBuf::from(dir),
+            None => Path::new(&set("HOME")?).join(".config"),
+        },
+    };
+    Some(base.join(APP_DIR))
+}
+
+fn to_hex(bytes: &[u8; 32]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn from_hex(text: &str) -> Option<[u8; 32]> {
+    let text = text.trim();
+    if text.len() != 64 || !text.is_ascii() {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+/// 신원을 읽는다. 없으면 `generate`로 새로 만들어 본인만 읽을 수 있는 파일로 적는다.
+/// 있는데 읽을 수 없으면(깨짐) 덮어쓰지 않고 오류를 낸다 — 기기 ID가 조용히 바뀌면 안 된다.
+pub(crate) fn load_or_create_identity(
+    home: &Path,
+    generate: impl FnOnce() -> [u8; 32],
+) -> io::Result<[u8; 32]> {
+    let path = home.join(IDENTITY_FILE);
+    match fs::File::open(&path) {
+        Ok(mut file) => {
+            let mut text = String::new();
+            file.read_to_string(&mut text)?;
+            from_hex(&text).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "identity file is damaged")
+            })
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            platform::create_private_dir(home)?;
+            let secret = generate();
+            let mut file = platform::create_private_file(&path)?;
+            file.write_all(to_hex(&secret).as_bytes())?;
+            file.write_all(b"\n")?;
+            file.sync_all()?;
+            Ok(secret)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |name| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| (*v).to_owned())
+        }
+    }
+
+    #[test]
+    fn flag_beats_env_beats_default() {
+        let e = [("NLINK_HOME", "/env"), ("HOME", "/h")];
+        assert_eq!(
+            resolve_home(Some("/flag"), env(&e), OsKind::Xdg),
+            Some("/flag".into())
+        );
+        assert_eq!(
+            resolve_home(None, env(&e), OsKind::Xdg),
+            Some("/env".into())
+        );
+        assert_eq!(
+            resolve_home(Some(""), env(&[("HOME", "/h")]), OsKind::Xdg),
+            Some("/h/.config/nexa-link".into())
+        );
+    }
+
+    #[test]
+    fn per_os_default_folder() {
+        let e = [
+            ("HOME", "/h"),
+            ("APPDATA", "/roaming"),
+            ("XDG_CONFIG_HOME", "/xdg"),
+        ];
+        assert_eq!(
+            resolve_home(None, env(&e), OsKind::Windows),
+            Some(Path::new("/roaming").join("nexa-link"))
+        );
+        assert_eq!(
+            resolve_home(None, env(&e), OsKind::MacOs),
+            Some("/h/Library/Application Support/nexa-link".into())
+        );
+        assert_eq!(
+            resolve_home(None, env(&e), OsKind::Xdg),
+            Some("/xdg/nexa-link".into())
+        );
+    }
+
+    #[test]
+    fn nowhere_to_put_it_is_none() {
+        for os in [OsKind::Windows, OsKind::MacOs, OsKind::Xdg] {
+            assert_eq!(resolve_home(None, env(&[("NLINK_HOME", "")]), os), None);
+        }
+    }
+
+    #[test]
+    fn hex_round_trip_and_rejects() {
+        let mut key = [0u8; 32];
+        for (i, b) in key.iter_mut().enumerate() {
+            *b = (i * 7) as u8;
+        }
+        assert_eq!(from_hex(&to_hex(&key)), Some(key));
+        assert_eq!(from_hex(&format!("{}\n", to_hex(&key))), Some(key));
+        assert_eq!(from_hex("abcd"), None);
+        assert_eq!(from_hex(&"zz".repeat(32)), None);
+    }
+
+    #[test]
+    fn identity_is_created_once_then_reused_and_never_overwritten() {
+        // 시험 산출물은 작업공간의 target/ 아래 한 폴더에만 둔다.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-home")
+            .join(format!("unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let first = load_or_create_identity(&dir, || [9; 32]).expect("create");
+        assert_eq!(first, [9; 32]);
+        let again =
+            load_or_create_identity(&dir, || panic!("must not generate again")).expect("reuse");
+        assert_eq!(again, first);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.join(IDENTITY_FILE))
+                .expect("meta")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        fs::write(dir.join(IDENTITY_FILE), "garbage").expect("damage");
+        let damaged =
+            load_or_create_identity(&dir, || panic!("must not replace a damaged identity"));
+        assert_eq!(
+            damaged.map_err(|e| e.kind()),
+            Err(io::ErrorKind::InvalidData)
+        );
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+}

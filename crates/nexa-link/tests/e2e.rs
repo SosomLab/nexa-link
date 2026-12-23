@@ -1,0 +1,255 @@
+//! 실행 파일 두 개(제공 측 · 접속 측)를 한 PC에서 띄워 실제 전송으로 왕복시킨다(M2 끝 조건).
+//!
+//! - 격리 홈(`--home` = target/ 아래 임시 폴더) · loopback 주소만 · 릴레이 없음 · 화면 없음.
+//! - 내가 띄운 프로세스만 끝낸다(Drop에서 kill).
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+const BIN: &str = env!("CARGO_BIN_EXE_nexa-link");
+const STEP: Duration = Duration::from_secs(30);
+
+struct Agent {
+    child: Child,
+    lines: mpsc::Receiver<String>,
+}
+
+impl Agent {
+    fn spawn(args: &[&str]) -> Self {
+        let mut child = Command::new(BIN)
+            .args(args)
+            .env_remove("NLINK_HOME")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn agent");
+        let stdout: ChildStdout = child.stdout.take().expect("stdout");
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { child, lines }
+    }
+
+    /// `prefix`로 시작하는 줄이 나올 때까지 읽고 그 뒤쪽을 돌려준다. 그 전의 줄은 `seen`에 모은다.
+    fn wait_line(&mut self, prefix: &str, seen: &mut Vec<String>) -> String {
+        loop {
+            let line = self.lines.recv_timeout(STEP).unwrap_or_else(|_| {
+                panic!(
+                    "no '{prefix}' line; saw {seen:?}; exit={:?}",
+                    self.child.try_wait()
+                )
+            });
+            if let Some(rest) = line.strip_prefix(prefix) {
+                return rest.trim().to_owned();
+            }
+            seen.push(line);
+        }
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct TempHome(PathBuf);
+
+impl TempHome {
+    fn new(name: &str) -> Self {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("e2e-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Self(dir)
+    }
+    fn path(&self) -> &str {
+        self.0.to_str().expect("utf-8 path")
+    }
+}
+
+impl Drop for TempHome {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn agent_id(home: &TempHome) -> String {
+    let out = Command::new(BIN)
+        .args(["id", "--home", home.path()])
+        .env_remove("NLINK_HOME")
+        .output()
+        .expect("run id");
+    assert!(
+        out.status.success(),
+        "id failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout)
+        .expect("utf-8")
+        .trim()
+        .to_owned()
+}
+
+/// 받은 것을 되돌리는 로컬 서비스.
+fn echo_service() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind echo");
+    let port = listener.local_addr().expect("addr").port();
+    std::thread::spawn(move || {
+        for tcp in listener.incoming().map_while(Result::ok) {
+            std::thread::spawn(move || {
+                let mut rd = tcp.try_clone().expect("clone");
+                let mut wr = tcp;
+                let _ = std::io::copy(&mut rd, &mut wr);
+                let _ = wr.shutdown(Shutdown::Write);
+            });
+        }
+    });
+    port
+}
+
+/// 접속 측을 띄우고 로컬 포워딩 주소를 돌려준다.
+fn connect(home: &TempHome, peer: &str, service: &str, addr: &str) -> (Agent, String) {
+    let mut agent = Agent::spawn(&[
+        "connect",
+        peer,
+        service,
+        "--port",
+        "0",
+        "--addr",
+        addr,
+        "--home",
+        home.path(),
+        "--bind",
+        "127.0.0.1:0",
+    ]);
+    let line = agent.wait_line("forward ", &mut Vec::new());
+    let local = line.split(' ').next().expect("forward address").to_owned();
+    (agent, local)
+}
+
+fn round_trip(local: &str, payload: &[u8]) -> Vec<u8> {
+    let mut app = TcpStream::connect(local).expect("connect local port");
+    app.set_read_timeout(Some(STEP)).expect("timeout");
+    let mut reader = app.try_clone().expect("clone");
+    let read = std::thread::spawn(move || {
+        let mut back = Vec::new();
+        reader.read_to_end(&mut back).map(|_| back)
+    });
+    app.write_all(payload).expect("write");
+    app.shutdown(Shutdown::Write).expect("shutdown");
+    read.join().expect("reader thread").expect("read")
+}
+
+/// 거부된 연결에서 받은 바이트. 거부는 깨끗한 닫힘으로도, reset으로도 보일 수 있다
+/// (읽지 않은 바이트가 남은 소켓을 닫으면 OS가 reset을 보낸다) — 어느 쪽이든 데이터는 0이어야 한다.
+fn refused_bytes(local: &str, payload: &[u8]) -> usize {
+    let mut app = TcpStream::connect(local).expect("connect local port");
+    app.set_read_timeout(Some(STEP)).expect("timeout");
+    let _ = app.write_all(payload);
+    let mut back = Vec::new();
+    match app.read_to_end(&mut back) {
+        Ok(_) => back.len(),
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => back.len(),
+        Err(e) => panic!("refused connection must close, not hang: {e}"),
+    }
+}
+
+#[test]
+fn two_agents_carry_a_tcp_service_both_ways() {
+    let (home_a, home_b, home_c) = (TempHome::new("a"), TempHome::new("b"), TempHome::new("c"));
+    let (id_a, id_b) = (agent_id(&home_a), agent_id(&home_b));
+    assert_eq!(id_a.len(), 57);
+    assert_ne!(id_a, id_b);
+    assert_eq!(
+        agent_id(&home_a),
+        id_a,
+        "identity must be stable across runs"
+    );
+
+    let port = echo_service();
+    let service = format!("tcp:{port}");
+    let allow = format!("{id_a}={service}");
+    let mut exposer = Agent::spawn(&[
+        "expose",
+        "--allow",
+        &allow,
+        "--home",
+        home_b.path(),
+        "--bind",
+        "127.0.0.1:0",
+    ]);
+    let mut seen = Vec::new();
+    exposer.wait_line("ready", &mut seen);
+    assert!(seen.contains(&format!("id {id_b}")), "{seen:?}");
+    let addr = seen
+        .iter()
+        .find_map(|l| l.strip_prefix("listen "))
+        .expect("listen line")
+        .to_owned();
+    assert!(
+        addr.starts_with("127.0.0.1:"),
+        "must only listen where it was told: {seen:?}"
+    );
+
+    // 허용된 기기: 작은 것과 큰 것(8 MiB) 모두 그대로 돌아온다.
+    let (mut conn, local) = connect(&home_a, &id_b, &service, &addr);
+    assert!(
+        local.starts_with("127.0.0.1:"),
+        "local listener must be loopback: {local}"
+    );
+    assert_eq!(
+        round_trip(&local, b"hello over a real tunnel"),
+        b"hello over a real tunnel"
+    );
+    assert_eq!(
+        conn.wait_line("path ", &mut Vec::new()).split(' ').next(),
+        Some("direct")
+    );
+    let big: Vec<u8> = (0..8 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
+    assert!(
+        round_trip(&local, &big) == big,
+        "8 MiB must come back unchanged"
+    );
+
+    // 허용 목록에 없는 기기: 연결은 되지만 한 바이트도 오가지 않는다.
+    let (_stranger, local_c) = connect(&home_c, &id_b, &service, &addr);
+    assert_eq!(refused_bytes(&local_c, b"let me in"), 0);
+
+    // 허용된 기기라도 허용 안 된 서비스는 열리지 않는다.
+    let (_other, local_ssh) = connect(&home_a, &id_b, "ssh", &addr);
+    assert_eq!(refused_bytes(&local_ssh, b"SSH-2.0-test\r\n"), 0);
+}
+
+#[test]
+fn usage_errors_exit_with_2() {
+    for args in [&["frobnicate"][..], &[], &["connect", "nope", "rdp"]] {
+        let out = Command::new(BIN).args(args).output().expect("run");
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Usage:"));
+    }
+}
+
+#[test]
+fn connect_without_default_port_needs_port_flag() {
+    let home = TempHome::new("p");
+    let peer = agent_id(&home);
+    let out = Command::new(BIN)
+        .args(["connect", &peer, "ssh", "--home", home.path()])
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--port"));
+}

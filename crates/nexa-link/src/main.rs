@@ -1,25 +1,59 @@
 //! Nexa Link 에이전트 — wrapper(DR-8): core를 감싸 CLI · 백그라운드 서비스로 만든다.
 
+mod cli;
+mod home;
+mod platform;
+mod run;
+
+use std::path::PathBuf;
 use std::process::ExitCode;
 
+use cli::Command;
+
+fn home_dir(flag: Option<&str>) -> Result<PathBuf, String> {
+    home::resolve_home(flag, |name| std::env::var(name).ok(), platform::OS_KIND).ok_or_else(|| {
+        "cannot find a settings folder; pass --home <dir> or set NLINK_HOME".to_owned()
+    })
+}
+
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
-        Some("--version" | "-V") => {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let command = match cli::parse(&args) {
+        Ok(command) => command,
+        Err(e) => {
+            eprintln!("nexa-link: {e}\n\n{}", cli::USAGE);
+            return ExitCode::from(2);
+        }
+    };
+    let result = match command {
+        Command::Version => {
             println!("nexa-link {}", nlink_core::VERSION);
-            ExitCode::SUCCESS
+            Ok(())
         }
         // 게이트의 스모크 단계가 부른다 — 실행 파일이 뜨고 core에 닿는지만 본다.
-        Some("--smoke") => {
+        Command::Smoke => {
             println!("smoke ok {}", nlink_core::VERSION);
-            ExitCode::SUCCESS
+            Ok(())
         }
-        _ => {
-            eprintln!(
-                "nexa-link {} — not usable yet (early development)",
-                nlink_core::VERSION
-            );
-            ExitCode::from(2)
+        Command::Id(common) => home_dir(common.home.as_deref()).and_then(|dir| run::id(&dir)),
+        Command::Expose { common, allow } => {
+            home_dir(common.home.as_deref()).and_then(|dir| run::expose(&dir, &common, allow))
+        }
+        Command::Connect {
+            common,
+            peer,
+            service,
+            port,
+            addrs,
+        } => home_dir(common.home.as_deref())
+            .and_then(|dir| run::connect(&dir, &common, peer, service, port, addrs)),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("nexa-link: {e}");
+            ExitCode::from(1)
         }
     }
 }

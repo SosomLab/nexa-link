@@ -1,0 +1,263 @@
+//! 명령줄 읽기 — 순수 함수(입출력 없음).
+
+use std::net::SocketAddr;
+
+use nlink_core::acl::AccessList;
+use nlink_core::id::PeerId;
+use nlink_core::service::Service;
+
+/// 사용법(영어 — 프로그램 안에 박히는 글).
+pub(crate) const USAGE: &str = "\
+Usage:
+  nexa-link id
+  nexa-link expose [--allow <peer-id>=<service>[,<service>...]]...
+  nexa-link connect <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...
+
+Common options:
+  --home <dir>       settings folder (default: NLINK_HOME, then the per-user settings folder)
+  --bind <ip:port>   local UDP address for the tunnel endpoint (repeatable)
+  --relay <url>      rendezvous relay used to find the peer (repeatable; never carries session data)
+  -V, --version      print version
+
+Services: rdp, vnc, ssh, tcp:<port>
+";
+
+/// 어느 명령에나 붙는 옵션.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Common {
+    pub(crate) home: Option<String>,
+    pub(crate) bind: Vec<SocketAddr>,
+    pub(crate) relay: Vec<String>,
+}
+
+/// 읽어 낸 명령.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Command {
+    Version,
+    Smoke,
+    Id(Common),
+    Expose {
+        common: Common,
+        allow: AccessList,
+    },
+    Connect {
+        common: Common,
+        peer: PeerId,
+        service: Service,
+        port: Option<u16>,
+        addrs: Vec<SocketAddr>,
+    },
+}
+
+fn value<'a>(flag: &str, it: &mut impl Iterator<Item = &'a str>) -> Result<&'a str, String> {
+    it.next().ok_or_else(|| format!("{flag} needs a value"))
+}
+
+/// 인자 목록(프로그램 이름 제외)을 명령으로 읽는다. 오류 글은 영어.
+pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
+    let mut common = Common::default();
+    let mut allow_lines = String::new();
+    let mut port = None;
+    let mut addrs = Vec::new();
+    let mut words = Vec::new();
+    let mut it = args.iter().copied();
+    while let Some(arg) = it.next() {
+        match arg {
+            "-V" | "--version" => return Ok(Command::Version),
+            "--smoke" => return Ok(Command::Smoke),
+            "--home" => common.home = Some(value(arg, &mut it)?.to_owned()),
+            "--bind" => {
+                let v = value(arg, &mut it)?;
+                common.bind.push(
+                    v.parse()
+                        .map_err(|_| format!("--bind: not an ip:port: {v}"))?,
+                );
+            }
+            "--relay" => common.relay.push(value(arg, &mut it)?.to_owned()),
+            "--allow" => {
+                let v = value(arg, &mut it)?;
+                let (id, services) = v
+                    .split_once('=')
+                    .ok_or("--allow needs <peer-id>=<service>[,...]")?;
+                allow_lines.push_str(&format!("allow {id} {services}\n"));
+            }
+            "--port" => {
+                let v = value(arg, &mut it)?;
+                port = Some(
+                    v.parse()
+                        .map_err(|_| format!("--port: not a port number: {v}"))?,
+                );
+            }
+            "--addr" => {
+                let v = value(arg, &mut it)?;
+                addrs.push(
+                    v.parse()
+                        .map_err(|_| format!("--addr: not an ip:port: {v}"))?,
+                );
+            }
+            _ if arg.starts_with('-') => return Err(format!("unknown option: {arg}")),
+            _ => words.push(arg),
+        }
+    }
+    let only_for = |cmd: &str, what: &str, used: bool| {
+        if used {
+            Err(format!("{what} is not an option of '{cmd}'"))
+        } else {
+            Ok(())
+        }
+    };
+    match words.as_slice() {
+        ["id"] => {
+            only_for("id", "--allow", !allow_lines.is_empty())?;
+            only_for("id", "--port", port.is_some())?;
+            only_for("id", "--addr", !addrs.is_empty())?;
+            Ok(Command::Id(common))
+        }
+        ["expose"] => {
+            only_for("expose", "--port", port.is_some())?;
+            only_for("expose", "--addr", !addrs.is_empty())?;
+            let allow = AccessList::parse(&allow_lines).map_err(|e| format!("--allow: {e}"))?;
+            Ok(Command::Expose { common, allow })
+        }
+        ["connect", peer, service] => {
+            only_for("connect", "--allow", !allow_lines.is_empty())?;
+            let peer = peer.parse().map_err(|e| format!("peer id: {e}"))?;
+            let service = service.parse().map_err(|e| format!("service: {e}"))?;
+            Ok(Command::Connect {
+                common,
+                peer,
+                service,
+                port,
+                addrs,
+            })
+        }
+        [] => Err("missing command".to_owned()),
+        [cmd, ..] if !matches!(*cmd, "id" | "expose" | "connect") => {
+            Err(format!("unknown command: {cmd}"))
+        }
+        _ => Err("wrong number of arguments".to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nlink_core::acl::Decision;
+
+    fn id_text(b: u8) -> String {
+        PeerId::from_bytes([b; 32]).to_string()
+    }
+
+    #[test]
+    fn version_and_smoke() {
+        assert_eq!(parse(&["--version"]), Ok(Command::Version));
+        assert_eq!(parse(&["-V"]), Ok(Command::Version));
+        assert_eq!(parse(&["--smoke"]), Ok(Command::Smoke));
+    }
+
+    #[test]
+    fn id_with_home() {
+        let want = Common {
+            home: Some("/x".into()),
+            ..Common::default()
+        };
+        assert_eq!(
+            parse(&["id", "--home", "/x"]),
+            Ok(Command::Id(want.clone()))
+        );
+        assert_eq!(parse(&["--home", "/x", "id"]), Ok(Command::Id(want)));
+    }
+
+    #[test]
+    fn expose_collects_allow_entries() {
+        let (a, b) = (id_text(1), id_text(2));
+        let (ea, eb) = (format!("{a}=rdp,ssh"), format!("{b}=tcp:8080"));
+        let got = parse(&[
+            "expose",
+            "--allow",
+            &ea,
+            "--allow",
+            &eb,
+            "--bind",
+            "127.0.0.1:0",
+        ]);
+        let Ok(Command::Expose { common, allow }) = got else {
+            panic!("{got:?}")
+        };
+        assert_eq!(common.bind, vec!["127.0.0.1:0".parse().expect("addr")]);
+        assert_eq!(
+            allow.decide(&PeerId::from_bytes([1; 32]), Service::Ssh),
+            Decision::Allow
+        );
+        assert_eq!(
+            allow.decide(&PeerId::from_bytes([2; 32]), Service::Port(8080)),
+            Decision::Allow
+        );
+        assert_eq!(
+            allow.decide(&PeerId::from_bytes([2; 32]), Service::Rdp),
+            Decision::DenyService
+        );
+    }
+
+    #[test]
+    fn expose_without_allow_admits_nobody() {
+        let Ok(Command::Expose { allow, .. }) = parse(&["expose"]) else {
+            panic!()
+        };
+        assert!(allow.is_empty());
+    }
+
+    #[test]
+    fn connect_reads_peer_service_port_and_addrs() {
+        let a = id_text(7);
+        let got = parse(&[
+            "connect",
+            &a,
+            "rdp",
+            "--port",
+            "0",
+            "--addr",
+            "127.0.0.1:4000",
+            "--addr",
+            "[::1]:4001",
+        ]);
+        let Ok(Command::Connect {
+            peer,
+            service,
+            port,
+            addrs,
+            ..
+        }) = got
+        else {
+            panic!("{got:?}")
+        };
+        assert_eq!(peer, PeerId::from_bytes([7; 32]));
+        assert_eq!(service, Service::Rdp);
+        assert_eq!(port, Some(0));
+        assert_eq!(addrs.len(), 2);
+    }
+
+    #[test]
+    fn mistakes_are_refused() {
+        let a = id_text(7);
+        for bad in [
+            &[][..],
+            &["frobnicate"],
+            &["expose", "extra"],
+            &["connect", &a],
+            &["connect", "not-an-id", "rdp"],
+            &["connect", &a, "telnet"],
+            &["connect", &a, "rdp", "--port", "70000"],
+            &["connect", &a, "rdp", "--allow", "x=rdp"],
+            &["expose", "--allow", "no-equals"],
+            &["expose", "--allow", "bad=rdp"],
+            &["expose", "--port", "1"],
+            &["id", "--addr", "127.0.0.1:1"],
+            &["id", "--bind"],
+            &["id", "--bind", "localhost"],
+            &["id", "--wat"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?} must be refused");
+        }
+    }
+}

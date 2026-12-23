@@ -135,6 +135,10 @@ scripts/tmp-clean.sh --apply   # 실제로 지운다
 | --- | --- | --- | --- |
 | 12-24 | `scripts/gate.sh` quick 첫 실행 | `★ GATE 실패(quick): fmt clippy-windows clippy-linux` — 교차 clippy `E0463 can't find crate for std` | [journal §6](journal/2026-12-24.md) |
 | 12-24 | 처방(rustup `PATH` 앞 · 형식 정리) 뒤 재실행 | `★ GATE OK(quick)` — 6단계 PASS(단계당 0~1초) | [journal §6](journal/2026-12-24.md) |
+| 12-24 | `scripts/gate.sh full` — iroh 어댑터 · 명령 3개 포함 | `★ GATE OK(full)` — 시험 66개(core 28 · agent 21 · iroh 3 · 실행 파일 단위 11 · 통합 3) · test 11초 · release-size 144초(첫 릴리스 빌드) | `target/gate/latest/summary.txt` |
+| 12-24 | 릴리스 실행 파일 크기(macOS x86_64 · opt-level z · LTO · strip) | **3,845,024바이트(3.67 MiB)** — 예산 제안 8 MB의 절반 아래([00 §6](00-product-scope.md)) | gate full `size` 줄 |
+| 12-24 | 유휴 상주 메모리 · CPU(`expose` · 연결 0 · loopback 묶음 · 릴레이 없음 · 10초 뒤 `ps`) | **RSS 3.8 MB · CPU 0.0% · 누적 CPU 0.02초** — 예산 제안 30 MB 안. 연결이 붙은 상태 · 릴레이를 켠 상태는 미측정(M4) | 수동 1회 — 측정 흐름 스크립트는 T-28 |
+| 12-24 | 실행 파일 2개 왕복(`tests/e2e.rs`) | 8 MiB 왕복 일치 · 미허용 기기 · 미허용 서비스 0바이트 · 4회 반복 통과(회당 2.8~2.9초) | `cargo test -p nexa-link --test e2e` |
 
 ## 8. 예정
 

@@ -2,14 +2,15 @@
 
 > 현황의 원본(CLAUDE.md 현 단계는 여기를 가리킨다). 최신 위 · 같은 날 여러 건이면 "N차"로 쌓는다. 상세는 [journal](journal/), 요약은 [DEVLOG](DEVLOG.md), 결정은 [10](10-decision-record.md).
 
-## ▶ 다음 세션 시작점(12-24 3차 · [journal 12-24](journal/2026-12-24.md))
+## ▶ 다음 세션 시작점(12-24 4차 · [journal 12-24 §7](journal/2026-12-24.md))
 
-- **끝난 것** = M0 스캐폴딩 커밋 · push(`dfe1e54`) · M1 core 도메인 다섯 모듈(`81f679a`~`657842c` · 시험 28개 · gate quick 통과) · M2 첫 조각 전송 포트 trait(`82d1cfb` · [TODO](TODO.md) T-13).
-- **지금 할 일** = M2 — T-14 `nlink-iroh` 어댑터 → T-15 TCP 중계기(+ 시험용 가짜 전송) → T-16 `expose` · `connect` → T-17 한 PC 두 에이전트 왕복 시험 → T-18 릴레이 경유 0 확인 → T-19 첫 크기 · 메모리 실측(R-6). 기능 하나 = 게이트 통과 + 시험 + commit · push(DR-5 · DR-16).
-- **확인 남음** = CI 3-OS green(T-07 · 12-24 01:15 기준 대기열).
-- 선행 솔루션 조사(docs/03)가 도착하면 [01 §8](01-architecture.md) 알고리즘 원장에 후보를 더한다.
-- 확정 대기(기술 스택 · 0단계 시제품 · 자체 화면 프로토콜)는 [10 §2](10-decision-record.md) — 답이 없는 동안은 권장안으로 진행한다([15 §9](15-dev-methodology.md)). 권한 설정 제안본은 사용자 적용 대기.
-- 커밋 제목의 T 번호: 초기 여섯 커밋은 임시 번호 · 정본은 TODO 표([TODO](TODO.md) M0 머리 주석).
+- **지금 되는 것** = 실제 터널. `nexa-link expose --allow <ID>=<서비스>` ↔ `nexa-link connect <ID> <서비스> --addr <ip:port>`로 상대 PC의 TCP 서비스가 이 PC의 loopback 포트에 뜬다(direct-only · 허용 목록 · 상호 인증). 한 PC에서 실행 파일 2개 왕복 시험 통과.
+- **실측** = 릴리스 3.85 MB · 유휴 RSS 3.8 MB · 유휴 CPU 0%([18 §7](18-build-and-test.md)).
+- **아직 없는 것** = 상대 찾기(지금은 `--addr`로 주소를 직접 준다 — 같은 LAN · 시험용. 서로 다른 NAT 뒤는 릴레이(랑데부)가 있어야 하며 `--relay <url>` 자리는 있으나 미시험 · R-4) · SSH용 표준 입출력 프록시(T-20) · 설정 파일(T-21) · UDP 데이터그램 중계(M4 · A-13) · 서비스 상주 · UI.
+- **다음** = M3 T-20 → T-21 → … ([TODO](TODO.md)). 기능 하나 = 게이트 통과 + 시험 + commit · push.
+- **확인 남음** = CI macOS 러너 결과(12-24 새벽 기준 대기열 · Windows · Linux는 통과) · 실제 2대 PC 실측 R-1~R-8.
+- 확정 대기(기술 스택 · 0단계 시제품 · 자체 화면 프로토콜)는 [10 §2](10-decision-record.md) — 권장안으로 진행 중([15 §9](15-dev-methodology.md)). 권한 설정 제안본은 사용자 적용 대기.
+- 커밋 제목의 T 번호: 초기 여섯 커밋은 임시 번호 · 정본은 TODO 표.
 
 ## 12-24 2차 — 설계 문서 00 · 01 · 결정 DR-13~16 · M0 스캐폴딩
 
