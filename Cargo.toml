@@ -4,11 +4,10 @@
 resolver = "2"
 members = [
   "crates/nlink-core",
-    "crates/nlink-agent", # core — 터널 본체 로직(신원 · 허용 목록 · 경로 정책 · 서비스 표). 의존 0 · OS·실행 형태·화면을 모른다
+    "crates/nlink-agent",
+    "crates/nlink-iroh", # core — 터널 본체 로직(신원 · 허용 목록 · 경로 정책 · 서비스 표). 의존 0 · OS·실행 형태·화면을 모른다
   "crates/nexa-link",  # (bin) wrapper — CLI · 백그라운드 서비스 · OS 결합. core를 감싸 실행 형태로 만든다
 ]
-# 전송 어댑터는 통합 전까지 따로 빌드한다(외부 의존이 커서 core 개발 주기를 느리게 하지 않게).
-exclude = ["crates/nlink-iroh"]
 
 [workspace.package]
 # 버전 자리는 여기 하나.
@@ -33,6 +32,8 @@ unwrap_used = "warn"
 
 [workspace.dependencies]
 nlink-core = { path = "crates/nlink-core" }
+nlink-agent = { path = "crates/nlink-agent" }
+nlink-iroh = { path = "crates/nlink-iroh" }
 # 외부 crate — 추가는 docs/10 §3 원장에 건별로.
 tokio = { version = "1", default-features = false, features = ["rt", "net", "io-util", "time", "sync", "macros"] }
 

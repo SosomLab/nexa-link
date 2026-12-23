@@ -14,3 +14,6 @@ workspace = true
 
 [dependencies]
 nlink-core = { workspace = true }
+nlink-agent = { workspace = true }
+nlink-iroh = { workspace = true }
+tokio = { workspace = true }

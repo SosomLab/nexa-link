@@ -48,3 +48,6 @@ nexa-sql의 라이선스에는 약관 말고도 **활성화 구조**(공유 라�
 | crate | 쓰는 곳(가둔 자리) | 왜 | 라이선스 | 날짜 |
 | --- | --- | --- | --- | --- |
 | `tokio` 1.x(기능 = rt · net · io-util · time · sync · macros만) | `nlink-agent`(wrapper) — core에는 들이지 않는다 | 비동기 런타임 · TCP · 타이머. 전송 권장안(iroh)이 tokio를 요구하므로 같은 것을 쓴다(런타임 둘 금지) · 전이 의존 = bytes · mio · socket2 · pin-project-lite · libc + 매크로(빌드 때만) | MIT | 2026-12-24 |
+| `iroh` =1.7.0(기본 기능 끔 · `tls-ring`만 — metrics · portmapper · fast-apple-datapath · ML-KEM 끔) | `nlink-iroh`(wrapper · 전송 어댑터) 안에만 — 다른 크레이트는 core의 전송 포트만 본다 | 홀펀칭 + QUIC 다중 경로 + 기기 키 상호 인증. 권장안([01 §3-1](01-architecture.md)) — **사용자 확정 대기 중 권장안으로 진행**([§2](#2-확정-대기)) · n0 공용 릴레이 · 주소 찾기는 쓰지 않는다(`presets::Minimal` · 릴레이 기본 꺼짐) · 실행 파일에 묶이는 고유 크레이트 311개(GPL · LGPL · MPL 0) | MIT OR Apache-2.0 | 2026-12-24 |
+| `noq-proto` =1.7.0(기본 기능 끔) | `nlink-iroh` | 스트림 경로 고정 타입 `StreamAffinity`를 iroh가 다시 내보내지 않아 직접 쓴다(iroh와 같은 판 고정 · 이미 전이 의존) | MIT OR Apache-2.0 | 2026-12-24 |
+| `futures-core` 0.3(기본 기능 끔) | `nlink-iroh` | 경로 목록 스트림을 폴링할 `Stream` trait만(의존 0 · 이미 전이 의존) | MIT OR Apache-2.0 | 2026-12-24 |

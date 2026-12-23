@@ -1,0 +1,38 @@
+# 전송 어댑터 — nlink-core의 전송 포트(transport.rs)를 iroh로 구현한다(wrapper 층 · docs/01 §3-1).
+# 외부 전송 기술은 이 크레이트 안에만 둔다 — 다른 크레이트는 core의 포트만 본다.
+[package]
+name = "nlink-iroh"
+description = "Nexa Link transport adapter: implements the nlink-core transport port on iroh (QUIC, hole punching)."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
+authors = ["Sangyong Bae"]
+repository = "https://github.com/SosomLab/nexa-link"
+homepage = "https://sosomlab.com"
+publish = false
+
+[lints.rust]
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+redundant_clone = "warn"
+inefficient_to_string = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+
+[dependencies]
+nlink-core = { path = "../nlink-core" }
+# 기본 기능(metrics · portmapper · fast-apple-datapath · ML-KEM)은 끄고 TLS 백엔드(ring)만 켠다.
+# 포트 매핑 · 지표는 필요가 실측되면 건별로 켠다(DR-7 ②③).
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring"] }
+# 스트림 경로 고정 타입(StreamAffinity)은 iroh가 다시 내보내지 않아 noq-proto에서 직접 쓴다(iroh와 같은 판 고정).
+noq-proto = { version = "=1.7.0", default-features = false }
+# 경로 목록 스트림(PathListStream)을 폴링할 Stream trait만 쓴다(의존 0 · 이미 전이 의존).
+futures-core = { version = "0.3", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "time"] }
