@@ -1,0 +1,31 @@
+# 빌드 산출물 (Rust) — Cargo.lock은 바이너리 작업공간이므로 커밋한다(재현 빌드).
+/target/
+/dist/
+**/*.rs.bk
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 에디터
+.vscode/*
+!.vscode/settings.json
+.idea/
+*.swp
+*.sublime-workspace
+
+# 로컬 실행 데이터 (개발 중 NLINK_HOME 격리 산출물)
+/data/
+*.log
+
+# Claude Code 로컬 설정(개인) — 공용 설정은 .claude/settings.json(커밋)
+.claude/settings.local.json
+
+# 신원·키·비밀 잔재 (배포·커밋 금지)
+*.key
+*.pem
+*.pfx
+secrets/
+__pycache__/
+*.pyc

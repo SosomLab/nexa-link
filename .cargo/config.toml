@@ -1,0 +1,10 @@
+# 작업공간 공통 cargo 설정 — 규칙은 여기 한 곳에만 둔다.
+
+# Windows(MSVC) 정적 CRT — "외부 런타임 의존 0". 기본값(동적 CRT)은 exe가 vcruntime140.dll에
+# 기대어 깨끗한 Windows에서 실행되지 않는다(형제 저장소 nexa-beep · nexa-clip 실측 · 출처 nexa-sql/.cargo/config.toml).
+# RUSTFLAGS 환경변수가 있으면 이 항목은 통째로 무시된다 — 워크플로에 RUSTFLAGS를 두지 않는다.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

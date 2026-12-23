@@ -1,0 +1,3 @@
+# 작업공간 lint `unwrap_used = warn`(Cargo.toml)은 시험 코드에서는 허용한다.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
