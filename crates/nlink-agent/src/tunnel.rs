@@ -119,6 +119,25 @@ pub async fn bind_loopback(port: u16) -> io::Result<TcpListener> {
     TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)).await
 }
 
+/// `first`부터 차례로 시도할 포트들 — 최대 `tries`개 · 65535를 넘지 않는다.
+pub fn port_candidates(first: u16, tries: u16) -> impl Iterator<Item = u16> {
+    (0..tries).map_while(move |i| first.checked_add(i))
+}
+
+/// loopback 리스너를 `first` 포트에 열고, 그 포트가 쓰이는 중이면 다음 포트로 옮겨 가며 연다.
+/// 쓰이는 중(`AddrInUse`)이 아닌 오류는 곧바로 돌려준다.
+pub async fn bind_loopback_near(first: u16, tries: u16) -> io::Result<TcpListener> {
+    let mut last = io::Error::new(io::ErrorKind::InvalidInput, "no port to try");
+    for port in port_candidates(first, tries) {
+        match bind_loopback(port).await {
+            Ok(listener) => return Ok(listener),
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse => last = e,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last)
+}
+
 // ───────────────────────── 경로 정책 감시 ─────────────────────────
 
 /// 경로 정책을 실행한다: 연결의 경로 상태를 지켜보다가 정책이 끝내라고 하면 그 까닭을 돌려준다.
@@ -874,6 +893,35 @@ mod tests {
         let end = proxy(Arc::clone(&conn), rd, wr, fwd_cfg(Service::Ssh)).await;
         assert_eq!(end, Err(TunnelEnd::Path(EndReason::NoDirectPath)));
         assert_eq!(conn.off_direct_bytes(), 0);
+    }
+
+    #[test]
+    fn port_candidates_stop_at_the_top() {
+        assert_eq!(
+            port_candidates(13389, 3).collect::<Vec<_>>(),
+            vec![13389, 13390, 13391]
+        );
+        assert_eq!(
+            port_candidates(65534, 5).collect::<Vec<_>>(),
+            vec![65534, 65535]
+        );
+        assert_eq!(port_candidates(1, 0).count(), 0);
+    }
+
+    #[tokio::test]
+    async fn busy_port_moves_to_the_next_free_one() {
+        // 빈 포트 하나를 잡아 "쓰이는 중"으로 만든다.
+        let busy = bind_loopback(0).await.expect("bind");
+        let first = busy.local_addr().expect("addr").port();
+        let moved = bind_loopback_near(first, 50).await.expect("next free port");
+        let got = moved.local_addr().expect("addr").port();
+        assert!(
+            got > first && got < first.saturating_add(50),
+            "{first} -> {got}"
+        );
+        // 옮길 여지를 주지 않으면 쓰이는 중이라고 알린다.
+        let err = bind_loopback_near(first, 1).await.expect_err("must fail");
+        assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
     }
 
     #[test]

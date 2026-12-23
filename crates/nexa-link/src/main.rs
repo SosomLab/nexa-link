@@ -1,6 +1,7 @@
 //! Nexa Link 에이전트 — wrapper(DR-8): core를 감싸 CLI · 백그라운드 서비스로 만든다.
 
 mod cli;
+mod hint;
 mod home;
 mod platform;
 mod run;

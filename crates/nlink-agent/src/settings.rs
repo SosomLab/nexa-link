@@ -38,6 +38,8 @@ pub const KEY_RELAY_BUF: &str = "relay.buf_bytes";
 pub const KEY_HEADER_TIMEOUT: &str = "tunnel.header_timeout_secs";
 /// 대상 서비스 연결 대기 초.
 pub const KEY_TARGET_TIMEOUT: &str = "tunnel.target_connect_timeout_secs";
+/// 기본 로컬 포트가 쓰이는 중일 때 옮겨 볼 포트 수.
+pub const KEY_PORT_TRIES: &str = "local.port_tries";
 /// 터널 끝점을 묶을 로컬 UDP 주소 목록.
 pub const KEY_NET_BIND: &str = "net.bind";
 /// 랑데부 릴레이 URL 목록.
@@ -59,6 +61,11 @@ pub const KEYS: &[KeyInfo] = &[
     KeyInfo { key: KEY_RELAY_BUF, accepts: "1024..=1048576", about: "bytes buffered per direction per stream" },
     KeyInfo { key: KEY_HEADER_TIMEOUT, accepts: "1..=120", about: "seconds to wait for a tunnel request header" },
     KeyInfo { key: KEY_TARGET_TIMEOUT, accepts: "1..=120", about: "seconds to wait for the local target service" },
+    KeyInfo {
+        key: KEY_PORT_TRIES,
+        accepts: "1..=100",
+        about: "how many ports to try, counting up, when the default local port is busy (1 = never move)",
+    },
     KeyInfo {
         key: KEY_NET_BIND,
         accepts: "comma-separated ip:port list (empty = any address, any port)",
@@ -86,6 +93,8 @@ pub struct Settings {
     pub header_timeout_secs: u64,
     /// 대상 연결 대기(초).
     pub target_connect_timeout_secs: u64,
+    /// 기본 로컬 포트가 쓰이는 중일 때 시도할 포트 수.
+    pub port_tries: u16,
     /// 끝점 로컬 주소.
     pub bind: Vec<SocketAddr>,
     /// 랑데부 릴레이 URL.
@@ -102,6 +111,7 @@ impl Default for Settings {
             relay_buf_bytes: tunnel.relay.buf_size,
             header_timeout_secs: tunnel.header_timeout.as_secs(),
             target_connect_timeout_secs: tunnel.target_connect_timeout.as_secs(),
+            port_tries: 10,
             bind: Vec::new(),
             relay: Vec::new(),
         }
@@ -159,6 +169,7 @@ impl Settings {
             KEY_TARGET_TIMEOUT => {
                 number(value, 1, 120).map(|v| self.target_connect_timeout_secs = v)
             }
+            KEY_PORT_TRIES => number(value, 1, 100).map(|v| self.port_tries = v),
             KEY_NET_BIND => list(value)
                 .map(|a| a.parse().ok())
                 .collect::<Option<Vec<_>>>()
@@ -219,6 +230,7 @@ impl Settings {
             KEY_RELAY_BUF => self.relay_buf_bytes.to_string(),
             KEY_HEADER_TIMEOUT => self.header_timeout_secs.to_string(),
             KEY_TARGET_TIMEOUT => self.target_connect_timeout_secs.to_string(),
+            KEY_PORT_TRIES => self.port_tries.to_string(),
             KEY_NET_BIND => self
                 .bind
                 .iter()
@@ -284,6 +296,7 @@ mod tests {
             relay_buf_bytes: 4096,
             header_timeout_secs: 3,
             target_connect_timeout_secs: 9,
+            port_tries: 3,
             bind: vec![
                 "127.0.0.1:0".parse().expect("addr"),
                 "[::1]:7000".parse().expect("addr"),

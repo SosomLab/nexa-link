@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use nlink_agent::tunnel::{
-    bind_loopback, forward, proxy as proxy_stream, serve, Audit, ForwardConfig, ServeConfig,
+    bind_loopback_near, forward, proxy as proxy_stream, serve, Audit, ForwardConfig, ServeConfig,
     StreamReport, TunnelEnd,
 };
 use nlink_core::acl::AccessList;
@@ -20,6 +20,7 @@ use nlink_iroh::{BindOptions, IrohTransport};
 use nlink_agent::settings::Settings;
 
 use crate::cli::Common;
+use crate::hint;
 use crate::home;
 
 /// 기록을 표준 출력 · 표준 오류로 내보낸다. 기기 ID는 줄여 적는다.
@@ -230,9 +231,16 @@ pub(crate) fn connect(
     addrs: Vec<std::net::SocketAddr>,
 ) -> Result<(), String> {
     let settings = settings(home_dir, common)?;
-    let port = port.or(service.default_local_port()).ok_or_else(|| {
-        format!("service '{service}' has no default local port; pass --port <local-port>")
-    })?;
+    // 직접 고른 포트는 옮기지 않는다(그 포트를 기대하는 쪽이 있다). 기본 포트만 다음 빈 포트로 옮긴다.
+    let (first, tries) = match (port, service.default_local_port()) {
+        (Some(port), _) => (port, 1),
+        (None, Some(port)) => (port, settings.port_tries),
+        (None, None) => {
+            return Err(format!(
+                "service '{service}' has no default local port; pass --port <local-port>"
+            ));
+        }
+    };
     runtime()?.block_on(async {
         let transport = endpoint(home_dir, &settings).await?;
         let target = PeerAddr {
@@ -244,11 +252,20 @@ pub(crate) fn connect(
             .connect(&target)
             .await
             .map_err(|e| e.to_string())?;
-        let listener = bind_loopback(port)
+        let listener = bind_loopback_near(first, tries)
             .await
-            .map_err(|e| format!("local port {port}: {e}"))?;
+            .map_err(|e| format!("local port {first}: {e}"))?;
         let local = listener.local_addr().map_err(|e| e.to_string())?;
         println!("forward {local} {service} {peer}");
+        if local.port() != first && first != 0 {
+            eprintln!(
+                "note: local port {first} is in use; using {} instead",
+                local.port()
+            );
+        }
+        if let Some(hint) = hint::connect_hint(service, local, crate::platform::OS_KIND) {
+            eprintln!("hint: {hint}");
+        }
         let cfg = ForwardConfig {
             service,
             tunnel: settings.tunnel(),
