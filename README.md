@@ -4,32 +4,170 @@ English | [한국어](README.ko.md)
 
 **Peer-to-peer tunnel for RDP, Screen Sharing, SSH, and PowerShell. No port forwarding or VPN required.**
 
+Nexa Link runs a small agent on both PCs: the one you connect from and the one you connect to. On your side you point the remote tool you already use (Remote Desktop, Screen Sharing, `ssh`) at `localhost`, and the agent carries the connection to the other PC. The two agents find each other, punch a hole through the NATs, and then talk directly, PC to PC. The path policy is **direct-only**: session data never goes through a relay; if no direct path can be made, no connection is made.
+
 ## Status
 
-**Early design — not usable yet.** There is no release, no installer and no finished command-line interface. The design documents are being written first; features will follow.
+**Early, pre-release.** There is no installer, no package and no release yet. You build it from source and run it from a terminal.
 
-## What it does
+Works today (covered by tests on one machine, and by a real `ssh` client):
 
-- Lets you reach your own PC with the remote tools you already use: Remote Desktop (RDP), Screen Sharing, SSH and PowerShell.
-- Needs no port forwarding on your router and no VPN.
-- After the two PCs find each other (hole punching), they talk to each other directly — traffic does not go through a server.
-- Targets Windows, macOS and Linux.
+- `expose` / `connect`: TCP services (`rdp`, `vnc`, `ssh`, `tcp:<port>`) and UDP flows (`rdp`, `vnc`, `udp:<port>`) through the tunnel.
+- `proxy` as an SSH `ProxyCommand` (checked with the real `ssh`), and `ssh-config` to print a ready `~/.ssh/config` block.
+- Allow list (`allow`, `revoke`, `allowed`). A running `expose` picks up changes on the next request; revoking also cuts open sessions within 5 seconds.
+- Settings file (`config`), direct-only enforcement, clean shutdown on a stop signal, automatic reconnect of `connect` while keeping its local port.
 
-## How it works (concept)
+Not there yet:
 
-1. An agent runs on **both** PCs — the one you connect from and the one you connect to. The built-in remote tools cannot do hole punching on their own, so the agents do it for them.
-2. On your side, you point your usual remote tool at `localhost`; the local agent carries the connection to the other PC.
-3. Once hole punching succeeds, the agents exchange data **directly**, PC to PC.
-4. The default path policy is **direct-only**: if no direct path can be made, no connection is made. A rate-limited relay fallback is considered only as a future extension.
+- No background service, no tray or GUI. Each side runs a command in a terminal.
+- No public relay server. Peers on the same LAN (or with a reachable address) connect with `--addr`; to meet through a relay you give its URL with `--relay <url>`. Running a real relay and measuring two PCs behind different NATs has not been done yet.
+- Not yet tried with the real Remote Desktop and Screen Sharing apps. SSH is.
+- With a relay configured, UDP is off by default (`udp.direct_guard=strict`), so RDP and Screen Sharing fall back to TCP there.
+- Measurements so far are on one PC (loopback and a simulated network), not on real networks.
 
-## Target OS
+Targets Windows, macOS and Linux. Development and measurements are on macOS; CI also builds and tests on Windows and Linux.
 
-Windows · macOS · Linux
+## Build
 
-## Documentation
+Requires a Rust toolchain via `rustup`; the channel and components are pinned in [rust-toolchain.toml](rust-toolchain.toml) (stable, minimum Rust 1.91).
 
-Developer documents are in Korean: [docs/README.md](docs/README.md) (index) · [docs/STATUS.md](docs/STATUS.md) (current status).
+```bash
+cargo build --release -p nexa-link
+./target/release/nexa-link --version
+```
+
+Run `nexa-link` with no arguments to print the usage.
+
+## Quick start
+
+Two PCs: **A** has the service (for example an SSH server), **B** connects to it.
+
+1. On both PCs, print the device ID. The first run creates an identity key in the settings folder.
+
+   ```bash
+   nexa-link id
+   ```
+
+2. On A, allow B's ID for the services you want to share, then start serving:
+
+   ```bash
+   nexa-link allow <peer-id-of-B> ssh,rdp
+   nexa-link expose
+   ```
+
+   `expose` prints `id …`, one `listen <ip:port>` line per local address, and `ready`. Leave it running. You can also allow a peer for this run only with `expose --allow <peer-id>=<service>[,<service>...]` (the allow file is not changed).
+
+3. On B, connect. For RDP and Screen Sharing, `connect` opens a local port and prints a hint for the client to use:
+
+   ```bash
+   nexa-link connect <peer-id-of-A> rdp --addr 192.0.2.10:<port>
+   # forward 127.0.0.1:13389 rdp …
+   # hint: mstsc /v:127.0.0.1:13389   (on Windows; macOS and Linux get their own hint)
+   ```
+
+   `--addr` is one of the `listen` addresses A printed (repeatable). Instead of `--addr`, both sides can pass the same `--relay https://relay.example` to find each other through a rendezvous relay.
+
+4. For SSH, no local port is needed. Use `proxy` as a `ProxyCommand`, or let `ssh-config` print a block for `~/.ssh/config` (it does not edit the file):
+
+   ```bash
+   ssh -o ProxyCommand='nexa-link proxy <peer-id-of-A> ssh --addr 192.0.2.10:<port>' user@a
+   nexa-link ssh-config <peer-id-of-A> --name office --addr 192.0.2.10:<port>
+   # Host office
+   #     ProxyCommand … proxy <peer-id-of-A> ssh --addr 192.0.2.10:<port>
+   #     HostKeyAlias nexa-link-<peer-id-of-A>
+   ssh office
+   ```
+
+   Use `tcp:<port>` instead of `ssh` when A's SSH server listens on another port. PowerShell remoting over SSH (`Enter-PSSession -HostName <alias>`) is meant to use the same alias; it has not been tried yet.
+
+### Services
+
+| Service | On the PC that exposes it | Default local port on the connecting PC | Notes |
+| --- | --- | --- | --- |
+| `rdp` | TCP and UDP 3389 | 13389 | Avoids 3389. Windows Home cannot be an RDP server. |
+| `vnc` | TCP and UDP 5900 | 15900 | Screen Sharing / VNC. Avoids 5900. |
+| `ssh` | TCP 22 | none (use `proxy`) | |
+| `tcp:<port>` | TCP `<port>` | none (pass `--port`) | Any TCP service. |
+| `udp:<port>` | UDP `<port>` | none (pass `--port`) | Any UDP service. |
+
+If a default local port is busy, `connect` moves to the next free one and says so (`local.port_tries`). A port given with `--port` is never moved.
+
+### Commands
+
+| Command | What it does |
+| --- | --- |
+| `id` | Print this PC's device ID. |
+| `config` | Print the settings file path and every key with its current value, accepted values and description. |
+| `allow <peer-id> <service>[,...]` | Add services for a peer to the allow file. |
+| `revoke <peer-id> [<service>[,...]]` | Remove services, or the whole peer when no service is given. |
+| `allowed` | Show the allow file. |
+| `expose [--allow <peer-id>=<service>[,...]]...` | Serve allowed peers. |
+| `connect <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...` | Bring a peer's service to a local loopback port. |
+| `proxy <peer-id> <service> [--addr <ip:port>]...` | Carry a service over stdin/stdout (SSH `ProxyCommand`). |
+| `ssh-config <peer-id> [<service>] [--name <alias>] [--addr <ip:port>]...` | Print a `~/.ssh/config` block. |
+
+Common options: `--home <dir>` (settings folder; default `NLINK_HOME`, then the per-user settings folder), `--bind <ip:port>` (local UDP address of the tunnel endpoint, repeatable), `--relay <url>` (rendezvous relay, repeatable; never carries session data), `-V` / `--version`.
+
+## Protection baseline
+
+These cannot be turned off; there are no settings for them, and tests pin that down.
+
+- **Mutual authentication**: each PC has its own device key, and peers are identified by device ID.
+- **End-to-end encryption** between the two agents.
+- **Allow list**: a peer reaches only the services it is allowed. Unknown peers and services are refused.
+- **Loopback only**: local listeners on the connecting PC bind to `127.0.0.1`, and the exposing PC connects only to services on its own loopback.
+
+The allow list is re-read on every request, so `allow` and `revoke` take effect on a running `expose`. Open sessions are re-checked every `acl.recheck_secs` (default 5 s) and closed when their access is revoked.
+
+## Settings
+
+Settings live in `settings.conf` in the settings folder (macOS `~/Library/Application Support/nexa-link`, Linux `$XDG_CONFIG_HOME/nexa-link` or `~/.config/nexa-link`, Windows `%APPDATA%\nexa-link`), next to `identity.key` and `allow.conf`. Run `nexa-link config` for the full list. A few keys:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `path.policy` | `direct-only` | Session data never goes through a relay. `limited` is reserved and not implemented. |
+| `net.relay` | empty | Rendezvous relays used to find peers. |
+| `net.bind` | empty | Local UDP addresses of the tunnel endpoint. |
+| `acl.recheck_secs` | `5` | How often open sessions are re-checked against the allow list. |
+| `connect.reconnect_max_secs` | `30` | Longest wait between reconnect tries when the tunnel drops (0 = exit instead). |
+| `udp.direct_guard` | `strict` | `strict` sends UDP only while no relay path is open; `selected` sends while the direct path is selected. |
+| `quic.congestion` | `bbr` | Congestion control (`default`, `cubic`, `newreno`, `bbr`). |
+
+## Measurements
+
+Measured on one macOS PC over loopback, plus a simulated network (`scripts/netem.sh`). These are not measurements on real networks; those are still to do.
+
+| What | Result |
+| --- | --- |
+| Release executable size | about 4 MB (3.99 MB) |
+| Resident memory, idle `expose` | about 3.7 MB |
+| Resident memory after load | about 11.5 MB |
+| Round-trip time added by the tunnel (median) | about 0.17 ms; the same under a 20 Mbps load, about 12 ms while a saturating transfer runs |
+| Tunnel throughput (loopback) | about 450 Mbps |
+| Bytes through the relay during transfer (relay configured, test relay on the same PC) | 0 bytes; about 11 to 16 KB to set up a connection, about 30 bytes per 5 s idle |
+| Simulated path, 50 ms round trip, 50 Mbps | 35 Mbps; small round trips during a bulk transfer get about 1.5 ms extra (BBR); 7 Mbps at 1% loss |
+| Simulated path, 3% loss, 90th percentile of a 10 ms-interval flow | UDP datagrams 52.3 ms vs. TCP stream 104.9 ms |
+
+`scripts/budget.conf` holds the budgets that `scripts/measure.sh` enforces.
+
+## Development
+
+Developer documents are in Korean: [docs/README.md](docs/README.md) (index), [docs/STATUS.md](docs/STATUS.md) (current status), [docs/18-build-and-test.md](docs/18-build-and-test.md) (build and test).
+
+```bash
+bash scripts/gate.sh quick   # format, clippy (host, Windows, Linux), tests, smoke
+bash scripts/gate.sh full    # adds the relay test, release size and the budget check
+bash scripts/measure.sh      # loopback measurements against scripts/budget.conf
+bash scripts/netem.sh        # simulated network (default 50 ms round trip, 50 Mbps; --delay-ms, --mbps, --loss-pct)
+bash scripts/e2e-ssh.sh      # a real ssh client through the tunnel
+```
+
+The gate prints a summary and ends with one verdict line (`★ GATE OK(quick)` or a failure line naming the failed steps).
+
+Crates: `nlink-core` (identity, access list, path policy, service table; no OS or runtime dependencies), `nlink-iroh` (transport adapter on iroh: QUIC, hole punching), `nlink-agent` (stream relay, tunnel serving, settings), `nexa-link` (the command-line program).
 
 ## License
 
-[PolyForm Noncommercial 1.0.0](LICENSE.md) — free for personal and noncommercial use; commercial use needs a separate license. ([Korean](LICENSE.ko.md))
+[PolyForm Noncommercial 1.0.0](LICENSE.md): free for personal and noncommercial use; commercial use needs a separate license. ([Korean](LICENSE.ko.md))
+
+Copyright (c) 2026 SosomLab.

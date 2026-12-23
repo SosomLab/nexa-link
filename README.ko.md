@@ -4,32 +4,170 @@
 
 **포트포워딩이나 VPN 없이 RDP · 화면 공유 · SSH · PowerShell을 내 PC에 직접 연결하는 P2P 터널.**
 
+Nexa Link는 접속하는 PC와 접속받는 PC 양쪽에 작은 에이전트를 둡니다. 내 쪽에서는 이미 쓰는 원격 도구(원격 데스크톱 · 화면 공유 · `ssh`)로 `localhost`에 접속하고, 에이전트가 그 연결을 상대 PC까지 이어 줍니다. 두 에이전트는 서로를 찾아 NAT에 구멍을 뚫은(홀펀칭) 뒤 PC끼리 직접 통신합니다. 경로 정책은 **direct-only**입니다 — 세션 데이터는 릴레이를 지나지 않고, 직접 경로를 만들 수 없으면 연결하지 않습니다.
+
 ## 상태
 
-**초기 설계 단계 — 아직 쓸 수 없습니다.** 릴리스 · 설치 프로그램 · 완성된 명령줄 도구가 없습니다. 설계 문서를 먼저 쓰고 있으며 기능은 그 뒤에 만듭니다.
+**초기 단계 · 릴리스 전.** 설치 프로그램 · 패키지 · 릴리스가 아직 없습니다. 소스에서 빌드해 터미널에서 실행합니다.
 
-## 무엇을 하는가
+지금 되는 것(한 PC에서 시험으로 확인 · 실제 `ssh` 클라이언트로 확인):
 
-- 이미 쓰고 있는 원격 도구 — 원격 데스크톱(RDP) · 화면 공유 · SSH · PowerShell — 로 내 PC에 접속하게 해 줍니다.
-- 공유기 포트포워딩도 VPN도 필요 없습니다.
-- 두 PC가 서로를 찾은 뒤(홀펀칭)에는 PC끼리 직접 통신합니다 — 데이터가 서버를 거치지 않습니다.
-- 대상 OS는 Windows · macOS · Linux입니다.
+- `expose` / `connect`: TCP 서비스(`rdp` · `vnc` · `ssh` · `tcp:<port>`)와 UDP 흐름(`rdp` · `vnc` · `udp:<port>`)을 터널로 나릅니다.
+- SSH `ProxyCommand`로 쓰는 `proxy`(실제 `ssh`로 확인) · `~/.ssh/config`에 넣을 블록을 출력하는 `ssh-config`.
+- 허용 목록(`allow` · `revoke` · `allowed`). 실행 중인 `expose`가 다음 요청부터 바뀐 목록을 따르고, 회수하면 열린 세션도 5초 안에 끊깁니다.
+- 설정 파일(`config`) · direct-only 강제 · 종료 신호 때 정상 닫기 · 끊긴 터널을 로컬 포트를 유지한 채 다시 잇는 `connect` 자동 재연결.
 
-## 동작 개념
+아직 없는 것:
 
-1. 접속하는 PC와 접속받는 PC **양쪽**에 에이전트가 돕니다. OS 기본 원격 프로그램은 스스로 홀펀칭을 할 수 없으므로 에이전트가 대신합니다.
-2. 내 쪽에서는 평소 쓰는 원격 도구로 `localhost`에 접속합니다. 로컬 에이전트가 그 연결을 상대 PC까지 이어 줍니다.
-3. 홀펀칭이 성공하면 에이전트끼리 PC 대 PC로 **직접** 데이터를 주고받습니다.
-4. 기본 경로 정책은 **direct-only**입니다 — 직접 경로를 만들 수 없으면 연결하지 않습니다. 속도 제한 릴레이로 넘어가는 방식은 앞으로의 확장으로만 고려합니다.
+- 서비스 상주 · 트레이 · GUI가 없습니다. 양쪽에서 터미널로 명령을 띄웁니다.
+- 공용 릴레이 서버가 없습니다. 같은 LAN이거나 닿는 주소가 있으면 `--addr`로 연결하고, 릴레이로 만나려면 `--relay <url>`로 주소를 직접 줍니다. 실제 릴레이 운영과 서로 다른 NAT 뒤 PC 2대의 실측은 아직입니다.
+- 실제 원격 데스크톱 · 화면 공유 프로그램으로는 아직 확인하지 않았습니다. SSH는 확인했습니다.
+- 릴레이를 설정한 구성에서는 UDP가 기본으로 꺼져 있어(`udp.direct_guard=strict`) RDP · 화면 공유가 TCP로 동작합니다.
+- 실측은 지금까지 한 PC(loopback · 망 흉내)에서만 했습니다. 실제 망 실측은 아직입니다.
 
-## 대상 OS
+대상 OS는 Windows · macOS · Linux입니다. 개발과 실측은 macOS에서 하고, CI가 Windows · Linux에서도 빌드 · 시험합니다.
 
-Windows · macOS · Linux
+## 빌드
 
-## 문서
+`rustup`으로 설치한 Rust 도구 체인이 필요합니다. 채널과 구성 요소는 [rust-toolchain.toml](rust-toolchain.toml)에 고정돼 있습니다(stable · 최소 Rust 1.91).
 
-개발 문서(한국어): [docs/README.md](docs/README.md)(색인) · [docs/STATUS.md](docs/STATUS.md)(현황).
+```bash
+cargo build --release -p nexa-link
+./target/release/nexa-link --version
+```
+
+인자 없이 `nexa-link`를 실행하면 사용법이 나옵니다.
+
+## 빠른 사용
+
+PC 두 대: **A**에 서비스(예: SSH 서버)가 있고 **B**가 A에 접속합니다.
+
+1. 두 PC에서 기기 ID를 봅니다. 처음 실행할 때 설정 폴더에 신원 키를 만듭니다.
+
+   ```bash
+   nexa-link id
+   ```
+
+2. A에서 B의 ID에 나눌 서비스를 허용하고 제공을 시작합니다.
+
+   ```bash
+   nexa-link allow <B의-peer-id> ssh,rdp
+   nexa-link expose
+   ```
+
+   `expose`는 `id …`, 로컬 주소마다 `listen <ip:port>` 한 줄, `ready`를 찍습니다. 띄워 둡니다. 이번 실행에만 허용하려면 `expose --allow <peer-id>=<service>[,<service>...]`를 씁니다(허용 목록 파일은 바뀌지 않습니다).
+
+3. B에서 접속합니다. RDP · 화면 공유는 `connect`가 로컬 포트를 열고 쓸 클라이언트 명령을 알려 줍니다.
+
+   ```bash
+   nexa-link connect <A의-peer-id> rdp --addr 192.0.2.10:<port>
+   # forward 127.0.0.1:13389 rdp …
+   # hint: mstsc /v:127.0.0.1:13389   (Windows 기준 · macOS · Linux는 그 OS의 안내)
+   ```
+
+   `--addr`에는 A가 찍은 `listen` 주소 중 하나를 줍니다(여러 번 줄 수 있음). `--addr` 대신 양쪽이 같은 `--relay https://relay.example`을 주면 랑데부 릴레이로 서로를 찾습니다.
+
+4. SSH는 로컬 포트가 필요 없습니다. `proxy`를 `ProxyCommand`로 쓰거나, `ssh-config`로 `~/.ssh/config`에 넣을 블록을 출력합니다(파일은 고치지 않습니다).
+
+   ```bash
+   ssh -o ProxyCommand='nexa-link proxy <A의-peer-id> ssh --addr 192.0.2.10:<port>' user@a
+   nexa-link ssh-config <A의-peer-id> --name office --addr 192.0.2.10:<port>
+   # Host office
+   #     ProxyCommand … proxy <A의-peer-id> ssh --addr 192.0.2.10:<port>
+   #     HostKeyAlias nexa-link-<A의-peer-id>
+   ssh office
+   ```
+
+   A의 SSH 서버가 다른 포트를 쓰면 `ssh` 대신 `tcp:<port>`를 씁니다. SSH 방식 PowerShell 원격(`Enter-PSSession -HostName <별칭>`)은 같은 별칭을 쓰도록 설계했지만 아직 확인하지 않았습니다.
+
+### 서비스
+
+| 서비스 | 제공 측 PC에서 붙는 곳 | 접속 측 기본 로컬 포트 | 비고 |
+| --- | --- | --- | --- |
+| `rdp` | TCP · UDP 3389 | 13389 | 3389를 피합니다. Windows Home은 RDP 서버가 될 수 없습니다. |
+| `vnc` | TCP · UDP 5900 | 15900 | 화면 공유 / VNC. 5900을 피합니다. |
+| `ssh` | TCP 22 | 없음(`proxy` 사용) | |
+| `tcp:<port>` | TCP `<port>` | 없음(`--port` 지정) | 임의 TCP 서비스. |
+| `udp:<port>` | UDP `<port>` | 없음(`--port` 지정) | 임의 UDP 서비스. |
+
+기본 로컬 포트가 쓰이는 중이면 `connect`가 다음 빈 포트로 옮기고 알려 줍니다(`local.port_tries`). `--port`로 준 포트는 옮기지 않습니다.
+
+### 명령
+
+| 명령 | 하는 일 |
+| --- | --- |
+| `id` | 이 PC의 기기 ID를 출력합니다. |
+| `config` | 설정 파일 경로와 모든 키의 현재 값 · 받는 값 · 설명을 출력합니다. |
+| `allow <peer-id> <service>[,...]` | 허용 목록 파일에 기기의 서비스를 더합니다. |
+| `revoke <peer-id> [<service>[,...]]` | 서비스를 뺍니다. 서비스를 주지 않으면 그 기기를 통째로 뺍니다. |
+| `allowed` | 허용 목록 파일을 보여 줍니다. |
+| `expose [--allow <peer-id>=<service>[,...]]...` | 허용된 기기에게 서비스를 엽니다. |
+| `connect <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...` | 상대의 서비스를 이 PC의 loopback 포트로 가져옵니다. |
+| `proxy <peer-id> <service> [--addr <ip:port>]...` | 서비스를 표준 입출력으로 나릅니다(SSH `ProxyCommand`). |
+| `ssh-config <peer-id> [<service>] [--name <alias>] [--addr <ip:port>]...` | `~/.ssh/config` 블록을 출력합니다. |
+
+공통 옵션: `--home <dir>`(설정 폴더 · 기본 = `NLINK_HOME`, 없으면 사용자별 설정 폴더) · `--bind <ip:port>`(터널 끝점의 로컬 UDP 주소 · 여러 번) · `--relay <url>`(랑데부 릴레이 · 여러 번 · 세션 데이터는 나르지 않음) · `-V` / `--version`.
+
+## 보호의 기본선
+
+다음은 끌 수 없습니다. 끄는 설정 자체가 없고, 시험이 이를 고정합니다.
+
+- **상호 인증**: PC마다 자기 기기 키가 있고, 상대는 기기 ID로 식별합니다.
+- **종단 간 암호화**: 두 에이전트 사이.
+- **허용 목록**: 상대는 허용된 서비스에만 닿습니다. 모르는 기기 · 허용하지 않은 서비스는 거절합니다.
+- **loopback 한정**: 접속 측의 로컬 리스너는 `127.0.0.1`에만 묶이고, 제공 측은 자기 loopback의 서비스에만 붙습니다.
+
+허용 목록은 요청마다 다시 읽으므로 `allow` · `revoke`가 실행 중인 `expose`에 바로 반영됩니다. 열린 세션은 `acl.recheck_secs`(기본 5초)마다 다시 확인해 회수되면 닫습니다.
+
+## 설정
+
+설정은 설정 폴더(macOS `~/Library/Application Support/nexa-link` · Linux `$XDG_CONFIG_HOME/nexa-link` 또는 `~/.config/nexa-link` · Windows `%APPDATA%\nexa-link`)의 `settings.conf`에 있고, 같은 폴더에 `identity.key` · `allow.conf`가 있습니다. 전체 목록은 `nexa-link config`로 봅니다. 대표 키:
+
+| 키 | 기본값 | 뜻 |
+| --- | --- | --- |
+| `path.policy` | `direct-only` | 세션 데이터는 릴레이를 지나지 않습니다. `limited`는 예약만 돼 있고 구현되지 않았습니다. |
+| `net.relay` | 비어 있음 | 상대를 찾는 데 쓰는 랑데부 릴레이. |
+| `net.bind` | 비어 있음 | 터널 끝점의 로컬 UDP 주소. |
+| `acl.recheck_secs` | `5` | 열린 세션을 허용 목록과 다시 대조하는 간격(초). |
+| `connect.reconnect_max_secs` | `30` | 터널이 끊겼을 때 재연결 시도 사이의 최대 대기(초 · 0 = 재연결 없이 끝냄). |
+| `udp.direct_guard` | `strict` | `strict`는 릴레이 경로가 열려 있지 않을 때만 UDP를 보내고, `selected`는 직접 경로가 선택돼 있는 동안 보냅니다. |
+| `quic.congestion` | `bbr` | 혼잡 제어(`default` · `cubic` · `newreno` · `bbr`). |
+
+## 실측
+
+macOS PC 한 대의 loopback과 망 흉내(`scripts/netem.sh`)에서 잰 값입니다. 실제 망 실측이 아니며, 그것은 아직입니다.
+
+| 항목 | 결과 |
+| --- | --- |
+| 릴리스 실행 파일 크기 | 약 4 MB(3.99 MB) |
+| 상주 메모리 · 유휴 `expose` | 약 3.7 MB |
+| 부하 뒤 상주 메모리 | 약 11.5 MB |
+| 터널이 더하는 왕복 지연(중앙값) | 약 0.17 ms · 20 Mbps 부하 중에도 같음 · 포화 전송 중 약 12 ms |
+| 터널 처리량(loopback) | 약 450 Mbps |
+| 전송 중 릴레이를 지난 양(릴레이 구성 · 같은 PC의 시험용 릴레이) | 0바이트 · 연결 준비에 약 11~16 KB · 유휴 5초에 약 30바이트 |
+| 망 흉내 · 왕복 50 ms · 50 Mbps | 35 Mbps · 대량 전송 중 작은 왕복 초과분 약 1.5 ms(BBR) · 손실 1%에서 7 Mbps |
+| 망 흉내 · 손실 3% · 10 ms 간격 흐름의 90분위 | UDP 데이터그램 52.3 ms · TCP 스트림 104.9 ms |
+
+`scripts/measure.sh`가 `scripts/budget.conf`의 예산을 지킵니다.
+
+## 개발
+
+개발 문서는 한국어입니다: [docs/README.md](docs/README.md)(색인) · [docs/STATUS.md](docs/STATUS.md)(현황) · [docs/18-build-and-test.md](docs/18-build-and-test.md)(빌드 · 시험).
+
+```bash
+bash scripts/gate.sh quick   # 형식 · clippy(호스트 · Windows · Linux) · 시험 · 스모크
+bash scripts/gate.sh full    # + 릴레이 시험 · 릴리스 크기 · 예산 대조
+bash scripts/measure.sh      # loopback 측정 → scripts/budget.conf 대조
+bash scripts/netem.sh        # 망 흉내(기본 왕복 50 ms · 50 Mbps · --delay-ms · --mbps · --loss-pct)
+bash scripts/e2e-ssh.sh      # 실제 ssh 클라이언트로 터널 확인
+```
+
+게이트는 요약을 찍고 판정 줄 하나로 끝납니다(`★ GATE OK(quick)` 또는 실패한 단계 이름이 붙은 실패 줄).
+
+크레이트: `nlink-core`(신원 · 허용 목록 · 경로 정책 · 서비스 표 · OS · 런타임 의존 없음) · `nlink-iroh`(iroh 위의 전송 어댑터 · QUIC · 홀펀칭) · `nlink-agent`(스트림 중계 · 터널 제공 · 설정) · `nexa-link`(명령줄 프로그램).
 
 ## 라이선스
 
 [PolyForm Noncommercial 1.0.0](LICENSE.md) — 개인·비상업 무료, 상업적 사용은 별도 라이선스. ([한국어](LICENSE.ko.md))
+
+Copyright (c) 2026 SosomLab.
