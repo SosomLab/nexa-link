@@ -4,6 +4,7 @@
 
 ## 2026-12-24
 
+- 12-24 4차 — 선행 솔루션 조사 [03](03-competitive-landscape.md) 도착: RDP · Chrome 원격은 손실 허용 UDP · 채널 분리를 이미 갖고 있다 → 터널은 그 UDP 경로를 살리는 것이 핵심. 알고리즘 원장 A-13~17 추가(UDP 데이터그램 중계 = M4 필수). TCP 중계기 + 메모리 전송(`b161a2f` · 시험 9개).
 - 12-24 3차 — M0 커밋 · push · M1 core 다섯 모듈(기기 ID · 서비스 표 · 허용 목록 · 경로 정책 · 요청 머리말 · 시험 28개) · M2 전송 포트 trait(`82d1cfb`) · 기록 문서(MILESTONES · TODO · 18) 추가. 초기 커밋 제목의 T 번호는 임시 번호(정본 = TODO).
 - **설계 · M0 스캐폴딩**: 설계 문서 00 · 01 · 결정 DR-13~16 · 전송 = `iroh` 권장안(확정 대기) · 작업공간 · `scripts/gate.sh` quick 6단계 PASS(교차 clippy는 rustup `PATH` 처방 뒤) · MILESTONES · TODO · 18 · 미커밋 → [12-24 §5 · §6](journal/2026-12-24.md)
 - **저장소 초기화 · 규칙 차용 · 제품 정의**: nexa-sql · nexa-dir3 · nexa-beep 공통 규칙 → `CLAUDE.md` · docs/15 · docs/16(원천 대조 검토 지적 반영) · 라이선스 = nexa-sql 사본 · 결정 DR-1~7 확정 · 조사 위임 6건(완료 3 · 진행 중 3) · 다음 = 설계 문서(00 · 01 · 18) → [12-24 §1~§4](journal/2026-12-24.md)
