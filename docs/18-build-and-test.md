@@ -149,6 +149,7 @@ scripts/tmp-clean.sh --apply   # 실제로 지운다
 | 12-24 | 부하 중의 작은 왕복(같은 터널 · 64바이트) | 20 Mbps 부하 중 203~216µs(유휴와 같음) · 포화 중 23~25ms(스트림 창 1.25 MB) → 512 KiB 11.8~12.8ms · 256 KiB 8.7ms · 64 KiB 4.6ms · 우선순위 효과 없음 · 부하 뒤 상주 18~20.6 → 11.5 MB(512 KiB) → **기본 512 KiB** | [journal §16](journal/2026-12-24.md) |
 | 12-24 | 망 흉내 `scripts/netem.sh`(왕복 50ms · 50 Mbps) — 혼잡 제어 비교 | CUBIC 46 Mbps · 대량 전송 중 작은 왕복 초과분 +38ms / NewReno 46 · +27ms / BBR 35 · +1.5ms · 손실 1%: 2 · 2 · 7 Mbps · 스트림 창 128 KiB는 +1.3ms지만 18 Mbps → **기본 BBR** | [journal §17](journal/2026-12-24.md) |
 | 12-24 | 망 흉내(왕복 50ms) — 스트림 vs 데이터그램 · 10ms 간격 64바이트 | 손실 0%: 같음(중앙값 51.7 · 90분위 52.2ms) · 손실 1%: 스트림 90분위 65.9 · 99분위 115ms / 데이터그램 52.4 · 82ms · 손실 3%: 스트림 104.9 · 176ms / 데이터그램 52.3 · 68ms(왕복 6.6% 잃음) | [journal §18](journal/2026-12-24.md) |
+| 12-24 | 망 흉내(왕복 50ms · 50 Mbps) — 손실률별 처리량 · 창 크기 영향 | BBR(기본): 손실 0% 35 · 0.1% 23 · 0.3% 9 · 1% 4~5 Mbps / CUBIC: 0.1% 11 · 0.3% 6 · 1% 3 Mbps · 손실 1%에서 스트림 창 512 KiB · 1.25 MB · 4 MB 모두 4 Mbps(창은 원인이 아님) · 대량 전송 중 작은 왕복 초과분은 BBR 2~8ms · CUBIC 15~20ms | `NLINK_MEASURE_SETTINGS=… scripts/netem.sh --loss-pct 0.1\|0.3\|1 --mib 16` · [journal §31](journal/2026-12-24.md) |
 
 ## 8. 측정 흐름 — `scripts/measure.sh` · `scripts/netem.sh`
 
