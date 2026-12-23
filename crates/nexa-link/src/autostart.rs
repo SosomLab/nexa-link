@@ -1,0 +1,176 @@
+//! 자동 시작 정의 — 로그인할 때 `expose`를 띄우는 OS별 정의를 글로 만든다(순수 함수).
+//!
+//! 이 프로그램은 정의를 **출력만** 한다. 파일을 두거나 등록하는 것은 사용자가 한다(사용자 계정의 자동
+//! 시작 목록은 프로젝트 밖 자원이다). 로그인한 사용자 권한으로 도는 정의다 — 로그인 전부터 도는
+//! 시스템 서비스(RDP 대상 PC에 필요)는 별도 단계(docs/MILESTONES M5)다.
+
+use crate::home::OsKind;
+
+/// 정의의 이름(launchd 라벨 · 파일 이름의 뿌리).
+pub(crate) const LABEL: &str = "com.sosomlab.nexa-link";
+
+/// `exe expose <args...>`를 로그인 때 띄우는 정의와, 등록 방법 안내(주석 줄).
+pub(crate) fn definition(os: OsKind, exe: &str, args: &[String]) -> String {
+    match os {
+        OsKind::MacOs => launchd(exe, args),
+        OsKind::Xdg => systemd(exe, args),
+        OsKind::Windows => schtasks(exe, args),
+    }
+}
+
+/// XML 글자 자리에 들어갈 문자열로 바꾼다.
+fn xml(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn launchd(exe: &str, args: &[String]) -> String {
+    let mut items = format!(
+        "        <string>{}</string>\n        <string>expose</string>\n",
+        xml(exe)
+    );
+    for arg in args {
+        items.push_str(&format!("        <string>{}</string>\n", xml(arg)));
+    }
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+<!--\n  Save as:  ~/Library/LaunchAgents/{LABEL}.plist\n  Start:    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/{LABEL}.plist\n  Stop:     launchctl bootout gui/$(id -u)/{LABEL}\n  Runs 'expose' when you log in and restarts it if it exits.\n-->\n\
+<plist version=\"1.0\">\n<dict>\n    <key>Label</key>\n    <string>{LABEL}</string>\n    <key>ProgramArguments</key>\n    <array>\n{items}    </array>\n    <key>RunAtLoad</key>\n    <true/>\n    <key>KeepAlive</key>\n    <true/>\n    <key>ProcessType</key>\n    <string>Background</string>\n</dict>\n</plist>\n"
+    )
+}
+
+/// systemd 단위 파일의 `ExecStart` 한 칸 — 큰따옴표로 감싸고 `\` · `"` · `%` · `$`를 풀어 쓴다.
+fn systemd_word(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '%' => out.push_str("%%"),
+            '$' => out.push_str("$$"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn systemd(exe: &str, args: &[String]) -> String {
+    let mut command = format!("{} expose", systemd_word(exe));
+    for arg in args {
+        command.push(' ');
+        command.push_str(&systemd_word(arg));
+    }
+    format!(
+        "# Save as:  ~/.config/systemd/user/nexa-link.service\n\
+# Start:    systemctl --user daemon-reload && systemctl --user enable --now nexa-link\n\
+# Stop:     systemctl --user disable --now nexa-link\n\
+# Runs 'expose' while you are logged in and restarts it if it exits.\n\
+[Unit]\nDescription=Nexa Link (expose)\nAfter=network-online.target\n\n\
+[Service]\nExecStart={command}\nRestart=always\nRestartSec=5\n\n\
+[Install]\nWantedBy=default.target\n"
+    )
+}
+
+/// Windows 명령 줄의 한 칸 — 큰따옴표로 감싼다. 큰따옴표가 든 값은 쓸 수 없다(경로 · 주소에는 없다).
+fn windows_word(text: &str) -> Option<String> {
+    (!text.contains('"')).then(|| format!("\"{text}\""))
+}
+
+fn schtasks(exe: &str, args: &[String]) -> String {
+    let mut words = vec![windows_word(exe), Some("expose".to_owned())];
+    words.extend(args.iter().map(|a| windows_word(a)));
+    let Some(words) = words.into_iter().collect::<Option<Vec<_>>>() else {
+        return "REM A path or option contains a double quote; it cannot be written as a scheduled task command.\r\n".to_owned();
+    };
+    // schtasks의 /TR 값은 큰따옴표로 감싸고, 그 안의 큰따옴표는 \" 로 쓴다.
+    let command = words.join(" ").replace('"', "\\\"");
+    format!(
+        "REM Run this once in a terminal to start 'expose' whenever you log on:\r\n\
+schtasks /Create /TN \"Nexa Link\" /SC ONLOGON /RL LIMITED /F /TR \"{command}\"\r\n\
+REM Remove:  schtasks /Delete /TN \"Nexa Link\" /F\r\n\
+REM Note: the task runs in a console window; a windowless background service is not available yet.\r\n"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn launchd_definition_lists_each_argument_and_escapes_xml() {
+        let text = definition(
+            OsKind::MacOs,
+            "/Applications/Nexa & Co/nexa-link",
+            &args(&["--home", "/Users/x/<home>"]),
+        );
+        assert!(text.contains("<string>/Applications/Nexa &amp; Co/nexa-link</string>"));
+        assert!(text.contains("<string>expose</string>"));
+        assert!(text.contains("<string>--home</string>"));
+        assert!(text.contains("<string>/Users/x/&lt;home&gt;</string>"));
+        assert!(text.contains(&format!("<string>{LABEL}</string>")));
+        assert!(text.contains("<key>KeepAlive</key>"));
+        // 주석 밖에는 날것의 '&'가 없어야 한다(주석 안의 안내 줄에도 쓰지 않는다).
+        assert!(!text
+            .replace("&amp;", "")
+            .replace("&lt;", "")
+            .replace("&gt;", "")
+            .contains('&'));
+    }
+
+    #[test]
+    fn systemd_definition_quotes_words_and_escapes_specifiers() {
+        let text = definition(
+            OsKind::Xdg,
+            "/opt/nexa link/nexa-link",
+            &args(&["--home", "/home/x/100%/$HOME \"q\""]),
+        );
+        assert!(
+            text.contains(
+                "ExecStart=\"/opt/nexa link/nexa-link\" expose \"--home\" \"/home/x/100%%/$$HOME \\\"q\\\"\"\n"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("Restart=always"));
+        assert!(text.contains("WantedBy=default.target"));
+    }
+
+    #[test]
+    fn windows_definition_is_one_schtasks_line_and_refuses_quotes() {
+        let text = definition(
+            OsKind::Windows,
+            r"C:\Program Files\Nexa Link\nexa-link.exe",
+            &args(&["--relay", "https://relay.example"]),
+        );
+        assert!(
+            text.contains(
+                r#"/TR "\"C:\Program Files\Nexa Link\nexa-link.exe\" expose \"--relay\" \"https://relay.example\"""#
+            ),
+            "{text}"
+        );
+        assert!(text.contains("/SC ONLOGON"));
+        assert!(text.contains("/RL LIMITED"));
+        let bad = definition(OsKind::Windows, r#"C:\a"b\nexa-link.exe"#, &[]);
+        assert!(!bad.contains("schtasks /Create"), "{bad}");
+    }
+
+    #[test]
+    fn no_arguments_still_runs_expose() {
+        for os in [OsKind::MacOs, OsKind::Xdg, OsKind::Windows] {
+            assert!(definition(os, "/usr/bin/nexa-link", &[]).contains("expose"));
+        }
+    }
+}

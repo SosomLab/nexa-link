@@ -1,5 +1,6 @@
 //! Nexa Link 에이전트 — wrapper(DR-8): core를 감싸 CLI · 백그라운드 서비스로 만든다.
 
+mod autostart;
 mod cli;
 mod hint;
 mod home;
@@ -37,6 +38,7 @@ fn main() -> ExitCode {
             println!("smoke ok {}", nlink_core::VERSION);
             Ok(())
         }
+        Command::Autostart(common) => run::autostart(&common),
         Command::Config(common) => {
             home_dir(common.home.as_deref()).and_then(|dir| run::config(&dir, &common))
         }

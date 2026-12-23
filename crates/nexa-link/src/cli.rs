@@ -20,8 +20,10 @@ Usage:
   nexa-link proxy <peer-id> <service> [--addr <ip:port>]...
       (carries the service over stdin/stdout, e.g. ssh -o ProxyCommand='nexa-link proxy <peer-id> ssh')
   nexa-link ssh-config <peer-id> [<service>] [--name <alias>] [--addr <ip:port>]...
-      (prints a block for ~/.ssh/config; it does not edit the file; <service> defaults to ssh,
+            (prints a block for ~/.ssh/config; it does not edit the file; <service> defaults to ssh,
        use tcp:<port> when the peer's SSH server listens on another port)
+  nexa-link autostart
+      (prints how to start 'expose' when you log in on this OS; it does not install anything)
 
 Common options:
   --home <dir>       settings folder (default: NLINK_HOME, then the per-user settings folder)
@@ -48,6 +50,8 @@ pub(crate) enum Command {
     Smoke,
     Id(Common),
     Config(Common),
+    /// 로그인 때 `expose`를 띄우는 정의를 출력한다.
+    Autostart(Common),
     /// 허용 목록 파일에 더한다.
     Allow {
         common: Common,
@@ -171,6 +175,10 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
             only_for("id", "--addr", !addrs.is_empty())?;
             Ok(Command::Id(common))
         }
+        ["autostart"] => {
+            no_extra("autostart")?;
+            Ok(Command::Autostart(common))
+        }
         ["config"] => {
             only_for("config", "--allow", !allow_lines.is_empty())?;
             only_for("config", "--port", port.is_some())?;
@@ -267,6 +275,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
             if !matches!(
                 *cmd,
                 "id" | "config"
+                    | "autostart"
                     | "allow"
                     | "revoke"
                     | "allowed"
@@ -502,6 +511,15 @@ mod tests {
         );
         assert!(parse(&["ssh-config"]).is_err());
         assert!(parse(&["id", "--name", "x"]).is_err());
+    }
+    #[test]
+    fn autostart_takes_only_common_options() {
+        assert!(matches!(
+            parse(&["autostart", "--home", "h"]),
+            Ok(Command::Autostart(_))
+        ));
+        assert!(parse(&["autostart", "rdp"]).is_err());
+        assert!(parse(&["autostart", "--port", "1"]).is_err());
     }
 
     #[test]

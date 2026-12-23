@@ -360,6 +360,27 @@ fn settings_file_is_read_overridden_by_flags_and_bad_values_stop_the_program() {
     );
 }
 
+/// `autostart`는 정의를 출력만 한다 — 이 실행 파일의 절대 경로와 절대 경로로 바꾼 홈이 들어간다.
+#[test]
+fn autostart_prints_a_definition_with_absolute_paths_and_installs_nothing() {
+    let out = run_ok(&[
+        "autostart",
+        "--home",
+        "relative-home",
+        "--relay",
+        "https://relay.example",
+    ]);
+    let exe = std::fs::canonicalize(BIN).expect("bin");
+    let name = exe.file_name().and_then(|n| n.to_str()).expect("name");
+    assert!(out.contains(name), "{out}");
+    assert!(out.contains("expose"), "{out}");
+    assert!(out.contains("https://relay.example"), "{out}");
+    let abs = std::path::absolute("relative-home").expect("abs");
+    assert!(out.contains(abs.to_str().expect("utf-8")), "{out}");
+    // 출력만 한다: 홈 폴더를 만들지 않는다.
+    assert!(!abs.exists());
+}
+
 fn run_ok(args: &[&str]) -> String {
     let out = Command::new(BIN)
         .args(args)

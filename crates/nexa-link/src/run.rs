@@ -268,6 +268,33 @@ pub(crate) fn ssh_config(
     Ok(())
 }
 
+/// `autostart` — 로그인 때 `expose`를 띄우는 이 OS의 정의를 출력한다(아무것도 설치하지 않는다).
+pub(crate) fn autostart(common: &Common) -> Result<(), String> {
+    let exe =
+        std::env::current_exe().map_err(|e| format!("cannot find this program's path: {e}"))?;
+    let exe = exe
+        .to_str()
+        .ok_or("this program's path is not valid UTF-8")?;
+    // 자동 시작은 어느 폴더에서 뜰지 모른다 — 상대 경로를 절대 경로로 바꿔 적는다.
+    let mut args = Vec::new();
+    if let Some(home) = &common.home {
+        let abs = std::path::absolute(home).map_err(|e| format!("--home {home}: {e}"))?;
+        let abs = abs.to_str().ok_or("--home path is not valid UTF-8")?;
+        args.extend(["--home".to_owned(), abs.to_owned()]);
+    }
+    for bind in &common.bind {
+        args.extend(["--bind".to_owned(), bind.to_string()]);
+    }
+    for relay in &common.relay {
+        args.extend(["--relay".to_owned(), relay.clone()]);
+    }
+    print!(
+        "{}",
+        crate::autostart::definition(crate::platform::OS_KIND, exe, &args)
+    );
+    Ok(())
+}
+
 /// 실행 중에 바뀌는 허용 목록 — 판정할 때마다 파일을 다시 읽는다.
 ///
 /// 판정은 연결 요청(스트림 열기 · UDP 흐름 열기)마다 한 번뿐이고 파일은 작다. 변경 감시(시각 ·
