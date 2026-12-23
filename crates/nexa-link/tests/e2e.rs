@@ -313,6 +313,53 @@ fn run_config(home: &TempHome, extra: &[&str]) -> std::process::Output {
         .expect("run config")
 }
 
+/// 제어 통로는 한 줄짜리 바른 요청에만 답한다 — 모르는 요청은 오류 한 줄, 긴 요청 · 끝나지 않는 요청은
+/// 답 없이 닫는다(붙잡히지 않는다). 그 뒤에도 통로는 살아 있다.
+#[cfg(unix)]
+#[test]
+fn control_channel_drops_long_and_unfinished_requests() {
+    use std::io::{Read as _, Write as _};
+    use std::os::unix::net::UnixStream;
+    let home = TempHome::new("cc");
+    let _ = agent_id(&home);
+    let mut exposer = Agent::spawn(&["expose", "--home", home.path(), "--bind", "127.0.0.1:0"]);
+    exposer.wait_line("ready", &mut Vec::new());
+    let sock = std::path::Path::new(home.path()).join("control.sock");
+    let ask = |request: &[u8]| -> (String, std::time::Duration) {
+        let started = std::time::Instant::now();
+        let mut stream = UnixStream::connect(&sock).expect("connect");
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .expect("timeout");
+        // 서버가 먼저 닫으면 쓰기가 실패할 수 있다 — 보는 것은 답이다.
+        let _ = stream.write_all(request);
+        let mut reply = String::new();
+        let _ = stream.read_to_string(&mut reply);
+        (reply, started.elapsed())
+    };
+
+    let (unknown, _) = ask(b"nlctl 1 restart\n");
+    assert_eq!(unknown, "err unknown control request\n");
+    let (other_version, _) = ask(b"nlctl 9 status\n");
+    assert!(
+        other_version.starts_with("err unsupported control version 9"),
+        "{other_version}"
+    );
+
+    // 상한(64바이트)을 넘는 줄: 줄바꿈이 있어도 답하지 않는다.
+    let mut long = vec![b'x'; 200];
+    long.push(b'\n');
+    let (reply, _) = ask(&long);
+    assert_eq!(reply, "");
+
+    // 줄을 끝내지 않는 요청: 기다림 상한(3초) 뒤 답 없이 닫힌다.
+    let (reply, took) = ask(b"nlctl 1 sta");
+    assert_eq!(reply, "");
+    assert!(took < std::time::Duration::from_secs(8), "{took:?}");
+
+    assert!(run_ok(&["status", "--home", home.path()]).contains("sessions 0"));
+}
+
 /// 강제로 죽은 에이전트가 남긴 잠금 파일 · 소켓 파일은 다음 `expose`를 막지 않는다.
 #[cfg(unix)]
 #[test]

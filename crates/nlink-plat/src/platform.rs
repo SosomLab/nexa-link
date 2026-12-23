@@ -110,8 +110,22 @@ pub fn control_serve(
     let path = home.join(CONTROL_SOCKET);
     // 죽은 에이전트가 남긴 소켓 파일(잠금을 쥐고 있으므로 산 에이전트의 것일 수 없다).
     let _ = fs::remove_file(&path);
-    let listener = tokio::net::UnixListener::bind(&path)?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    // 소켓은 만들어지는 순간 umask 권한을 갖는다. 0600으로 바꾸기 전에 남이 붙는 틈이 없도록, 본인만
+    // 들어갈 수 있는 임시 폴더(0700) 안에서 만들고 권한을 바꾼 뒤 제자리로 옮긴다(옮겨도 같은 소켓이다).
+    let nursery = home.join(format!(".ctl-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&nursery);
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(&nursery)?;
+    }
+    let newborn = nursery.join("s");
+    let opened = tokio::net::UnixListener::bind(&newborn).and_then(|listener| {
+        fs::set_permissions(&newborn, fs::Permissions::from_mode(0o600))?;
+        fs::rename(&newborn, &path)?;
+        Ok(listener)
+    });
+    let _ = fs::remove_dir_all(&nursery);
+    let listener = opened?;
     let answer = std::sync::Arc::new(answer);
     let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(CONTROL_MAX_CLIENTS));
     tokio::spawn(async move {
