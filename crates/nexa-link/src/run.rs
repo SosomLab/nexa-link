@@ -14,7 +14,7 @@ use nlink_core::acl::AccessList;
 use nlink_core::id::PeerId;
 use nlink_core::policy::{EndReason, Route};
 use nlink_core::service::Service;
-use nlink_core::transport::{PeerAddr, Transport};
+use nlink_core::transport::{Connection, PeerAddr, Transport};
 use nlink_iroh::{BindOptions, IrohTransport};
 
 use nlink_agent::settings::Settings;
@@ -146,6 +146,16 @@ fn describe(end: &TunnelEnd) -> String {
     }
 }
 
+/// 일을 하다가 끝내라는 신호가 오면 `Ok(None)`으로 끝낸다 — 호출자가 끝점을 닫아 상대가 곧바로 알게 한다.
+async fn until_signal<T>(
+    work: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<Option<T>, String> {
+    tokio::select! {
+        done = work => done.map(Some),
+        () = crate::platform::shutdown_signal() => Ok(None),
+    }
+}
+
 /// `id` — 이 기기의 ID를 보여 준다(없으면 신원을 만든다).
 pub(crate) fn id(home_dir: &Path) -> Result<(), String> {
     println!("{}", nlink_iroh::peer_id_of(&identity(home_dir)?));
@@ -198,6 +208,7 @@ pub(crate) fn allowed(home_dir: &Path) -> Result<(), String> {
 pub(crate) fn ssh_config(
     common: &Common,
     peer: PeerId,
+    service: Service,
     name: Option<&str>,
     addrs: &[std::net::SocketAddr],
 ) -> Result<(), String> {
@@ -230,7 +241,7 @@ pub(crate) fn ssh_config(
     for relay in &common.relay {
         extra.extend(["--relay".to_owned(), relay.clone()]);
     }
-    print!("{}", hint::ssh_config(alias, exe, &peer, &extra));
+    print!("{}", hint::ssh_config(alias, exe, &peer, service, &extra));
     Ok(())
 }
 
@@ -255,9 +266,14 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
             tunnel: settings.tunnel(),
             audit: Arc::new(CONSOLE),
         };
-        let end = serve(Arc::clone(&transport), Arc::new(cfg)).await;
+        let served = until_signal(async {
+            Err::<(), _>(describe(
+                &serve(Arc::clone(&transport), Arc::new(cfg)).await,
+            ))
+        })
+        .await;
         transport.close().await;
-        Err(describe(&end))
+        served.map(|_| ())
     })
 }
 
@@ -311,9 +327,16 @@ pub(crate) fn connect(
             tunnel: settings.tunnel(),
             audit: Arc::new(CONSOLE),
         };
-        let end = forward(Arc::new(conn), listener, Arc::new(cfg)).await;
+        let conn = Arc::new(conn);
+        let forwarded = until_signal(async {
+            Err::<(), _>(describe(
+                &forward(Arc::clone(&conn), listener, Arc::new(cfg)).await,
+            ))
+        })
+        .await;
+        conn.close("stopped");
         transport.close().await;
-        Err(describe(&end))
+        forwarded.map(|_| ())
     })
 }
 
@@ -347,19 +370,25 @@ pub(crate) fn proxy(
             tunnel: settings.tunnel(),
             audit,
         };
-        let out = proxy_stream(
-            Arc::new(conn),
-            tokio::io::stdin(),
-            tokio::io::stdout(),
-            Arc::new(cfg),
-        )
-        .await;
+        let conn = Arc::new(conn);
+        let work = async {
+            match proxy_stream(
+                Arc::clone(&conn),
+                tokio::io::stdin(),
+                tokio::io::stdout(),
+                Arc::new(cfg),
+            )
+            .await
+            {
+                Ok(o) if o.end == nlink_agent::relay::RelayEnd::Clean => Ok(()),
+                Ok(o) => Err(format!("tunnel stream ended: {:?}", o.end)),
+                Err(end) => Err(describe(&end)),
+            }
+        };
+        let out = until_signal(work).await;
+        conn.close("stopped");
         transport.close().await;
-        match out {
-            Ok(o) if o.end == nlink_agent::relay::RelayEnd::Clean => Ok(()),
-            Ok(o) => Err(format!("tunnel stream ended: {:?}", o.end)),
-            Err(end) => Err(describe(&end)),
-        }
+        out.map(|_| ())
     });
     // 표준 입력을 읽는 스레드는 입력이 닫히기 전에는 끝나지 않는다 — 기다리지 않고 내려간다.
     rt.shutdown_background();

@@ -35,7 +35,7 @@ nlink-core = { path = "crates/nlink-core" }
 nlink-agent = { path = "crates/nlink-agent" }
 nlink-iroh = { path = "crates/nlink-iroh" }
 # 외부 crate — 추가는 docs/10 §3 원장에 건별로.
-tokio = { version = "1", default-features = false, features = ["rt", "net", "io-util", "io-std", "time", "sync", "macros"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "io-util", "io-std", "signal", "time", "sync", "macros"] }
 
 # 릴리스 = 작은 단일 바이너리(DR-7 ②③ · 형제 저장소 프로필 계승).
 # opt-level은 크기 우선 "z"로 시작한다 — 데이터 경로 속도(DR-10)에 영향이 측정되면 해당 크레이트만 올린다(측정으로 결정).

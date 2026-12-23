@@ -17,8 +17,9 @@ Usage:
   nexa-link expose [--allow <peer-id>=<service>[,<service>...]]...
   nexa-link connect <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...
   nexa-link proxy <peer-id> <service> [--addr <ip:port>]...
-      (carries the service over stdin/stdout, e.g. ssh -o ProxyCommand='nexa-link proxy <peer-id> ssh')  nexa-link ssh-config <peer-id> [--name <alias>] [--addr <ip:port>]...
-      (prints a block for ~/.ssh/config; it does not edit the file)
+      (carries the service over stdin/stdout, e.g. ssh -o ProxyCommand='nexa-link proxy <peer-id> ssh')  nexa-link ssh-config <peer-id> [<service>] [--name <alias>] [--addr <ip:port>]...
+      (prints a block for ~/.ssh/config; it does not edit the file; <service> defaults to ssh,
+       use tcp:<port> when the peer's SSH server listens on another port)
 
 
 Common options:
@@ -75,6 +76,7 @@ pub(crate) enum Command {
     SshConfig {
         common: Common,
         peer: PeerId,
+        service: Service,
         name: Option<String>,
         addrs: Vec<SocketAddr>,
     },
@@ -235,13 +237,18 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                 addrs,
             })
         }
-        ["ssh-config", peer] => {
+        ["ssh-config", peer] | ["ssh-config", peer, _] => {
             only_for("ssh-config", "--allow", !allow_lines.is_empty())?;
             only_for("ssh-config", "--port", port.is_some())?;
             let peer = peer.parse().map_err(|e| format!("peer id: {e}"))?;
+            let service = match words.get(2) {
+                Some(name) => name.parse().map_err(|e| format!("service: {e}"))?,
+                None => Service::Ssh,
+            };
             Ok(Command::SshConfig {
                 common,
                 peer,
+                service,
                 name,
                 addrs,
             })
@@ -432,11 +439,28 @@ mod tests {
             "127.0.0.1:4000",
         ]);
         let Ok(Command::SshConfig {
-            peer, name, addrs, ..
+            peer,
+            service,
+            name,
+            addrs,
+            ..
         }) = got
         else {
             panic!("{got:?}")
         };
+        assert_eq!(service, Service::Ssh);
+        let other = parse(&["ssh-config", &a, "tcp:2222"]);
+        assert!(
+            matches!(
+                other,
+                Ok(Command::SshConfig {
+                    service: Service::Port(2222),
+                    ..
+                })
+            ),
+            "{other:?}"
+        );
+        assert!(parse(&["ssh-config", &a, "telnet"]).is_err());
         assert_eq!(
             (peer, name.as_deref(), addrs.len()),
             (PeerId::from_bytes([7; 32]), Some("office"), 1)

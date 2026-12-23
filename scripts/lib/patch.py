@@ -1,6 +1,6 @@
 """문구 치환 도우미 — 소스 고치기를 스크립트로 정형화한다(docs/15 §4).
 
-rustfmt가 줄을 바꿔도 맞도록 공백 차이를 무시하고 찾는다. 정확히 한 곳만 맞아야 한다(아니면 멈춘다).
+rustfmt가 줄을 바꿔도 맞도록 공백을 전부 무시하고(줄 나눔 때 붙는 끝 쉼표도) 찾는다. 정확히 한 곳만 맞아야 한다(아니면 멈춘다).
 쓰는 법:  from patch import File;  f = File('경로');  f.sub('옛 문구', '새 문구');  f.save()
 """
 import re
@@ -14,8 +14,14 @@ class File:
 
     @staticmethod
     def _flex(old):
-        parts = [re.escape(p) for p in old.split()]
-        return r'\s*'.join(parts)
+        """글을 정규식으로 — 공백은 전부 무시하고, 닫는 괄호 앞의 끝 쉼표 하나를 허용한다."""
+        out = []
+        for ch in ''.join(old.split()):
+            if ch in ')]}':
+                out.append(r',?\s*')
+            out.append(re.escape(ch) + r'\s*')
+        pattern = ''.join(out)
+        return pattern[:-3] if pattern.endswith(r'\s*') else pattern
 
     def sub(self, old, new):
         """`old`(공백 무시)를 `new`로 바꾼다. 정확히 한 번 나와야 한다."""

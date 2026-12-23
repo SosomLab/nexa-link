@@ -53,8 +53,14 @@ pub(crate) fn valid_ssh_alias(name: &str) -> bool {
 /// `~/.ssh/config`에 붙여 넣을 블록. `ssh <alias>`가 터널로 붙게 한다.
 ///
 /// `HostKeyAlias`를 기기 ID로 고정한다 — 모든 터널이 같은 주소로 보여도 호스트 키가 기기별로 따로 기억된다.
-pub(crate) fn ssh_config(alias: &str, exe: &str, peer: &PeerId, extra_args: &[String]) -> String {
-    let mut command = format!("{} proxy {peer} ssh", shell_word(exe));
+pub(crate) fn ssh_config(
+    alias: &str,
+    exe: &str,
+    peer: &PeerId,
+    service: Service,
+    extra_args: &[String],
+) -> String {
+    let mut command = format!("{} proxy {peer} {service}", shell_word(exe));
     for arg in extra_args {
         command.push(' ');
         command.push_str(&shell_word(arg));
@@ -97,7 +103,13 @@ mod tests {
     #[test]
     fn ssh_config_block() {
         let peer = PeerId::from_bytes([4; 32]);
-        let block = ssh_config("office", "/usr/local/bin/nexa-link", &peer, &[]);
+        let block = ssh_config(
+            "office",
+            "/usr/local/bin/nexa-link",
+            &peer,
+            Service::Ssh,
+            &[],
+        );
         assert_eq!(
             block,
             format!("Host office\n    ProxyCommand /usr/local/bin/nexa-link proxy {peer} ssh\n    HostKeyAlias nexa-link-{peer}\n")
@@ -117,6 +129,7 @@ mod tests {
             "pc",
             "C:\\Program Files\\Nexa Link\\nexa-link.exe",
             &peer,
+            Service::Port(2222),
             &extra,
         );
         assert!(
@@ -126,7 +139,7 @@ mod tests {
             "{block}"
         );
         assert!(
-            block.contains(" ssh --home \"/Users/a b/nl\" --addr 192.0.2.7:4000\n"),
+            block.contains(" tcp:2222 --home \"/Users/a b/nl\" --addr 192.0.2.7:4000\n"),
             "{block}"
         );
     }

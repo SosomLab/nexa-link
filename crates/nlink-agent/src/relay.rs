@@ -111,6 +111,9 @@ where
                     return Ok::<(), Stop>(());
                 }
                 local_wr.write_all(&buf[..n]).await?;
+                // 로컬 쪽이 버퍼를 두는 통로(표준 출력은 줄 단위로 모은다)여도 받은 즉시 내보낸다.
+                // 이게 없으면 줄바꿈으로 끝나지 않는 바이트(예: SSH 키 교환)가 버퍼에 남아 양쪽이 서로 기다린다.
+                local_wr.flush().await?;
                 *from_peer += n as u64;
             }
         };
@@ -253,6 +256,29 @@ mod tests {
                 end: RelayEnd::Clean
             }
         );
+    }
+
+    #[tokio::test]
+    async fn buffered_local_writer_still_delivers_at_once() {
+        // 표준 출력처럼 스스로 모아 두는 쓰기 통로 — flush하지 않으면 상대에게 닿지 않는다.
+        let ((send, recv), (mut far_send, _far_recv)) = stream_pair().await;
+        let (mut app, agent_side) = duplex(64);
+        let (rd, wr) = split(agent_side);
+        let wr = tokio::io::BufWriter::with_capacity(4096, wr);
+        let _task = tokio::spawn(relay(rd, wr, send, recv, RelayConfig::default()));
+
+        far_send
+            .write_all(b"no newline, stream stays open")
+            .await
+            .expect("far write");
+        let mut got = [0u8; 29];
+        let read =
+            tokio::time::timeout(std::time::Duration::from_secs(5), app.read_exact(&mut got)).await;
+        assert!(
+            read.is_ok(),
+            "bytes must reach the local side without waiting for more data or a close"
+        );
+        assert_eq!(&got, b"no newline, stream stays open");
     }
 
     #[tokio::test]

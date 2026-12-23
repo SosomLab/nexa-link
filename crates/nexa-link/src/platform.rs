@@ -39,3 +39,30 @@ pub(crate) fn create_private_file(path: &Path) -> io::Result<fs::File> {
     }
     opts.open(path)
 }
+
+/// 끝내라는 신호가 올 때까지 기다린다 — Ctrl-C, 그리고 유닉스에서는 SIGTERM · SIGHUP
+/// (ssh는 끝날 때 `ProxyCommand` 프로세스에 SIGHUP을 보낸다).
+/// 신호를 받을 수 없는 환경이면 영원히 기다린다(신호 없이도 동작은 한다).
+pub(crate) async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let (Ok(mut term), Ok(mut hup)) = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::hangup()),
+        ) else {
+            return std::future::pending().await;
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+            _ = hup.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}

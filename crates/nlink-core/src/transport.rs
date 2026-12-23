@@ -140,7 +140,8 @@ pub trait SendStream: Send {
     /// 전부 쓴다. 받는 쪽이 느리면 여기서 기다린다(백프레셔).
     fn write_all(&mut self, buf: &[u8]) -> impl Future<Output = TransportResult<()>> + Send;
 
-    /// 더 보낼 것이 없음을 알린다(반닫힘). 이미 보낸 것은 전달된다.
+    /// 더 보낼 것이 없음을 알리고(반닫힘), 상대가 지금까지 보낸 것을 다 받을 때까지 기다린다.
+    /// 이 호출이 `Ok`로 끝난 뒤에는 연결을 닫아도 보낸 바이트가 잘리지 않는다.
     fn finish(&mut self) -> impl Future<Output = TransportResult<()>> + Send;
 
     /// 흐름을 중단한다(오류 종료). 보내던 것은 버려진다.

@@ -261,6 +261,8 @@ where
             Some(_) = streams.join_next(), if !streams.is_empty() => {}
         }
     }
+    // 연결이 닫혔으면 스트림들도 곧 오류로 끝난다 — 끊지 않고 끝나기를 기다려 기록(감사 로그)을 남긴다.
+    while streams.join_next().await.is_some() {}
 }
 
 /// 머리말을 읽는다. 돌려주는 것 = 요청과, 머리말 뒤에 함께 읽힌 바이트 범위.

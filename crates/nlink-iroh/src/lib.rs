@@ -15,7 +15,7 @@ use std::net::SocketAddr;
 use futures_core::Stream;
 use iroh::endpoint::{
     presets, ConnectError, ConnectWithOptsError, ConnectingError, ConnectionError, PathId,
-    ReadError, VarInt, WriteError,
+    ReadError, StoppedError, VarInt, WriteError,
 };
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, RelayUrl, SecretKey, TransportAddr};
 use nlink_core::id::PeerId;
@@ -340,7 +340,17 @@ impl SendStream for IrohSend {
         }
         self.inner
             .finish()
-            .map_err(|_| TransportError::new(TransportErrorKind::Closed, "stream closed"))
+            .map_err(|_| TransportError::new(TransportErrorKind::Closed, "stream closed"))?;
+        // 상대가 다 받았다고 확인할 때까지 기다린다 — 곧바로 연결을 닫아도 꼬리가 잘리지 않게.
+        // 상대가 읽기를 멈춘 경우(`Some`)도 더 보낼 것이 없으므로 끝난 것으로 본다.
+        match self.inner.stopped().await {
+            Ok(_) => Ok(()),
+            Err(StoppedError::ConnectionLost(e)) => Err(map_conn(&e)),
+            Err(e) => Err(TransportError::new(
+                TransportErrorKind::Other,
+                format!("finish: {e}"),
+            )),
+        }
     }
 
     fn reset(&mut self) {

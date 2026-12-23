@@ -35,6 +35,7 @@ flow_step clippy-linux   cross_clippy x86_64-unknown-linux-gnu
 flow_step test           cargo test --workspace --quiet
 flow_step smoke          cargo run -q -p nexa-link -- --smoke
 if [ "${LEVEL}" = full ]; then
+  flow_step e2e-ssh bash scripts/e2e-ssh.sh
   flow_step release-size release_size
   grep -h '^size ' "${FLOW_OUT}"/*-release-size.log >> "${FLOW_SUMMARY}" 2>/dev/null
 fi
