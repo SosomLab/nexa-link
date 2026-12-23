@@ -53,6 +53,12 @@ fn main() -> ExitCode {
         Command::Allowed(common) => {
             home_dir(common.home.as_deref()).and_then(|dir| run::allowed(&dir))
         }
+        Command::SshConfig {
+            common,
+            peer,
+            name,
+            addrs,
+        } => run::ssh_config(&common, peer, name.as_deref(), &addrs),
         Command::Id(common) => home_dir(common.home.as_deref()).and_then(|dir| run::id(&dir)),
         Command::Expose { common, allow } => {
             home_dir(common.home.as_deref()).and_then(|dir| run::expose(&dir, &common, allow))

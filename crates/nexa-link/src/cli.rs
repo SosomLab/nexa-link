@@ -17,7 +17,9 @@ Usage:
   nexa-link expose [--allow <peer-id>=<service>[,<service>...]]...
   nexa-link connect <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...
   nexa-link proxy <peer-id> <service> [--addr <ip:port>]...
-      (carries the service over stdin/stdout, e.g. ssh -o ProxyCommand='nexa-link proxy <peer-id> ssh')
+      (carries the service over stdin/stdout, e.g. ssh -o ProxyCommand='nexa-link proxy <peer-id> ssh')  nexa-link ssh-config <peer-id> [--name <alias>] [--addr <ip:port>]...
+      (prints a block for ~/.ssh/config; it does not edit the file)
+
 
 Common options:
   --home <dir>       settings folder (default: NLINK_HOME, then the per-user settings folder)
@@ -69,6 +71,13 @@ pub(crate) enum Command {
         port: Option<u16>,
         addrs: Vec<SocketAddr>,
     },
+    /// ssh 설정 블록을 출력한다.
+    SshConfig {
+        common: Common,
+        peer: PeerId,
+        name: Option<String>,
+        addrs: Vec<SocketAddr>,
+    },
     Proxy {
         common: Common,
         peer: PeerId,
@@ -87,6 +96,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
     let mut allow_lines = String::new();
     let mut port = None;
     let mut addrs = Vec::new();
+    let mut name = None;
     let mut words = Vec::new();
     let mut it = args.iter().copied();
     while let Some(arg) = it.next() {
@@ -116,6 +126,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                         .map_err(|_| format!("--port: not a port number: {v}"))?,
                 );
             }
+            "--name" => name = Some(value(arg, &mut it)?.to_owned()),
             "--addr" => {
                 let v = value(arg, &mut it)?;
                 addrs.push(
@@ -140,6 +151,9 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
         only_for(cmd, "--port", port.is_some())?;
         only_for(cmd, "--addr", !addrs.is_empty())
     };
+    if name.is_some() && words.first() != Some(&"ssh-config") {
+        return Err("--name is only an option of 'ssh-config'".to_owned());
+    }
     match words.as_slice() {
         ["id"] => {
             only_for("id", "--allow", !allow_lines.is_empty())?;
@@ -221,11 +235,29 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                 addrs,
             })
         }
+        ["ssh-config", peer] => {
+            only_for("ssh-config", "--allow", !allow_lines.is_empty())?;
+            only_for("ssh-config", "--port", port.is_some())?;
+            let peer = peer.parse().map_err(|e| format!("peer id: {e}"))?;
+            Ok(Command::SshConfig {
+                common,
+                peer,
+                name,
+                addrs,
+            })
+        }
         [] => Err("missing command".to_owned()),
         [cmd, ..]
             if !matches!(
                 *cmd,
-                "id" | "config" | "allow" | "revoke" | "allowed" | "expose" | "connect" | "proxy"
+                "id" | "config"
+                    | "allow"
+                    | "revoke"
+                    | "allowed"
+                    | "expose"
+                    | "connect"
+                    | "proxy"
+                    | "ssh-config"
             ) =>
         {
             Err(format!("unknown command: {cmd}"))
@@ -386,6 +418,31 @@ mod tests {
         assert!(parse(&["allow", &a, "rdp,telnet"]).is_err());
         assert!(parse(&["allow", &a, ""]).is_err());
         assert!(parse(&["allowed", "--port", "1"]).is_err());
+    }
+
+    #[test]
+    fn ssh_config_reads_name_and_addrs() {
+        let a = id_text(7);
+        let got = parse(&[
+            "ssh-config",
+            &a,
+            "--name",
+            "office",
+            "--addr",
+            "127.0.0.1:4000",
+        ]);
+        let Ok(Command::SshConfig {
+            peer, name, addrs, ..
+        }) = got
+        else {
+            panic!("{got:?}")
+        };
+        assert_eq!(
+            (peer, name.as_deref(), addrs.len()),
+            (PeerId::from_bytes([7; 32]), Some("office"), 1)
+        );
+        assert!(parse(&["ssh-config"]).is_err());
+        assert!(parse(&["id", "--name", "x"]).is_err());
     }
 
     #[test]

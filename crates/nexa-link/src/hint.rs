@@ -4,6 +4,7 @@
 
 use std::net::SocketAddr;
 
+use nlink_core::id::PeerId;
 use nlink_core::service::Service;
 
 use crate::home::OsKind;
@@ -26,6 +27,39 @@ pub(crate) fn connect_hint(service: Service, local: SocketAddr, os: OsKind) -> O
         )),
         (Service::Port(_), _) => None,
     }
+}
+
+/// 명령 줄 한 칸으로 안전한 글자만이면 그대로, 아니면 큰따옴표로 감싼다(ssh는 `ProxyCommand`를 셸로 돌린다).
+fn shell_word(text: &str) -> String {
+    let plain = !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-:=+,@%".contains(c));
+    if plain {
+        text.to_owned()
+    } else {
+        format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+    }
+}
+
+/// ssh 별칭으로 쓸 수 있는 이름인지(공백 · 와일드카드 · 부정 표시가 없어야 한다).
+pub(crate) fn valid_ssh_alias(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// `~/.ssh/config`에 붙여 넣을 블록. `ssh <alias>`가 터널로 붙게 한다.
+///
+/// `HostKeyAlias`를 기기 ID로 고정한다 — 모든 터널이 같은 주소로 보여도 호스트 키가 기기별로 따로 기억된다.
+pub(crate) fn ssh_config(alias: &str, exe: &str, peer: &PeerId, extra_args: &[String]) -> String {
+    let mut command = format!("{} proxy {peer} ssh", shell_word(exe));
+    for arg in extra_args {
+        command.push(' ');
+        command.push_str(&shell_word(arg));
+    }
+    format!("Host {alias}\n    ProxyCommand {command}\n    HostKeyAlias nexa-link-{peer}\n")
 }
 
 #[cfg(test)]
@@ -58,5 +92,52 @@ mod tests {
             connect_hint(Service::Vnc, at(15900), OsKind::MacOs).as_deref(),
             Some("open vnc://127.0.0.1:15900")
         );
+    }
+
+    #[test]
+    fn ssh_config_block() {
+        let peer = PeerId::from_bytes([4; 32]);
+        let block = ssh_config("office", "/usr/local/bin/nexa-link", &peer, &[]);
+        assert_eq!(
+            block,
+            format!("Host office\n    ProxyCommand /usr/local/bin/nexa-link proxy {peer} ssh\n    HostKeyAlias nexa-link-{peer}\n")
+        );
+    }
+
+    #[test]
+    fn ssh_config_quotes_awkward_paths_and_passes_extra_args() {
+        let peer = PeerId::from_bytes([4; 32]);
+        let extra = [
+            "--home".to_owned(),
+            "/Users/a b/nl".to_owned(),
+            "--addr".to_owned(),
+            "192.0.2.7:4000".to_owned(),
+        ];
+        let block = ssh_config(
+            "pc",
+            "C:\\Program Files\\Nexa Link\\nexa-link.exe",
+            &peer,
+            &extra,
+        );
+        assert!(
+            block.contains(
+                "ProxyCommand \"C:\\\\Program Files\\\\Nexa Link\\\\nexa-link.exe\" proxy "
+            ),
+            "{block}"
+        );
+        assert!(
+            block.contains(" ssh --home \"/Users/a b/nl\" --addr 192.0.2.7:4000\n"),
+            "{block}"
+        );
+    }
+
+    #[test]
+    fn alias_rules() {
+        for good in ["office", "pc-1", "home.lan_2"] {
+            assert!(valid_ssh_alias(good), "{good}");
+        }
+        for bad in ["", "my pc", "*", "!x", "a?b", "한글"] {
+            assert!(!valid_ssh_alias(bad), "{bad}");
+        }
     }
 }

@@ -194,6 +194,46 @@ pub(crate) fn allowed(home_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `ssh-config` — `~/.ssh/config`에 붙여 넣을 블록을 출력한다(파일은 고치지 않는다).
+pub(crate) fn ssh_config(
+    common: &Common,
+    peer: PeerId,
+    name: Option<&str>,
+    addrs: &[std::net::SocketAddr],
+) -> Result<(), String> {
+    let default_name = format!("nl-{}", peer.short());
+    let alias = name.unwrap_or(&default_name);
+    if !hint::valid_ssh_alias(alias) {
+        return Err(format!(
+            "--name: '{alias}' cannot be an ssh host alias (use letters, digits, '.', '_', '-')"
+        ));
+    }
+    let exe =
+        std::env::current_exe().map_err(|e| format!("cannot find this program's path: {e}"))?;
+    let exe = exe
+        .to_str()
+        .ok_or("this program's path is not valid UTF-8")?;
+    // proxy가 같은 설정으로 뜨도록, 이번에 준 공통 옵션을 그대로 넘긴다.
+    let mut extra = Vec::new();
+    if let Some(home) = &common.home {
+        // ssh는 어느 폴더에서든 불린다 — 상대 경로를 절대 경로로 바꿔 적는다.
+        let abs = std::path::absolute(home).map_err(|e| format!("--home {home}: {e}"))?;
+        let abs = abs.to_str().ok_or("--home path is not valid UTF-8")?;
+        extra.extend(["--home".to_owned(), abs.to_owned()]);
+    }
+    for addr in addrs {
+        extra.extend(["--addr".to_owned(), addr.to_string()]);
+    }
+    for bind in &common.bind {
+        extra.extend(["--bind".to_owned(), bind.to_string()]);
+    }
+    for relay in &common.relay {
+        extra.extend(["--relay".to_owned(), relay.clone()]);
+    }
+    print!("{}", hint::ssh_config(alias, exe, &peer, &extra));
+    Ok(())
+}
+
 /// `expose` — 허용된 기기에게 이 PC의 서비스를 연다.
 pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Result<(), String> {
     let settings = settings(home_dir, common)?;
