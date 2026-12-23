@@ -515,6 +515,21 @@ fn autostart_prints_a_definition_with_absolute_paths_and_installs_nothing() {
     assert!(!abs.exists());
 }
 
+/// 홈이 환경 변수로 정해져 있을 때도 `autostart`는 그 홈을 정의에 적는다(자동 시작에는 그 환경이 없다).
+#[test]
+fn autostart_writes_down_a_home_that_came_from_the_environment() {
+    let out = Command::new(BIN)
+        .arg("autostart")
+        .env("NLINK_HOME", "env-home")
+        .output()
+        .expect("run");
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).expect("utf-8");
+    let abs = std::path::absolute("env-home").expect("abs");
+    assert!(text.contains("--home"), "{text}");
+    assert!(text.contains(abs.to_str().expect("utf-8")), "{text}");
+}
+
 fn run_ok(args: &[&str]) -> String {
     let out = Command::new(BIN)
         .args(args)

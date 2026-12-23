@@ -57,7 +57,12 @@ impl Audit for ConsoleAudit {
     fn stream_closed(&self, r: &StreamReport) {
         eprintln!("{}", audit_log::stream_line(r, &r.peer.short()));
         if let Some(file) = &self.file {
-            file.append(&audit_log::stream_line(r, &r.peer.to_string()));
+            let line = audit_log::stream_line(r, &r.peer.to_string());
+            if audit_log::is_refusal(r) {
+                file.append_refusal(&line);
+            } else {
+                file.append(&line);
+            }
         }
     }
 
@@ -248,8 +253,11 @@ pub(crate) fn allow(
 ) -> Result<(), String> {
     let mut acl = acl_file(home_dir)?;
     let now = nlink_core::acl::unix_now();
-    // 지난 허용은 이참에 치운다(판정에는 이미 없는 것과 같다).
-    acl.prune(now);
+    // 지난 허용은 이참에 치운다(판정에는 이미 없는 것과 같다). 시계를 읽지 못했을 때는 치우지
+    // 않는다 — 그때는 모든 기한이 지난 것으로 보여, 살아 있는 허용까지 파일에서 지우게 된다.
+    if now != u64::MAX {
+        acl.prune(now);
+    }
     let until = match for_secs {
         None => None,
         // 시계를 읽지 못했으면(now = 최댓값) 기한을 셈할 수 없다 — 기한 없는 허용으로 바꿔 주지 않는다.
@@ -276,7 +284,10 @@ pub(crate) fn allow(
 /// `revoke` — 허용 목록 파일에서 뺀다. 서비스를 주지 않으면 그 기기를 통째로 뺀다.
 pub(crate) fn revoke(home_dir: &Path, peer: PeerId, services: &[Service]) -> Result<(), String> {
     let mut acl = acl_file(home_dir)?;
-    acl.prune(nlink_core::acl::unix_now());
+    let now = nlink_core::acl::unix_now();
+    if now != u64::MAX {
+        acl.prune(now);
+    }
     if services.is_empty() {
         if acl.revoke_peer(&peer) {
             println!("revoked {}", peer.short());
@@ -351,7 +362,14 @@ pub(crate) fn autostart(common: &Common) -> Result<(), String> {
         .ok_or("this program's path is not valid UTF-8")?;
     // 자동 시작은 어느 폴더에서 뜰지 모른다 — 상대 경로를 절대 경로로 바꿔 적는다.
     let mut args = Vec::new();
-    if let Some(home) = &common.home {
+    // 홈이 환경 변수(NLINK_HOME)로 정해져 있어도 적는다 — 자동 시작에는 이 셸의 환경이 없어서,
+    // 빼먹으면 기본 폴더에서 새 신원으로 뜬다(기기 ID가 달라진다).
+    let home = common.home.clone().or_else(|| {
+        std::env::var("NLINK_HOME")
+            .ok()
+            .filter(|dir| !dir.is_empty())
+    });
+    if let Some(home) = &home {
         let abs = std::path::absolute(home).map_err(|e| format!("--home {home}: {e}"))?;
         let abs = abs.to_str().ok_or("--home path is not valid UTF-8")?;
         args.extend(["--home".to_owned(), abs.to_owned()]);
@@ -409,7 +427,10 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
     let settings = settings(home_dir, common)?;
     // 허용 목록 = 파일 ∪ 이번 실행의 --allow(파일은 바꾸지 않는다). 파일은 요청마다 다시 읽으므로
     // 실행 중의 allow · revoke가 다음 요청부터 반영된다. 시작할 때 한 번 읽어 오류를 일찍 알린다.
-    let nobody = acl_file(home_dir)?.is_empty() && extra.is_empty();
+    // "아무도 없다"는 지금 살아 있는 허용으로 센다(기한이 지난 줄만 남은 파일도 아무도 없는 것이다).
+    let mut live = acl_file(home_dir)?;
+    live.prune(nlink_core::acl::unix_now());
+    let nobody = live.is_empty() && extra.is_empty();
     let acl = LiveAcl {
         home_dir: home_dir.to_owned(),
         extra,

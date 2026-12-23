@@ -381,6 +381,12 @@ async fn serve_stream<C: Connection>(
     };
     // 판정 순서: 전송 보장 → 허용 목록 → 이 서비스가 그 종류로 열리는가.
     // 허용되지 않은 상대에게는 "그 서비스가 그 종류를 지원하는지"조차 알려 주지 않는다.
+    // 무응답 옵션에서 응답을 받을 자격 = 읽을 수 있는 요청이고 그 서비스에 허용된 상대일 때뿐이다.
+    // 허용 판정보다 앞선 거절(읽지 못한 머리말 · 직접 경로에 묶지 못함)에 답하면, 그 답과 무응답을
+    // 견주어 "목록에 없다"를 알아낼 수 있다.
+    let entitled = parsed
+        .as_ref()
+        .is_ok_and(|p| cfg.acl.decide(&peer, p.req.service) == Decision::Allow);
     let checked = parsed.and_then(|p| {
         report.service = Some(p.req.service);
         if !pinned {
@@ -394,8 +400,8 @@ async fn serve_stream<C: Connection>(
     match checked {
         Err(reply) => {
             report.reply = reply;
-            // 무응답 옵션: 허용되지 않은 요청에는 응답 없이 끊는다(기록에는 거절로 남는다).
-            let silent = cfg.tunnel.silent_deny && reply == Some(Reply::Denied);
+            // 무응답 옵션: 자격 없는 상대에게는 어떤 거절도 답하지 않고 끊는다(기록에는 까닭이 남는다).
+            let silent = cfg.tunnel.silent_deny && !entitled;
             refuse(&mut send, &mut recv, if silent { None } else { reply }).await;
         }
         Ok(p) if p.req.kind == Kind::Stream && p.req.service.has_tcp() => {
@@ -1167,6 +1173,37 @@ mod tests {
         assert_eq!((served.reply, served.outcome), (Some(Reply::Denied), None));
         // 접속 측은 어떤 응답도 받지 못했다.
         assert_eq!(rig.fwd_log.wait_reports(1).await[0].reply, None);
+    }
+
+    /// 무응답 옵션은 허용 판정보다 **앞선** 거절에도 걸린다 — 읽을 수 없는 머리말에 `BadRequest`로
+    /// 답하면, 그 답과 무응답을 견주어 "목록에 없다"가 드러난다. 옵션이 꺼져 있으면 전처럼 답한다.
+    #[tokio::test]
+    async fn silent_deny_also_hides_refusals_that_come_before_the_allow_check() {
+        for (silent_deny, answered) in [(true, false), (false, true)] {
+            let hub = MemHub::with_path(PathState::Direct);
+            let a = hub.endpoint(PeerId::from_bytes(A));
+            let b = Arc::new(hub.endpoint(PeerId::from_bytes(B)));
+            let cfg = ServeConfig {
+                acl: Arc::new(AccessList::new()),
+                tunnel: TunnelConfig {
+                    silent_deny,
+                    ..TunnelConfig::default()
+                },
+                audit: Arc::new(NoAudit),
+            };
+            let _serve = tokio::spawn(serve(Arc::clone(&b), Arc::new(cfg)));
+            let conn = a
+                .connect(&PeerAddr::new(b.local_id()))
+                .await
+                .expect("connect");
+            let (mut send, mut recv) = conn.open_stream().await.expect("open");
+            send.write_all(b"not a nexa-link request at all")
+                .await
+                .expect("write");
+            let mut byte = [0u8; 1];
+            let got = matches!(recv.read(&mut byte).await, Ok(n) if n > 0);
+            assert_eq!(got, answered, "silent_deny={silent_deny}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

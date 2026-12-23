@@ -58,6 +58,44 @@ pub(crate) fn path_ended_line(peer: &str, reason: EndReason) -> String {
     format!("path ended peer={peer} reason={reason:?}")
 }
 
+/// 거절 기록을 1분에 이만큼까지만 남긴다. 허용되지 않은 기기는 요청을 얼마든지 되풀이할 수 있어,
+/// 그대로 다 적으면 거절 줄이 파일을 돌려 앞선 접속 기록을 밀어낸다. 넘친 수는 다음 분에 한 줄로 남는다.
+pub(crate) const REFUSALS_PER_MINUTE: u32 = 20;
+
+/// 거절 줄의 속도 제한(분 단위 창 · 순수 계산).
+#[derive(Debug, Default)]
+pub(crate) struct RefusalLimit {
+    minute: u64,
+    written: u32,
+    suppressed: u64,
+}
+
+impl RefusalLimit {
+    /// 지금(`now` 유닉스 초) 거절 줄 하나를 적어도 되는가. 창이 바뀌었고 앞 창에서 넘친 것이 있으면
+    /// 그 수를 함께 돌려준다(한 줄로 남기라는 뜻).
+    pub(crate) fn admit(&mut self, now: u64) -> (bool, Option<u64>) {
+        let mut carried = None;
+        if now / 60 != self.minute {
+            self.minute = now / 60;
+            self.written = 0;
+            carried = (self.suppressed > 0).then_some(self.suppressed);
+            self.suppressed = 0;
+        }
+        if self.written < REFUSALS_PER_MINUTE {
+            self.written += 1;
+            (true, carried)
+        } else {
+            self.suppressed += 1;
+            (false, carried)
+        }
+    }
+}
+
+/// 스트림 보고가 "거절"인가(들어오지 못한 요청) — 속도 제한의 대상.
+pub(crate) fn is_refusal(r: &StreamReport) -> bool {
+    !r.revoked && r.outcome.is_none() && r.datagrams.is_none()
+}
+
 /// 기록 파일 — 한 줄씩 덧붙인다. 크기가 상한에 닿으면 `<파일>.1`로 넘기고 새로 시작한다(한 세대만
 /// 남긴다 — 디스크를 끝없이 쓰지 않는다).
 #[derive(Debug)]
@@ -66,6 +104,7 @@ pub(crate) struct AuditFile {
     max_bytes: u64,
     /// 쓰기에 실패한 상태 — 경고는 실패가 시작될 때 한 번만 낸다.
     failed: AtomicBool,
+    refusals: std::sync::Mutex<RefusalLimit>,
 }
 
 impl AuditFile {
@@ -74,6 +113,30 @@ impl AuditFile {
             path,
             max_bytes,
             failed: AtomicBool::new(false),
+            refusals: std::sync::Mutex::new(RefusalLimit::default()),
+        }
+    }
+
+    /// 거절 줄을 덧붙인다 — 1분에 [`REFUSALS_PER_MINUTE`]줄까지. 넘친 것은 세어 두었다가 한 줄로 남긴다.
+    pub(crate) fn append_refusal(&self, line: &str) {
+        self.append_refusal_at(nlink_core::acl::unix_now(), line);
+    }
+
+    fn append_refusal_at(&self, now: u64, line: &str) {
+        // 잠금이 깨졌어도(다른 스레드의 패닉) 기록은 이어 간다.
+        let (write, carried) = self
+            .refusals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .admit(now);
+        if let Some(count) = carried {
+            self.append_at(
+                now,
+                &format!("refusals suppressed count={count} (rate limit)"),
+            );
+        }
+        if write {
+            self.append_at(now, line);
         }
     }
 
@@ -100,7 +163,8 @@ impl AuditFile {
         if fs::metadata(&self.path).is_ok_and(|m| m.len() >= self.max_bytes) {
             let mut old = self.path.clone().into_os_string();
             old.push(".1");
-            fs::rename(&self.path, old)?;
+            // 넘기지 못해도(다른 프로그램이 파일을 열어 둠 등) 기록은 잃지 않는다 — 같은 파일에 이어 쓴다.
+            let _ = fs::rename(&self.path, old);
         }
         // 한 번의 쓰기로 한 줄 — 덧붙이기 모드라 다른 프로세스의 줄과 섞이지 않는다.
         platform::append_private_file(&self.path)?
@@ -187,6 +251,37 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&path).expect("read"),
             "1970-01-01T00:03:00Z fourth\n"
+        );
+        // 거절 줄은 1분에 정해진 수까지만 — 넘친 수는 다음 분에 한 줄로.
+        let flood = AuditFile::new(dir.join("flood.log"), 1 << 20);
+        for _ in 0..REFUSALS_PER_MINUTE + 30 {
+            flood.append_refusal_at(600, "stream peer=X service=rdp reply=Denied");
+        }
+        flood.append_at(
+            601,
+            "stream peer=Y service=rdp reply=Ok sent=1 received=1 end=Clean",
+        );
+        flood.append_refusal_at(660, "stream peer=X service=rdp reply=Denied");
+        let text = fs::read_to_string(dir.join("flood.log")).expect("read");
+        assert_eq!(
+            text.matches("reply=Denied").count(),
+            REFUSALS_PER_MINUTE as usize + 1,
+            "{text}"
+        );
+        assert!(text.contains("refusals suppressed count=30 "), "{text}");
+        assert!(text.contains("peer=Y"), "sessions are never rate-limited");
+        // 넘길 수 없으면(.1 자리에 폴더가 있다) 같은 파일에 이어 쓴다 — 줄을 잃지 않는다.
+        fs::remove_file(dir.join("audit.log.1")).expect("remove rolled file");
+        fs::create_dir(dir.join("audit.log.1")).expect("block the roll");
+        log.append_at(
+            240,
+            "fifth line that passes the limit again, well past sixty-four bytes",
+        );
+        log.append_at(300, "sixth");
+        let kept = fs::read_to_string(&path).expect("read");
+        assert!(
+            kept.contains(" fourth\n") && kept.ends_with(" sixth\n"),
+            "{kept}"
         );
         // 쓸 수 없는 자리여도 멈추지 않는다.
         let bad = AuditFile::new(dir.join("no-such-dir").join("audit.log"), 64);

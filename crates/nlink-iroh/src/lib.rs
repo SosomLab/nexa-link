@@ -35,7 +35,7 @@ use noq_proto::StreamAffinity;
 const CODE_NORMAL: u32 = 0;
 
 /// 끝점을 묶을 때의 선택.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct BindOptions {
     /// 쓸 릴레이 URL(예: `https://relay.example`). 비어 있으면 릴레이 없음(직접 주소만 · 기본).
     /// n0 공용 릴레이는 어떤 경우에도 넣지 않는다.
@@ -102,6 +102,27 @@ pub struct IrohTransport {
     /// 데이터그램 송신 버퍼 크기(설정했을 때만) — `max_datagram_size`의 상한에 쓴다.
     datagram_send_buffer: Option<usize>,
     datagram_guard: DatagramGuard,
+}
+
+// 디버그 출력에 릴레이 토큰이 나오지 않게 한다(있다 · 없다만).
+impl core::fmt::Debug for BindOptions {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("BindOptions")
+            .field("relay_urls", &self.relay_urls)
+            .field(
+                "relay_token",
+                &self.relay_token.as_ref().map(|_| "<hidden>"),
+            )
+            .field("bind_addrs", &self.bind_addrs)
+            .field("datagram_send_buffer", &self.datagram_send_buffer)
+            .field("initial_mtu", &self.initial_mtu)
+            .field("datagram_guard", &self.datagram_guard)
+            .field("stream_receive_window", &self.stream_receive_window)
+            .field("send_window", &self.send_window)
+            .field("congestion", &self.congestion)
+            .field("idle_timeout_secs", &self.idle_timeout_secs)
+            .finish()
+    }
 }
 
 /// 릴레이 하나와의 연결 상태.

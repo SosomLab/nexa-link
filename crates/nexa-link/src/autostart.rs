@@ -81,24 +81,31 @@ fn systemd(exe: &str, args: &[String]) -> String {
     )
 }
 
-/// Windows 명령 줄의 한 칸 — 큰따옴표로 감싼다. 큰따옴표가 든 값은 쓸 수 없다(경로 · 주소에는 없다).
+/// Windows 명령 줄의 한 칸 — 큰따옴표로 감싼다. 다음 값은 안전하게 적을 길이 없어 쓰지 않는다:
+/// - 큰따옴표 · 명령 프롬프트가 뜻을 두는 글자(`& | < > ^ %`): `/TR` 값 안의 `\"`를 명령 프롬프트는
+///   따옴표의 끝으로 읽으므로 그 뒤 글자가 따옴표 밖에 놓인다 — `&`가 있으면 거기서 명령이 잘린다.
+/// - `\`로 끝나는 값: 닫는 따옴표 앞의 `\`가 따옴표를 글자로 바꿔 인자가 뒤와 붙는다.
 fn windows_word(text: &str) -> Option<String> {
-    (!text.contains('"')).then(|| format!("\"{text}\""))
+    let unsafe_char =
+        |c: char| matches!(c, '"' | '&' | '|' | '<' | '>' | '^' | '%') || c.is_control();
+    (!text.contains(unsafe_char) && !text.ends_with('\\')).then(|| format!("\"{text}\""))
 }
 
 fn schtasks(exe: &str, args: &[String]) -> String {
     let mut words = vec![windows_word(exe), Some("expose".to_owned())];
     words.extend(args.iter().map(|a| windows_word(a)));
     let Some(words) = words.into_iter().collect::<Option<Vec<_>>>() else {
-        return "REM A path or option contains a double quote; it cannot be written as a scheduled task command.\r\n".to_owned();
+        return "REM A path or option contains a character that cannot be written safely in a scheduled task command (one of \" & | < > ^ %), or ends with a backslash. Use a path without them.\r\n".to_owned();
     };
     // schtasks의 /TR 값은 큰따옴표로 감싸고, 그 안의 큰따옴표는 \" 로 쓴다.
     let command = words.join(" ").replace('"', "\\\"");
     format!(
-        "REM Run this once in a terminal to start 'expose' whenever you log on:\r\n\
+        "REM Run this once in Command Prompt (cmd.exe, not PowerShell) to start 'expose' whenever you log on:\r\n\
 schtasks /Create /TN \"Nexa Link\" /SC ONLOGON /RL LIMITED /F /TR \"{command}\"\r\n\
 REM Remove:  schtasks /Delete /TN \"Nexa Link\" /F\r\n\
-REM Note: the task runs in a console window; a windowless background service is not available yet.\r\n"
+REM Note: the task runs in a console window; a windowless background service is not available yet.\r\n\
+REM Note: Task Scheduler defaults may keep the task from starting on battery power and may stop it after 3 days;\r\n\
+REM       check the Conditions and Settings tabs of the task (not verified on a real PC yet).\r\n"
     )
 }
 
@@ -163,7 +170,22 @@ mod tests {
         );
         assert!(text.contains("/SC ONLOGON"));
         assert!(text.contains("/RL LIMITED"));
-        let bad = definition(OsKind::Windows, r#"C:\a"b\nexa-link.exe"#, &[]);
+        // 안전하게 적을 수 없는 값이면 명령을 내지 않는다(틀린 명령을 조용히 내지 않는다).
+        for exe in [
+            r#"C:\a"b\nexa-link.exe"#,
+            r"C:\Users\R&D\nexa-link.exe",
+            r"C:\a|b\nexa-link.exe",
+            r"C:\100%\nexa-link.exe",
+            r"C:\a^b\nexa-link.exe",
+        ] {
+            let bad = definition(OsKind::Windows, exe, &[]);
+            assert!(!bad.contains("schtasks /Create"), "{bad}");
+        }
+        let bad = definition(
+            OsKind::Windows,
+            r"C:\nexa-link.exe",
+            &args(&["--home", r"C:\nl\"]),
+        );
         assert!(!bad.contains("schtasks /Create"), "{bad}");
     }
 

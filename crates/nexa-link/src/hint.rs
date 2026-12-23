@@ -94,6 +94,12 @@ pub(crate) fn ssh_config(
 /// 경고(표준 오류). 붙는 중에는 줄이 없다.
 pub(crate) fn relay_line(url: &str, state: &nlink_iroh::RelayState) -> Option<(bool, String)> {
     use nlink_iroh::RelayState;
+    // 까닭 · 오류 글은 릴레이(남의 서버)가 정한다 — 줄바꿈 같은 제어 문자로 가짜 줄을 만들지 못하게 한다.
+    let clean = |text: &str| -> String {
+        text.chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect()
+    };
     match state {
         RelayState::Connecting => None,
         RelayState::Connected => Some((true, format!("relay ready {url}"))),
@@ -101,7 +107,7 @@ pub(crate) fn relay_line(url: &str, state: &nlink_iroh::RelayState) -> Option<(b
             let reason = if reason.is_empty() {
                 String::new()
             } else {
-                format!(": {reason}")
+                format!(": {}", clean(reason))
             };
             Some((
                 false,
@@ -112,7 +118,10 @@ pub(crate) fn relay_line(url: &str, state: &nlink_iroh::RelayState) -> Option<(b
         }
         RelayState::Failed(error) => Some((
             false,
-            format!("warning: relay {url} is not reachable yet (retrying): {error}"),
+            format!(
+                "warning: relay {url} is not reachable yet (retrying): {}",
+                clean(error)
+            ),
         )),
     }
 }
@@ -309,5 +318,17 @@ mod tests {
             !fixed && failed.ends_with("(retrying): timeout"),
             "{failed}"
         );
+    }
+
+    #[test]
+    fn relay_text_cannot_forge_a_line() {
+        use nlink_iroh::RelayState;
+        for state in [
+            RelayState::Denied("no\nrelay ready x".to_owned()),
+            RelayState::Failed("x\r\nwarning: fake".to_owned()),
+        ] {
+            let (_, line) = relay_line("https://relay.example/", &state).expect("line");
+            assert!(!line.contains(['\n', '\r']), "{line}");
+        }
     }
 }

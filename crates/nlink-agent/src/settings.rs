@@ -103,7 +103,7 @@ pub const KEYS: &[KeyInfo] = &[
     KeyInfo {
         key: KEY_ACL_SILENT,
         accepts: "off | on",
-        about: "on = a request that is not allowed gets no refusal reply, the stream is just cut (the peer cannot tell 'not allowed' from a network failure and may keep retrying); the refusal is still logged here",
+        about: "on = a device that is not allowed for the requested service gets no reply of any kind, the stream is just cut (it cannot tell 'not allowed' from a failure and may keep retrying); the reason is still logged here",
     },
     KeyInfo {
         key: KEY_UDP_IDLE,
@@ -459,7 +459,13 @@ impl Settings {
                         accepts,
                     });
                 }
-                None => unknown.push(key.to_owned()),
+                // 경고에 찍힐 이름 — 키에 쓰는 글자까지만 남긴다. `=` 없이 적은 줄(예: `키: 값`)은 줄
+                // 전체가 키 자리에 오므로, 그대로 찍으면 값(토큰일 수 있다)이 기록에 샌다.
+                None => unknown.push(
+                    key.chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+                        .collect(),
+                ),
             }
         }
         Ok((settings, unknown))
@@ -692,5 +698,16 @@ mod tests {
         // 토큰이 없으면 두 출력은 같다.
         let none = Settings::default();
         assert_eq!(none.to_display_text(), none.to_text());
+    }
+
+    #[test]
+    fn unknown_key_names_never_carry_the_rest_of_the_line() {
+        let (_, unknown) =
+            Settings::from_text("net.relay_token: s3cret\nfuture.key=1\nnet.relay_token s3cret")
+                .expect("parse");
+        assert_eq!(
+            unknown,
+            ["net.relay_token", "future.key", "net.relay_token"]
+        );
     }
 }
