@@ -22,6 +22,7 @@
 | | [15 개발 방법론](15-dev-methodology.md) — 개발 방법론·작업 규칙 | 있음 |
 | | [16 문서·git 규약](16-doc-git-conventions.md) — 문서 체계 · 커밋/푸시 | 있음 |
 | | [18 빌드·테스트](18-build-and-test.md) — 빌드·테스트·게이트·CI·임시물 정리 SSOT | 있음 |
+| | [19 릴레이 운영](19-relay-operations.md) — 릴레이(랑데부) 서버 띄우는 법 · 접근 제한 · 보안 관점(실제 기동은 미확인) | 있음 |
 | 저장소 첫 화면 | [../README.md](../README.md)(영어 원본) · [../README.ko.md](../README.ko.md)(한국어) | 있음 |
 | 라이선스 | [../LICENSE.md](../LICENSE.md)(영문 정본) · [../LICENSE.ko.md](../LICENSE.ko.md)(비공식 한글본) | 있음 |
 
