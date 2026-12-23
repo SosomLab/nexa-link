@@ -313,6 +313,64 @@ fn run_config(home: &TempHome, extra: &[&str]) -> std::process::Output {
         .expect("run config")
 }
 
+/// `status`: 떠 있는 `expose`가 열린 세션을 알려 준다 — 열려 있는 동안만 보이고, 에이전트가 없으면 오류.
+#[cfg(unix)]
+#[test]
+fn status_lists_open_sessions_of_the_running_expose() {
+    use std::io::{Read as _, Write as _};
+    let (home_a, home_b) = (TempHome::new("sa"), TempHome::new("sb"));
+    let (id_a, id_b) = (agent_id(&home_a), agent_id(&home_b));
+    let port = echo_service();
+    let service = format!("tcp:{port}");
+
+    // 떠 있는 에이전트가 없으면 종료 코드 1.
+    let none = Command::new(BIN)
+        .args(["status", "--home", home_b.path()])
+        .env_remove("NLINK_HOME")
+        .output()
+        .expect("run status");
+    assert_eq!(none.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&none.stderr).contains("no running"));
+
+    run_ok(&["allow", &id_a, &service, "--home", home_b.path()]);
+    let mut exposer = Agent::spawn(&["expose", "--home", home_b.path(), "--bind", "127.0.0.1:0"]);
+    let mut seen = Vec::new();
+    exposer.wait_line("ready", &mut seen);
+    let addr = seen
+        .iter()
+        .find_map(|l| l.strip_prefix("listen "))
+        .expect("listen line")
+        .to_owned();
+    let idle = run_ok(&["status", "--home", home_b.path()]);
+    assert!(idle.contains(&format!("id {id_b}\n")), "{idle}");
+    assert!(idle.contains("\nsessions 0\n"), "{idle}");
+
+    // 세션 하나를 열어 둔 채로 묻는다.
+    let (_conn, local) = connect(&home_a, &id_b, &service, &addr);
+    let mut app = std::net::TcpStream::connect(&local).expect("connect local");
+    app.write_all(b"ping").expect("write");
+    let mut back = [0u8; 4];
+    app.read_exact(&mut back).expect("echo");
+    let open = run_ok(&["status", "--home", home_b.path()]);
+    assert!(open.contains("\nsessions 1\n"), "{open}");
+    assert!(
+        open.contains(&format!("session {id_a} {service} tcp ")),
+        "{open}"
+    );
+
+    // 닫으면 사라진다.
+    drop(app);
+    let mut closed = String::new();
+    for _ in 0..100 {
+        closed = run_ok(&["status", "--home", home_b.path()]);
+        if closed.contains("\nsessions 0\n") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(closed.contains("\nsessions 0\n"), "{closed}");
+}
+
 /// 접속 기록 파일(`audit.file`): 거절과 성공이 시각 · 줄이지 않은 기기 ID와 함께 남는다.
 #[test]
 fn audit_file_records_refusals_and_sessions_with_full_ids() {

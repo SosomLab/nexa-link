@@ -23,7 +23,9 @@ Usage:
   nexa-link ssh-config <peer-id> [<service>] [--name <alias>] [--addr <ip:port>]...
             (prints a block for ~/.ssh/config; it does not edit the file; <service> defaults to ssh,
        use tcp:<port> when the peer's SSH server listens on another port)
-    nexa-link relay-id [<peer-id>]
+    nexa-link status
+      (asks the running 'expose' of this home: device ID, uptime, open sessions)
+  nexa-link relay-id [<peer-id>]
       (prints a device ID in the form a relay server's allow list takes; this device when omitted)
   nexa-link autostart
 
@@ -72,6 +74,8 @@ pub(crate) enum Command {
     },
     /// 허용 목록 파일을 보여 준다.
     Allowed(Common),
+    /// 떠 있는 `expose`의 상태를 보여 준다.
+    Status(Common),
     /// 기기 ID를 릴레이 서버 설정이 받는 표기로 출력한다(`peer`가 없으면 이 기기).
     RelayId {
         common: Common,
@@ -261,6 +265,10 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                 services: Vec::new(),
             })
         }
+        ["status"] => {
+            no_extra("status")?;
+            Ok(Command::Status(common))
+        }
         ["relay-id"] => {
             no_extra("relay-id")?;
             Ok(Command::RelayId { common, peer: None })
@@ -331,6 +339,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                 "id" | "config"
                     | "autostart"
                     | "relay-id"
+                    | "status"
                     | "allow"
                     | "revoke"
                     | "allowed"
@@ -577,6 +586,13 @@ mod tests {
         assert!(parse(&["autostart", "rdp"]).is_err());
         assert!(parse(&["autostart", "--port", "1"]).is_err());
     }
+    #[test]
+    fn status_takes_only_common_options() {
+        assert!(matches!(parse(&["status"]), Ok(Command::Status(_))));
+        assert!(parse(&["status", "now"]).is_err());
+        assert!(parse(&["status", "--port", "1"]).is_err());
+    }
+
     #[test]
     fn relay_id_takes_an_optional_peer() {
         let a = PeerId::from_bytes([7; 32]).to_string();

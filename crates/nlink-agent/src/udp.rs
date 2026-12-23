@@ -483,6 +483,7 @@ mod tests {
             Arc::clone(&b),
             Arc::new(ServeConfig {
                 acl: Arc::new(acl),
+                sessions: Arc::default(),
                 tunnel,
                 audit: serve_log.clone(),
             }),

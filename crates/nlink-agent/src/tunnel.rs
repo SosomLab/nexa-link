@@ -27,6 +27,7 @@ use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout, Instant};
 
 use crate::relay::{relay, RelayConfig, RelayOutcome};
+use crate::sessions::Sessions;
 use crate::udp::{self, FlowStats};
 
 /// 요청을 읽는 버퍼 — 머리말 최대 길이 + 데이터그램 요청의 흐름 번호.
@@ -234,6 +235,8 @@ pub async fn watch_path<C: Connection>(
 pub struct ServeConfig {
     /// 누가 무엇에 붙을 수 있는지 — 요청(스트림 · UDP 흐름)마다 묻는다.
     pub acl: Arc<dyn Access>,
+    /// 열린 세션 등록부(제어 통로의 `status`가 읽는다).
+    pub sessions: Arc<Sessions>,
     /// 터널 설정.
     pub tunnel: TunnelConfig,
     /// 기록 받는 쪽.
@@ -416,6 +419,7 @@ async fn serve_stream<C: Connection>(
                     let started = send.write_all(&Reply::Ok.encode()).await.is_ok()
                         && (early.is_empty() || tcp.write_all(early).await.is_ok());
                     if started {
+                        let _open = cfg.sessions.open(peer, p.req.service, Kind::Stream);
                         let (rd, wr) = tcp.into_split();
                         // 중계와 회수 감시 중 먼저 끝나는 쪽. 회수되면 중계를 버린다 — 양쪽 스트림과
                         // 대상 소켓이 함께 닫혀 세션이 끝난다.
@@ -451,6 +455,7 @@ async fn serve_stream<C: Connection>(
                 Ok((flow, entry)) => {
                     report.reply = Some(Reply::Ok);
                     if send.write_all(&Reply::Ok.encode()).await.is_ok() {
+                        let _open = cfg.sessions.open(peer, p.req.service, Kind::Datagram);
                         tokio::select! {
                             stats = udp::serve_flow(
                                 conn.as_ref(),
@@ -789,6 +794,7 @@ mod tests {
         let fwd_log = Arc::new(Log::default());
         let scfg = Arc::new(ServeConfig {
             acl,
+            sessions: Arc::default(),
             tunnel,
             audit: serve_log.clone(),
         });
@@ -1035,6 +1041,7 @@ mod tests {
         acl.allow(PeerId::from_bytes(A), Service::UdpPort(9));
         let cfg = ServeConfig {
             acl: Arc::new(acl),
+            sessions: Arc::default(),
             tunnel: TunnelConfig::default(),
             audit: log.clone(),
         };
@@ -1100,6 +1107,7 @@ mod tests {
         let b = Arc::new(hub.endpoint(PeerId::from_bytes(B)));
         let cfg = ServeConfig {
             acl: Arc::new(acl),
+            sessions: Arc::default(),
             tunnel: TunnelConfig::default(),
             audit: Arc::new(NoAudit),
         };
@@ -1185,6 +1193,7 @@ mod tests {
             let b = Arc::new(hub.endpoint(PeerId::from_bytes(B)));
             let cfg = ServeConfig {
                 acl: Arc::new(AccessList::new()),
+                sessions: Arc::default(),
                 tunnel: TunnelConfig {
                     silent_deny,
                     ..TunnelConfig::default()

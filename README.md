@@ -105,6 +105,7 @@ If a default local port is busy, `connect` moves to the next free one and says s
 | `connect <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...` | Bring a peer's service to a local loopback port. With `rdp`, `--rdp-file <path>` also writes a `.rdp` file that opens that port (address only; a file you edited is never overwritten). |
 | `proxy <peer-id> <service> [--addr <ip:port>]...` | Carry a service over stdin/stdout (SSH `ProxyCommand`). |
 | `ssh-config <peer-id> [<service>] [--name <alias>] [--addr <ip:port>]...` | Print a `~/.ssh/config` block. |
+| `status` | Ask the running `expose` of this home for its device ID, uptime and open sessions (macOS and Linux for now). |
 | `relay-id [<peer-id>]` | Print a device ID in the form a relay server's allow list takes (this device when omitted). |
 | `autostart` | Print how to start `expose` when you log in on this OS (LaunchAgent, systemd user unit, or `schtasks` line). Installs nothing. |
 

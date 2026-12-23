@@ -40,6 +40,9 @@ fn main() -> ExitCode {
             Ok(())
         }
         Command::Autostart(common) => run::autostart(&common),
+        Command::Status(common) => {
+            home_dir(common.home.as_deref()).and_then(|dir| run::status(&dir))
+        }
         Command::RelayId { common, peer } => match peer {
             Some(peer) => run::relay_id(peer),
             None => home_dir(common.home.as_deref())

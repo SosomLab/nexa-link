@@ -126,6 +126,30 @@ pub(crate) fn relay_line(url: &str, state: &nlink_iroh::RelayState) -> Option<(b
     }
 }
 
+/// `status`의 출력 — 줄마다 `이름 값…`(다른 프로그램도 읽을 수 있게 고정).
+pub(crate) fn status_text(status: &nlink_core::control::Status) -> String {
+    use nlink_core::wire::Kind;
+    let mut out = format!(
+        "id {}\nuptime {}\nsessions {}\n",
+        status.id,
+        duration(status.uptime_secs),
+        status.sessions.len()
+    );
+    for s in &status.sessions {
+        let kind = match s.kind {
+            Kind::Stream => "tcp",
+            Kind::Datagram => "udp",
+        };
+        out.push_str(&format!(
+            "session {} {} {kind} {}\n",
+            s.peer,
+            s.service,
+            duration(s.age_secs)
+        ));
+    }
+    out
+}
+
 /// 초를 사람이 읽는 길이로(큰 단위 둘까지): `45s` · `30m` · `1h59m` · `2d3h`.
 pub(crate) fn duration(secs: u64) -> String {
     let parts = [

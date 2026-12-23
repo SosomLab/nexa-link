@@ -8,6 +8,7 @@
 
 pub mod acl;
 pub mod class;
+pub mod control;
 pub mod id;
 pub mod policy;
 pub mod service;

@@ -4,7 +4,7 @@
 
 ## ▶ 다음 세션 시작점(12-24 새벽 · [journal 12-24 §23~§30](journal/2026-12-24.md))
 
-- **지금 되는 것**(전부 시험 · 실행 파일로 확인): `expose` ↔ `connect`로 TCP 서비스(rdp · vnc · ssh · tcp:N)와 UDP 흐름(rdp · vnc · udp:N) 터널 · `proxy`로 실제 `ssh`가 ProxyCommand 접속 · 허용 목록(`allow [--for 2h]` · `revoke` · `allowed`) — 실행 중인 `expose`에 바로 반영 · 회수 · 만료되면 열린 세션도 5초 안에 끊김 · 설정 파일(`config` · 키 24개) · 도우미(`ssh-config` · `--rdp-file` · `autostart` · `relay-id`) · direct-only 강제 · 끊긴 터널 자동 재연결(로컬 포트 유지).
+- **지금 되는 것**(전부 시험 · 실행 파일로 확인): `expose` ↔ `connect`로 TCP 서비스(rdp · vnc · ssh · tcp:N)와 UDP 흐름(rdp · vnc · udp:N) 터널 · `proxy`로 실제 `ssh`가 ProxyCommand 접속 · 허용 목록(`allow [--for 2h]` · `revoke` · `allowed`) — 실행 중인 `expose`에 바로 반영 · 회수 · 만료되면 열린 세션도 5초 안에 끊김 · 설정 파일(`config` · 키 24개) · 도우미(`ssh-config` · `--rdp-file` · `autostart` · `relay-id`) · `status`(떠 있는 `expose`의 열린 세션 · macOS · Linux) · direct-only 강제 · 끊긴 터널 자동 재연결(로컬 포트 유지).
 - **보호 옵션**(DR-15 · 전부 기본 끔 · 기본선 위에 더하는 것만): 인증 전 무응답 `acl.silent_deny` · 기한부 허가 `allow --for` · 감사 기록 파일 `audit.file` · 릴레이 접근 토큰 `net.relay_token`. 남은 것 = 안전번호 대조(해시 필요 — crate 결정) · 접속 시간대 제한(현지 시각 필요) · 리스너 접근 제한(OS별) · 접속 승인(UI).
 - **릴레이**: 운영 문서 = [19](19-relay-operations.md)(실제 기동은 **미확인** · §7 체크리스트) · 붙으면 `relay ready <url>` · 거절 · 10초 미연결은 경고. 시험은 이 PC의 시험용 릴레이(토큰 접근 제어 포함)로만 했다.
 - **실측**(loopback · [18 §7](18-build-and-test.md)): 릴리스 4.03 MB · 유휴 RSS 3.7 MB · 부하 뒤 11.5 MB · 더해진 왕복 지연 p50 약 170µs(20 Mbps 부하 중에도 같음 · 포화 전송 중 2~5ms) · 처리량 약 450 Mbps · 릴레이 구성에서 전송 중 릴레이 경유 0~4.3 KB(탐침 추정 · 세션 데이터 아님) — 예산 게이트(`scripts/budget.conf`)가 지킨다.

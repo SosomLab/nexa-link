@@ -11,6 +11,7 @@ use nlink_agent::tunnel::{
     ForwardConfig, Listeners, ServeConfig, StreamReport, TunnelEnd,
 };
 use nlink_core::acl::AccessList;
+use nlink_core::control;
 use nlink_core::id::PeerId;
 use nlink_core::policy::{EndReason, Route};
 use nlink_core::service::Service;
@@ -23,6 +24,7 @@ use crate::audit_log;
 use crate::cli::Common;
 use crate::hint;
 use crate::home;
+use crate::platform;
 
 /// 기록을 표준 출력 · 표준 오류로 내보낸다. 기기 ID는 줄여 적는다. `file`이 있으면 같은 일을 파일에도
 /// 남긴다(시각 + 줄이지 않은 기기 ID · 옵션 `audit.file`).
@@ -446,6 +448,37 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
         if nobody {
             eprintln!("warning: nobody is allowed yet (run 'nexa-link allow <peer-id> <service>')");
         }
+        // 제어 통로(`nexa-link status`가 붙는다). 열지 못해도 터널은 돈다.
+        let sessions = Arc::new(nlink_agent::sessions::Sessions::default());
+        let (id, started) = (transport.local_id(), std::time::Instant::now());
+        let asked = Arc::clone(&sessions);
+        let opened = platform::control_serve(home_dir, control::MAX_REQUEST_LEN, move |line| {
+            match control::Request::parse(line) {
+                Ok(control::Request::Status) => control::Status {
+                    id,
+                    uptime_secs: started.elapsed().as_secs(),
+                    sessions: asked
+                        .snapshot()
+                        .iter()
+                        .map(|s| control::SessionInfo {
+                            peer: s.peer,
+                            service: s.service,
+                            kind: s.kind,
+                            age_secs: s.age.as_secs(),
+                        })
+                        .collect(),
+                }
+                .encode(),
+                Err(e) => control::encode_error(&e),
+            }
+        });
+        let control_open = opened.is_ok();
+        match opened {
+            Ok(()) => {}
+            // 이 OS에는 아직 제어 통로가 없다 — `status` 명령이 그렇게 알린다.
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {}
+            Err(e) => eprintln!("warning: 'nexa-link status' will not work for this run: {e}"),
+        }
         println!("ready");
         // 접속 기록 파일(옵션): 상대 경로는 홈 폴더 기준.
         let file = (!settings.audit_file.is_empty()).then(|| {
@@ -456,6 +489,7 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
         });
         let cfg = ServeConfig {
             acl: Arc::new(acl),
+            sessions: Arc::clone(&sessions),
             tunnel: settings.tunnel(),
             audit: Arc::new(ConsoleAudit {
                 stdout_is_data: false,
@@ -469,8 +503,30 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
         })
         .await;
         transport.close().await;
+        if control_open {
+            platform::control_cleanup(home_dir);
+        }
         served.map(|_| ())
     })
+}
+
+/// `status` — 이 홈으로 떠 있는 `expose`에게 물어 지금 상태를 보여 준다.
+pub(crate) fn status(home_dir: &Path) -> Result<(), String> {
+    use std::io::ErrorKind;
+    let reply =
+        platform::control_ask(home_dir, &control::Request::Status.encode()).map_err(|e| match e
+            .kind()
+        {
+            ErrorKind::Unsupported => "'status' is not available on this OS yet".to_owned(),
+            ErrorKind::NotFound | ErrorKind::ConnectionRefused => format!(
+                "no running 'nexa-link expose' answers for this home ({})",
+                home_dir.display()
+            ),
+            _ => format!("status: {e}"),
+        })?;
+    let status = control::Status::parse(&reply).map_err(|e| format!("status: {e}"))?;
+    print!("{}", hint::status_text(&status));
+    Ok(())
 }
 
 /// `.rdp` 파일을 쓴다. 이미 있는 파일은 우리가 쓴 것(loopback 주소 한 줄)일 때만 덮어쓴다.
