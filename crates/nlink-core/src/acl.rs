@@ -20,6 +20,95 @@ pub enum Decision {
     DenyUnknownPeer,
     /// 기기는 등록돼 있으나 이 서비스는 허용하지 않았다.
     DenyService,
+    /// 지금은 접속을 받는 시간대가 아니다.
+    DenyOutsideHours,
+}
+
+/// 하루 중 접속을 받는 시간대(분 단위 · 끝은 포함하지 않는다 · 자정을 넘겨도 된다).
+///
+/// 글 모양 = `HH:MM-HH:MM` + 시간대 차이(`Z` · `+HH:MM` · `-HH:MM` · 없으면 UTC). 예: `09:00-18:00+09:00`.
+/// 시간대 차이를 글에 직접 적는다 — core는 OS의 현지 시각을 읽지 않는다(서머타임은 따라가지 않는다).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hours {
+    start_min: u16,
+    end_min: u16,
+    offset_min: i16,
+}
+
+const DAY_MIN: i64 = 24 * 60;
+
+/// `HH:MM`(00:00~23:59)을 자정부터의 분으로.
+fn clock(text: &str) -> Option<u16> {
+    let b = text.as_bytes();
+    if b.len() != 5
+        || b[2] != b':'
+        || !text
+            .bytes()
+            .enumerate()
+            .all(|(i, c)| i == 2 || c.is_ascii_digit())
+    {
+        return None;
+    }
+    let (h, m): (u16, u16) = (text[..2].parse().ok()?, text[3..].parse().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+impl Hours {
+    /// 글을 읽는다. 시작과 끝이 같으면(하루 종일인지 전혀 아닌지 모호하다) 받지 않는다.
+    pub fn parse(text: &str) -> Option<Self> {
+        if !text.is_ascii() || text.len() < 11 || text.as_bytes()[5] != b'-' {
+            return None;
+        }
+        let (start_min, end_min) = (clock(&text[..5])?, clock(&text[6..11])?);
+        let offset_min = match &text[11..] {
+            "" | "Z" => 0,
+            zone => {
+                let sign = match zone.as_bytes()[0] {
+                    b'+' => 1,
+                    b'-' => -1,
+                    _ => return None,
+                };
+                // 실제로 쓰이는 범위(-12:00 ~ +14:00)만.
+                let minutes = i16::try_from(clock(&zone[1..])?).ok()? * sign;
+                (-12 * 60..=14 * 60).contains(&minutes).then_some(minutes)?
+            }
+        };
+        (start_min != end_min).then_some(Self {
+            start_min,
+            end_min,
+            offset_min,
+        })
+    }
+
+    /// `now`(유닉스 초)가 시간대 안인가. 시계를 읽지 못한 값([`unix_now`]의 `u64::MAX`)은 밖이다.
+    pub fn contains(self, now: u64) -> bool {
+        if now == u64::MAX {
+            return false;
+        }
+        let Ok(minutes) = i64::try_from(now / 60) else {
+            return false;
+        };
+        let local = (minutes + i64::from(self.offset_min)).rem_euclid(DAY_MIN);
+        let (start, end) = (i64::from(self.start_min), i64::from(self.end_min));
+        if start < end {
+            (start..end).contains(&local)
+        } else {
+            local >= start || local < end
+        }
+    }
+}
+
+impl core::fmt::Display for Hours {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let (s, e, o) = (self.start_min, self.end_min, self.offset_min.unsigned_abs());
+        write!(f, "{:02}:{:02}-{:02}:{:02}", s / 60, s % 60, e / 60, e % 60)?;
+        if self.offset_min == 0 {
+            f.write_str("Z")
+        } else {
+            let sign = if self.offset_min < 0 { '-' } else { '+' };
+            write!(f, "{sign}{:02}:{:02}", o / 60, o % 60)
+        }
+    }
 }
 
 /// 접근 판정 포트 — 제공 측은 요청마다 이것에 묻는다.
@@ -246,6 +335,72 @@ impl AccessList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 유닉스 초: 날 `day`의 UTC `h:m`.
+    fn at(day: u64, h: u64, m: u64) -> u64 {
+        day * 86_400 + h * 3600 + m * 60
+    }
+
+    #[test]
+    fn hours_parse_round_trips_and_rejects_other_shapes() {
+        for text in [
+            "09:00-18:00Z",
+            "22:30-06:15+09:00",
+            "00:00-23:59-05:30",
+            "08:00-17:00+14:00",
+        ] {
+            assert_eq!(
+                Hours::parse(text).map(|h| h.to_string()).as_deref(),
+                Some(text)
+            );
+        }
+        // 시간대 차이를 안 적으면 UTC.
+        assert_eq!(Hours::parse("09:00-18:00"), Hours::parse("09:00-18:00Z"));
+        for bad in [
+            "",
+            "9:00-18:00",
+            "09:00-18:00+9",
+            "09:00_18:00",
+            "24:00-01:00",
+            "09:60-10:00",
+            "09:00-09:00",
+            "09:00-18:00+15:00",
+            "09:00-18:00-13:00",
+            "09:00-18:00 +09:00",
+            "09:00-18:00KST",
+            "+9:00-18:00",
+            "０９:00-18:00",
+        ] {
+            assert_eq!(Hours::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn hours_contain_start_but_not_end_and_wrap_past_midnight() {
+        let day = Hours::parse("09:00-18:00Z").expect("hours");
+        assert!(!day.contains(at(10, 8, 59)));
+        assert!(day.contains(at(10, 9, 0)));
+        assert!(day.contains(at(10, 17, 59)));
+        assert!(!day.contains(at(10, 18, 0)));
+        let night = Hours::parse("22:00-06:00Z").expect("hours");
+        assert!(night.contains(at(10, 23, 0)));
+        assert!(night.contains(at(11, 5, 59)));
+        assert!(!night.contains(at(11, 6, 0)));
+        assert!(!night.contains(at(11, 21, 59)));
+        // 시간대 차이: +09:00의 09:00은 UTC 00:00.
+        let seoul = Hours::parse("09:00-18:00+09:00").expect("hours");
+        assert!(seoul.contains(at(10, 0, 0)));
+        assert!(seoul.contains(at(10, 8, 59)));
+        assert!(!seoul.contains(at(10, 9, 0)));
+        assert!(!seoul.contains(at(9, 23, 59)));
+        // 음수 차이로 날이 뒤로 넘어가도(-05:00의 20:00 = 다음 날 UTC 01:00) 맞게 접힌다.
+        let west = Hours::parse("20:00-21:00-05:00").expect("hours");
+        assert!(west.contains(at(0, 1, 30)));
+        assert!(!west.contains(at(0, 2, 0)));
+        // 시계를 읽지 못하면 닫힌다.
+        assert!(!day.contains(u64::MAX));
+        assert!(!night.contains(u64::MAX));
+    }
 
     fn peer(n: u8) -> PeerId {
         PeerId::from_bytes([n; 32])

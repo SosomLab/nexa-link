@@ -44,6 +44,8 @@ pub const KEY_TARGET_TIMEOUT: &str = "tunnel.target_connect_timeout_secs";
 pub const KEY_ACL_RECHECK: &str = "acl.recheck_secs";
 /// 허용되지 않은 요청에 응답 없이 끊을지.
 pub const KEY_ACL_SILENT: &str = "acl.silent_deny";
+/// 접속을 받는 시간대.
+pub const KEY_ACL_HOURS: &str = "acl.hours";
 /// UDP 흐름을 닫는 유휴 초.
 pub const KEY_UDP_IDLE: &str = "udp.flow_idle_secs";
 /// direct-only에서 데이터그램을 내보내는 판정 방식.
@@ -104,6 +106,11 @@ pub const KEYS: &[KeyInfo] = &[
         key: KEY_ACL_SILENT,
         accepts: "off | on",
         about: "on = a device that is not allowed for the requested service gets no reply of any kind, the stream is just cut (it cannot tell 'not allowed' from a failure and may keep retrying); the reason is still logged here",
+    },
+    KeyInfo {
+        key: KEY_ACL_HOURS,
+        accepts: "HH:MM-HH:MM with an optional UTC offset, e.g. 09:00-18:00+09:00 (empty = always)",
+        about: "'expose' accepts connections only inside this daily window; open sessions are closed when it ends. The offset is fixed (no daylight saving)",
     },
     KeyInfo {
         key: KEY_UDP_IDLE,
@@ -236,6 +243,8 @@ pub struct Settings {
     pub acl_recheck_secs: u64,
     /// 허용되지 않은 요청에 응답 없이 끊는다.
     pub acl_silent_deny: bool,
+    /// 접속을 받는 시간대(없으면 언제나).
+    pub acl_hours: Option<nlink_core::acl::Hours>,
     /// direct-only 데이터그램 판정 방식.
     pub udp_direct_guard: DatagramGuard,
     /// 데이터그램 송신 대기열(바이트).
@@ -282,6 +291,7 @@ impl Default for Settings {
             udp_flow_idle_secs: tunnel.udp_flow_idle.as_secs(),
             acl_recheck_secs: tunnel.acl_recheck.as_secs(),
             acl_silent_deny: tunnel.silent_deny,
+            acl_hours: None,
             udp_send_buffer_bytes: 65_536,
             udp_direct_guard: DatagramGuard::Strict,
             initial_mtu: 1280,
@@ -381,6 +391,11 @@ impl Settings {
                 _ => None,
             }
             .map(|v| self.acl_silent_deny = v),
+            KEY_ACL_HOURS if value.is_empty() => {
+                self.acl_hours = None;
+                Some(())
+            }
+            KEY_ACL_HOURS => nlink_core::acl::Hours::parse(value).map(|v| self.acl_hours = Some(v)),
             KEY_UDP_GUARD => match value {
                 "strict" => Some(DatagramGuard::Strict),
                 "selected" => Some(DatagramGuard::Selected),
@@ -487,6 +502,7 @@ impl Settings {
             KEY_UDP_IDLE => self.udp_flow_idle_secs.to_string(),
             KEY_ACL_RECHECK => self.acl_recheck_secs.to_string(),
             KEY_ACL_SILENT => if self.acl_silent_deny { "on" } else { "off" }.to_owned(),
+            KEY_ACL_HOURS => self.acl_hours.map(|h| h.to_string()).unwrap_or_default(),
             KEY_UDP_SEND_BUF => self.udp_send_buffer_bytes.to_string(),
             KEY_UDP_GUARD => match self.udp_direct_guard {
                 DatagramGuard::Strict => "strict".to_owned(),
@@ -592,6 +608,7 @@ mod tests {
             udp_flow_idle_secs: 120,
             acl_recheck_secs: 2,
             acl_silent_deny: true,
+            acl_hours: nlink_core::acl::Hours::parse("22:00-06:00+09:00"),
             udp_send_buffer_bytes: 8192,
             udp_direct_guard: DatagramGuard::Selected,
             initial_mtu: 1300,
@@ -664,6 +681,7 @@ mod tests {
             ("net.relay=relay.example", 1, KEY_NET_RELAY),
             ("net.relay_token=has space", 1, KEY_NET_RELAY_TOKEN),
             ("acl.silent_deny=yes", 1, KEY_ACL_SILENT),
+            ("acl.hours=9-18", 1, KEY_ACL_HOURS),
             ("audit.max_bytes=4095", 1, KEY_AUDIT_MAX),
             ("net.relay_token=<hidden>", 1, KEY_NET_RELAY_TOKEN),
         ] {

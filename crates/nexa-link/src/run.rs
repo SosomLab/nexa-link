@@ -444,6 +444,8 @@ pub(crate) fn autostart(common: &Common) -> Result<(), String> {
 struct LiveAcl {
     home_dir: std::path::PathBuf,
     extra: AccessList,
+    /// 접속을 받는 시간대(옵션). 밖이면 `--allow`로 준 것도 포함해 전부 거절한다.
+    hours: Option<nlink_core::acl::Hours>,
     /// 읽기 실패를 이미 알렸는가(같은 경고를 요청마다 되풀이하지 않게).
     broken: std::sync::atomic::AtomicBool,
 }
@@ -452,6 +454,13 @@ impl nlink_core::acl::Access for LiveAcl {
     fn decide(&self, peer: &PeerId, service: Service) -> nlink_core::acl::Decision {
         use nlink_core::acl::Decision;
         use std::sync::atomic::Ordering;
+        // 열린 세션의 재확인도 이 판정을 지나므로, 시간대가 끝나면 열린 세션도 끊긴다.
+        if self
+            .hours
+            .is_some_and(|h| !h.contains(nlink_core::acl::unix_now()))
+        {
+            return Decision::DenyOutsideHours;
+        }
         if self.extra.decide(peer, service) == Decision::Allow {
             return Decision::Allow;
         }
@@ -482,6 +491,7 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
     let acl = LiveAcl {
         home_dir: home_dir.to_owned(),
         extra,
+        hours: settings.acl_hours,
         broken: std::sync::atomic::AtomicBool::new(false),
     };
     // 한 홈에 에이전트 하나 — 같은 신원으로 끝점이 둘 뜨면 서로의 경로를 밀어내고, 둘째는 `status` ·

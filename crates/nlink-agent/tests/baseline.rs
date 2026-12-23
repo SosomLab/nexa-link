@@ -22,6 +22,7 @@ const REVIEWED_KEYS: &[&str] = &[
     "tunnel.target_connect_timeout_secs",
     "acl.recheck_secs",
     "acl.silent_deny",
+    "acl.hours",
     "udp.flow_idle_secs",
     "udp.direct_guard",
     "udp.send_buffer_bytes",

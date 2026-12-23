@@ -313,6 +313,51 @@ fn run_config(home: &TempHome, extra: &[&str]) -> std::process::Output {
         .expect("run config")
 }
 
+/// `acl.hours`: 시간대 밖이면 허용된 기기도 받지 않고, 안이면 평소대로 열린다.
+#[test]
+fn acl_hours_refuses_allowed_devices_outside_the_window() {
+    // 지금(UTC)에서 `from`분 뒤부터 `to`분 뒤까지의 시간대 글.
+    fn window(from: i64, to: i64) -> String {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_secs();
+        let minute = i64::try_from(now / 60).expect("minutes");
+        let at = |d: i64| {
+            let m = (minute + d).rem_euclid(1440);
+            format!("{:02}:{:02}", m / 60, m % 60)
+        };
+        format!("{}-{}Z", at(from), at(to))
+    }
+    let port = echo_service();
+    let service = format!("tcp:{port}");
+    for (hours, open) in [(window(120, 180), false), (window(-60, 60), true)] {
+        let (home_a, home_b) = (TempHome::new("ha"), TempHome::new("hb"));
+        let (id_a, id_b) = (agent_id(&home_a), agent_id(&home_b));
+        run_ok(&["allow", &id_a, &service, "--home", home_b.path()]);
+        std::fs::write(
+            home_b.0.join("settings.conf"),
+            format!("acl.hours={hours}\n"),
+        )
+        .expect("settings");
+        let mut exposer =
+            Agent::spawn(&["expose", "--home", home_b.path(), "--bind", "127.0.0.1:0"]);
+        let mut seen = Vec::new();
+        exposer.wait_line("ready", &mut seen);
+        let addr = seen
+            .iter()
+            .find_map(|l| l.strip_prefix("listen "))
+            .expect("listen line")
+            .to_owned();
+        let (_conn, local) = connect(&home_a, &id_b, &service, &addr);
+        if open {
+            assert_eq!(round_trip(&local, b"ping"), b"ping", "{hours}");
+        } else {
+            assert_eq!(refused_bytes(&local, b"ping"), 0, "{hours}");
+        }
+    }
+}
+
 /// 한 홈에 에이전트 하나(3-OS — 제어 통로가 없는 OS에서도 잠금은 걸린다): 둘째 `expose`는 아무 줄도
 /// 찍지 않고 1로 끝나고, 먼저 뜬 것이 끝나면 다시 띄울 수 있다.
 #[test]

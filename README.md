@@ -138,6 +138,7 @@ Settings live in `settings.conf` in the settings folder (macOS `~/Library/Applic
 | `net.bind` | empty | Local UDP addresses of the tunnel endpoint. |
 | `acl.recheck_secs` | `5` | How often open sessions are re-checked against the allow list. |
 | `acl.silent_deny` | `off` | `on` = a request that is not allowed gets no refusal reply; the stream is just cut. The peer cannot tell "not allowed" from a network failure. Still logged on this side. |
+| `acl.hours` | empty | `expose` accepts connections only inside this daily window, e.g. `09:00-18:00+09:00` (UTC when no offset is given; may wrap past midnight). Open sessions are closed when the window ends. The offset is fixed: it does not follow daylight saving. |
 | `connect.reconnect_max_secs` | `30` | Longest wait between reconnect tries when the tunnel drops (0 = exit instead). |
 | `udp.direct_guard` | `strict` | `strict` sends UDP only while no relay path is open; `selected` sends while the direct path is selected. |
 | `quic.congestion` | `bbr` | Congestion control (`default`, `cubic`, `newreno`, `bbr`). |
