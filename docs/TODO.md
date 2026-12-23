@@ -49,7 +49,7 @@
 | ID | 우선 | 규모 | 의존 | 내용 | 상태 |
 | --- | --- | --- | --- | --- | --- |
 | T-20 | P0 | 중 | T-16 | 표준 입출력 프록시(SSH `ProxyCommand`) — 서비스 없이 혼자 끝점을 띄우는 길부터(서비스에 붙는 길은 T-34 · [01 §6](01-architecture.md)) | ✅ 12-24 `nexa-link proxy <ID> <서비스>` · 표준 출력에는 서비스 바이트만 · 시험(메모리 3 · 실행 파일 2) · 남은 것 = 실제 `ssh -o ProxyCommand` 실기(R-3과 함께) |
-| T-21 | P0 | 중 | T-16 | 설정 파일 — `NLINK_HOME` → 사용자 설정 폴더 · 설정 키 레지스트리 한 곳 · `path.direct_wait_secs` · `path.repunch_grace_secs` · 저장은 형제 `nexa-conf` 후보([01 §3-2](01-architecture.md)) | ☐ |
+| T-21 | P0 | 중 | T-16 | 설정 파일 — `NLINK_HOME` → 사용자 설정 폴더 · 설정 키 레지스트리 한 곳 · `path.direct_wait_secs` · `path.repunch_grace_secs` · 저장은 형제 `nexa-conf` 후보([01 §3-2](01-architecture.md)) | ✅ 12-24 `settings.conf`(key=value · nexa-conf와 같은 글 형식) · 키 8개 레지스트리 `nlink-agent::settings` · `nexa-link config` · 틀린 값은 멈춤 · 모르는 키는 경고. `nexa-conf` 크레이트 직접 의존은 UI 단계에서(형제 path 의존은 CI에 형제 저장소가 있어야 한다) |
 | T-22 | P0 | 중 | T-21 | 짝짓기 — 기기 ID 문자열을 대역 외로 주고받아 허용 목록 파일에 올린다 · 기기별 허용 서비스([01 §4-1](01-architecture.md)) | ☐ |
 | T-23 | P1 | 소 | T-21 | 로컬 포트가 쓰는 중이면 다음 빈 포트로 옮기고 알림([00 §3-1](00-product-scope.md)) | ☐ |
 | T-24 | P1 | 소 | T-22 | 실행 도우미 — RDP `.rdp`(로컬 포트 13389 · 3389 회피) | ☐ |

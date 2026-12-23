@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use nlink_agent::tunnel::{
     bind_loopback, forward, proxy as proxy_stream, serve, Audit, ForwardConfig, ServeConfig,
-    StreamReport, TunnelConfig, TunnelEnd,
+    StreamReport, TunnelEnd,
 };
 use nlink_core::acl::AccessList;
 use nlink_core::id::PeerId;
@@ -16,6 +16,8 @@ use nlink_core::policy::{EndReason, Route};
 use nlink_core::service::Service;
 use nlink_core::transport::{PeerAddr, Transport};
 use nlink_iroh::{BindOptions, IrohTransport};
+
+use nlink_agent::settings::Settings;
 
 use crate::cli::Common;
 use crate::home;
@@ -72,6 +74,42 @@ fn identity(home_dir: &Path) -> Result<[u8; 32], String> {
         .map_err(|e| format!("identity in {}: {e}", home_dir.display()))
 }
 
+/// 설정 파일을 읽고(없으면 기본값) 명령줄 옵션을 덮어쓴다. 명령줄이 파일을 이긴다.
+fn settings(home_dir: &Path, common: &Common) -> Result<Settings, String> {
+    let path = home_dir.join(home::SETTINGS_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let (mut settings, unknown) =
+        Settings::from_text(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    for key in unknown {
+        eprintln!(
+            "warning: {}: unknown setting '{key}' ignored",
+            path.display()
+        );
+    }
+    if !common.bind.is_empty() {
+        settings.bind.clone_from(&common.bind);
+    }
+    if !common.relay.is_empty() {
+        settings.relay.clone_from(&common.relay);
+    }
+    Ok(settings)
+}
+
+/// `config` — 지금 적용되는 설정을 설정 파일 형식으로 보여 준다.
+pub(crate) fn config(home_dir: &Path, common: &Common) -> Result<(), String> {
+    let settings = settings(home_dir, common)?;
+    println!(
+        "# settings file: {}",
+        home_dir.join(home::SETTINGS_FILE).display()
+    );
+    print!("{}", settings.to_text());
+    Ok(())
+}
+
 fn runtime() -> Result<tokio::runtime::Runtime, String> {
     // 스레드 하나 — 상주 메모리 · 유휴 깨어남을 줄인다(DR-7). 처리량이 모자라면 실측 뒤 바꾼다.
     tokio::runtime::Builder::new_current_thread()
@@ -80,11 +118,11 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
         .map_err(|e| format!("runtime: {e}"))
 }
 
-async fn endpoint(home_dir: &Path, common: &Common) -> Result<IrohTransport, String> {
+async fn endpoint(home_dir: &Path, settings: &Settings) -> Result<IrohTransport, String> {
     let secret = identity(home_dir)?;
     let opts = BindOptions {
-        relay_urls: common.relay.clone(),
-        bind_addrs: common.bind.clone(),
+        relay_urls: settings.relay.clone(),
+        bind_addrs: settings.bind.clone(),
     };
     IrohTransport::bind(secret, opts)
         .await
@@ -115,8 +153,9 @@ pub(crate) fn id(home_dir: &Path) -> Result<(), String> {
 
 /// `expose` — 허용된 기기에게 이 PC의 서비스를 연다.
 pub(crate) fn expose(home_dir: &Path, common: &Common, acl: AccessList) -> Result<(), String> {
+    let settings = settings(home_dir, common)?;
     runtime()?.block_on(async {
-        let transport = Arc::new(endpoint(home_dir, common).await?);
+        let transport = Arc::new(endpoint(home_dir, &settings).await?);
         println!("id {}", transport.local_id());
         for addr in transport.local_addr().direct {
             println!("listen {addr}");
@@ -127,7 +166,7 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, acl: AccessList) -> Resul
         println!("ready");
         let cfg = ServeConfig {
             acl,
-            tunnel: TunnelConfig::default(),
+            tunnel: settings.tunnel(),
             audit: Arc::new(CONSOLE),
         };
         let end = serve(Arc::clone(&transport), Arc::new(cfg)).await;
@@ -145,14 +184,15 @@ pub(crate) fn connect(
     port: Option<u16>,
     addrs: Vec<std::net::SocketAddr>,
 ) -> Result<(), String> {
+    let settings = settings(home_dir, common)?;
     let port = port.or(service.default_local_port()).ok_or_else(|| {
         format!("service '{service}' has no default local port; pass --port <local-port>")
     })?;
     runtime()?.block_on(async {
-        let transport = endpoint(home_dir, common).await?;
+        let transport = endpoint(home_dir, &settings).await?;
         let target = PeerAddr {
             id: peer,
-            relay: common.relay.first().cloned(),
+            relay: settings.relay.first().cloned(),
             direct: addrs,
         };
         let conn = transport
@@ -166,7 +206,7 @@ pub(crate) fn connect(
         println!("forward {local} {service} {peer}");
         let cfg = ForwardConfig {
             service,
-            tunnel: TunnelConfig::default(),
+            tunnel: settings.tunnel(),
             audit: Arc::new(CONSOLE),
         };
         let end = forward(Arc::new(conn), listener, Arc::new(cfg)).await;
@@ -184,12 +224,13 @@ pub(crate) fn proxy(
     service: Service,
     addrs: Vec<std::net::SocketAddr>,
 ) -> Result<(), String> {
+    let settings = settings(home_dir, common)?;
     let rt = runtime()?;
     let result = rt.block_on(async {
-        let transport = endpoint(home_dir, common).await?;
+        let transport = endpoint(home_dir, &settings).await?;
         let target = PeerAddr {
             id: peer,
-            relay: common.relay.first().cloned(),
+            relay: settings.relay.first().cloned(),
             direct: addrs,
         };
         let conn = transport
@@ -201,7 +242,7 @@ pub(crate) fn proxy(
         });
         let cfg = ForwardConfig {
             service,
-            tunnel: TunnelConfig::default(),
+            tunnel: settings.tunnel(),
             audit,
         };
         let out = proxy_stream(

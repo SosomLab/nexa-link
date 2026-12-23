@@ -1,0 +1,363 @@
+//! 설정 — 키 · 기본값 · 범위를 이 한 곳에 둔다(설정 키 레지스트리).
+//!
+//! 글 형식은 형제 저장소의 `nexa-conf`와 같다: UTF-8 · 한 줄 = `key=value` · `#` 주석 · `=` 첫 번째에서 나눔.
+//! 읽기 규칙:
+//! - 파일이 없거나 키가 빠져 있으면 기본값.
+//! - **아는 키의 값이 틀리면 오류**(조용히 기본값으로 바꾸지 않는다 — 사용자는 적은 값이 적용됐다고 믿는다).
+//! - 모르는 키는 건너뛰고 경고로 돌려준다(새 판이 쓴 파일을 옛 판이 읽을 수 있게).
+
+use std::fmt;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use nlink_core::policy::{PathPolicy, PathTimers};
+
+use crate::relay::RelayConfig;
+use crate::tunnel::TunnelConfig;
+
+/// 설정 키 하나의 설명(도움말 · `config` 출력용).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyInfo {
+    /// 키 이름.
+    pub key: &'static str,
+    /// 허용 값 설명(영어).
+    pub accepts: &'static str,
+    /// 뜻(영어).
+    pub about: &'static str,
+}
+
+/// 경로 정책.
+pub const KEY_PATH_POLICY: &str = "path.policy";
+/// 연결 직후 직접 경로를 기다리는 초.
+pub const KEY_DIRECT_WAIT: &str = "path.direct_wait_secs";
+/// 직접 경로를 잃은 뒤 기다리는 초.
+pub const KEY_REPUNCH_GRACE: &str = "path.repunch_grace_secs";
+/// 중계 버퍼 바이트.
+pub const KEY_RELAY_BUF: &str = "relay.buf_bytes";
+/// 머리말 대기 초.
+pub const KEY_HEADER_TIMEOUT: &str = "tunnel.header_timeout_secs";
+/// 대상 서비스 연결 대기 초.
+pub const KEY_TARGET_TIMEOUT: &str = "tunnel.target_connect_timeout_secs";
+/// 터널 끝점을 묶을 로컬 UDP 주소 목록.
+pub const KEY_NET_BIND: &str = "net.bind";
+/// 랑데부 릴레이 URL 목록.
+pub const KEY_NET_RELAY: &str = "net.relay";
+
+/// 모든 설정 키 — 파일 출력 순서이기도 하다.
+pub const KEYS: &[KeyInfo] = &[
+    KeyInfo {
+        key: KEY_PATH_POLICY,
+        accepts: "direct-only | limited",
+        about: "direct-only never sends session data through a relay; limited is reserved and not implemented yet",
+    },
+    KeyInfo { key: KEY_DIRECT_WAIT, accepts: "1..=300", about: "seconds to wait for a direct path after connecting" },
+    KeyInfo {
+        key: KEY_REPUNCH_GRACE,
+        accepts: "0..=3600",
+        about: "seconds to keep local connections open after the direct path is lost",
+    },
+    KeyInfo { key: KEY_RELAY_BUF, accepts: "1024..=1048576", about: "bytes buffered per direction per stream" },
+    KeyInfo { key: KEY_HEADER_TIMEOUT, accepts: "1..=120", about: "seconds to wait for a tunnel request header" },
+    KeyInfo { key: KEY_TARGET_TIMEOUT, accepts: "1..=120", about: "seconds to wait for the local target service" },
+    KeyInfo {
+        key: KEY_NET_BIND,
+        accepts: "comma-separated ip:port list (empty = any address, any port)",
+        about: "local UDP addresses of the tunnel endpoint",
+    },
+    KeyInfo {
+        key: KEY_NET_RELAY,
+        accepts: "comma-separated URL list (empty = none)",
+        about: "rendezvous relays used to find peers; they never carry session data in direct-only",
+    },
+];
+
+/// 읽어 낸 설정.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// 경로 정책.
+    pub policy: PathPolicy,
+    /// 직접 경로 대기(초).
+    pub direct_wait_secs: u64,
+    /// 직접 경로 상실 유예(초).
+    pub repunch_grace_secs: u64,
+    /// 중계 버퍼(바이트).
+    pub relay_buf_bytes: usize,
+    /// 머리말 대기(초).
+    pub header_timeout_secs: u64,
+    /// 대상 연결 대기(초).
+    pub target_connect_timeout_secs: u64,
+    /// 끝점 로컬 주소.
+    pub bind: Vec<SocketAddr>,
+    /// 랑데부 릴레이 URL.
+    pub relay: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let tunnel = TunnelConfig::default();
+        Self {
+            policy: tunnel.policy,
+            direct_wait_secs: tunnel.timers.direct_wait.as_secs(),
+            repunch_grace_secs: tunnel.timers.repunch_grace.as_secs(),
+            relay_buf_bytes: tunnel.relay.buf_size,
+            header_timeout_secs: tunnel.header_timeout.as_secs(),
+            target_connect_timeout_secs: tunnel.target_connect_timeout.as_secs(),
+            bind: Vec::new(),
+            relay: Vec::new(),
+        }
+    }
+}
+
+/// 설정 글의 오류 — 어느 줄의 어느 키가 왜 틀렸는지.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsError {
+    /// 1부터 세는 줄 번호.
+    pub line: usize,
+    /// 키.
+    pub key: String,
+    /// 받는 값 설명.
+    pub accepts: &'static str,
+}
+
+impl fmt::Display for SettingsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "line {}: bad value for '{}' (accepts: {})",
+            self.line, self.key, self.accepts
+        )
+    }
+}
+
+impl std::error::Error for SettingsError {}
+
+fn number<T: std::str::FromStr + PartialOrd>(value: &str, min: T, max: T) -> Option<T> {
+    value.parse::<T>().ok().filter(|n| *n >= min && *n <= max)
+}
+
+fn list(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+}
+
+impl Settings {
+    /// 키 하나를 적용한다. `None` = 모르는 키 · `Some(false)` = 값이 틀림.
+    fn apply(&mut self, key: &str, value: &str) -> Option<bool> {
+        let ok = match key {
+            KEY_PATH_POLICY => match value {
+                "direct-only" => Some(PathPolicy::DirectOnly),
+                "limited" => Some(PathPolicy::Limited),
+                _ => None,
+            }
+            .map(|v| self.policy = v),
+            KEY_DIRECT_WAIT => number(value, 1, 300).map(|v| self.direct_wait_secs = v),
+            KEY_REPUNCH_GRACE => number(value, 0, 3600).map(|v| self.repunch_grace_secs = v),
+            KEY_RELAY_BUF => number(value, 1024, 1_048_576).map(|v| self.relay_buf_bytes = v),
+            KEY_HEADER_TIMEOUT => number(value, 1, 120).map(|v| self.header_timeout_secs = v),
+            KEY_TARGET_TIMEOUT => {
+                number(value, 1, 120).map(|v| self.target_connect_timeout_secs = v)
+            }
+            KEY_NET_BIND => list(value)
+                .map(|a| a.parse().ok())
+                .collect::<Option<Vec<_>>>()
+                .map(|v| self.bind = v),
+            KEY_NET_RELAY => {
+                let urls: Vec<String> = list(value).map(str::to_owned).collect();
+                let fine = urls
+                    .iter()
+                    .all(|u| u.starts_with("https://") || u.starts_with("http://"));
+                fine.then(|| self.relay = urls)
+            }
+            _ => return None,
+        };
+        Some(ok.is_some())
+    }
+
+    /// 설정 글을 읽는다. 돌려주는 것 = 설정과, 건너뛴 모르는 키 목록.
+    pub fn from_text(text: &str) -> Result<(Self, Vec<String>), SettingsError> {
+        let mut settings = Self::default();
+        let mut unknown = Vec::new();
+        for (index, raw) in text.lines().enumerate() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (key, value) = match line.split_once('=') {
+                Some((k, v)) => (k.trim(), v.trim()),
+                None => (line, ""),
+            };
+            if key == "_schema" {
+                continue;
+            }
+            match settings.apply(key, value) {
+                Some(true) => {}
+                Some(false) => {
+                    let accepts = KEYS.iter().find(|k| k.key == key).map_or("", |k| k.accepts);
+                    return Err(SettingsError {
+                        line: index + 1,
+                        key: key.to_owned(),
+                        accepts,
+                    });
+                }
+                None => unknown.push(key.to_owned()),
+            }
+        }
+        Ok((settings, unknown))
+    }
+
+    /// 키의 현재 값을 글로.
+    fn value_of(&self, key: &str) -> String {
+        match key {
+            KEY_PATH_POLICY => match self.policy {
+                PathPolicy::DirectOnly => "direct-only".to_owned(),
+                PathPolicy::Limited => "limited".to_owned(),
+            },
+            KEY_DIRECT_WAIT => self.direct_wait_secs.to_string(),
+            KEY_REPUNCH_GRACE => self.repunch_grace_secs.to_string(),
+            KEY_RELAY_BUF => self.relay_buf_bytes.to_string(),
+            KEY_HEADER_TIMEOUT => self.header_timeout_secs.to_string(),
+            KEY_TARGET_TIMEOUT => self.target_connect_timeout_secs.to_string(),
+            KEY_NET_BIND => self
+                .bind
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+            KEY_NET_RELAY => self.relay.join(","),
+            _ => String::new(),
+        }
+    }
+
+    /// 설정 글로 쓴다(모든 키 · 설명 주석 포함). `from_text`로 다시 읽으면 같은 설정이 된다.
+    pub fn to_text(&self) -> String {
+        let mut out = String::from("_schema=1\n");
+        for info in KEYS {
+            out.push_str(&format!(
+                "# {} ({})\n{}={}\n",
+                info.about,
+                info.accepts,
+                info.key,
+                self.value_of(info.key)
+            ));
+        }
+        out
+    }
+
+    /// 터널 설정으로.
+    pub fn tunnel(&self) -> TunnelConfig {
+        TunnelConfig {
+            policy: self.policy,
+            timers: PathTimers {
+                direct_wait: Duration::from_secs(self.direct_wait_secs),
+                repunch_grace: Duration::from_secs(self.repunch_grace_secs),
+            },
+            relay: RelayConfig {
+                buf_size: self.relay_buf_bytes,
+            },
+            header_timeout: Duration::from_secs(self.header_timeout_secs),
+            target_connect_timeout: Duration::from_secs(self.target_connect_timeout_secs),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_text_is_defaults_and_defaults_match_tunnel_defaults() {
+        let (s, unknown) = Settings::from_text("").expect("parse");
+        assert_eq!(s, Settings::default());
+        assert!(unknown.is_empty());
+        assert_eq!(s.tunnel(), TunnelConfig::default());
+        assert_eq!(s.policy, PathPolicy::DirectOnly);
+    }
+
+    #[test]
+    fn text_round_trips_and_lists_every_key() {
+        let custom = Settings {
+            policy: PathPolicy::Limited,
+            direct_wait_secs: 7,
+            repunch_grace_secs: 0,
+            relay_buf_bytes: 4096,
+            header_timeout_secs: 3,
+            target_connect_timeout_secs: 9,
+            bind: vec![
+                "127.0.0.1:0".parse().expect("addr"),
+                "[::1]:7000".parse().expect("addr"),
+            ],
+            relay: vec!["https://relay.example".to_owned()],
+        };
+        for s in [Settings::default(), custom] {
+            let text = s.to_text();
+            for info in KEYS {
+                assert!(
+                    text.contains(&format!("\n{}=", info.key)),
+                    "{} missing",
+                    info.key
+                );
+            }
+            assert_eq!(Settings::from_text(&text), Ok((s, Vec::new())));
+        }
+    }
+
+    #[test]
+    fn reads_values_comments_blank_lines_and_crlf() {
+        let text = "# comment\r\n\r\n path.direct_wait_secs = 20 \r\nrelay.buf_bytes=8192\nnet.bind=127.0.0.1:9, \n";
+        let (s, _) = Settings::from_text(text).expect("parse");
+        assert_eq!(s.direct_wait_secs, 20);
+        assert_eq!(s.relay_buf_bytes, 8192);
+        assert_eq!(s.bind, vec!["127.0.0.1:9".parse().expect("addr")]);
+        assert_eq!(s.tunnel().timers.direct_wait, Duration::from_secs(20));
+    }
+
+    #[test]
+    fn unknown_keys_are_reported_not_fatal() {
+        let (s, unknown) =
+            Settings::from_text("future.key=1\npath.direct_wait_secs=5\nloose-word\n")
+                .expect("parse");
+        assert_eq!(s.direct_wait_secs, 5);
+        assert_eq!(
+            unknown,
+            vec!["future.key".to_owned(), "loose-word".to_owned()]
+        );
+    }
+
+    #[test]
+    fn bad_values_of_known_keys_are_errors_with_line_numbers() {
+        for (text, line, key) in [
+            ("path.policy=fastest", 1, KEY_PATH_POLICY),
+            ("\npath.direct_wait_secs=0", 2, KEY_DIRECT_WAIT),
+            ("path.direct_wait_secs=301", 1, KEY_DIRECT_WAIT),
+            ("path.repunch_grace_secs=-1", 1, KEY_REPUNCH_GRACE),
+            ("relay.buf_bytes=1023", 1, KEY_RELAY_BUF),
+            ("relay.buf_bytes=", 1, KEY_RELAY_BUF),
+            ("tunnel.header_timeout_secs=abc", 1, KEY_HEADER_TIMEOUT),
+            (
+                "tunnel.target_connect_timeout_secs=121",
+                1,
+                KEY_TARGET_TIMEOUT,
+            ),
+            ("net.bind=127.0.0.1", 1, KEY_NET_BIND),
+            ("net.relay=relay.example", 1, KEY_NET_RELAY),
+        ] {
+            let got = Settings::from_text(text).expect_err(text);
+            assert_eq!((got.line, got.key.as_str()), (line, key), "{text}");
+            assert!(!got.accepts.is_empty());
+            assert!(got.to_string().contains(key));
+        }
+    }
+
+    #[test]
+    fn boundaries_are_accepted() {
+        let text = "path.direct_wait_secs=1\npath.repunch_grace_secs=3600\nrelay.buf_bytes=1048576\nnet.bind=\nnet.relay=";
+        let (s, _) = Settings::from_text(text).expect("parse");
+        assert_eq!(
+            (s.direct_wait_secs, s.repunch_grace_secs, s.relay_buf_bytes),
+            (1, 3600, 1_048_576)
+        );
+        assert!(s.bind.is_empty() && s.relay.is_empty());
+    }
+}

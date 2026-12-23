@@ -302,3 +302,60 @@ fn connect_without_default_port_needs_port_flag() {
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("--port"));
 }
+
+fn run_config(home: &TempHome, extra: &[&str]) -> std::process::Output {
+    let mut args = vec!["config", "--home", home.path()];
+    args.extend_from_slice(extra);
+    Command::new(BIN)
+        .args(&args)
+        .env_remove("NLINK_HOME")
+        .output()
+        .expect("run config")
+}
+
+#[test]
+fn settings_file_is_read_overridden_by_flags_and_bad_values_stop_the_program() {
+    let home = TempHome::new("s");
+    // 파일이 없으면 기본값.
+    let out = run_config(&home, &[]);
+    let text = String::from_utf8(out.stdout).expect("utf-8");
+    assert!(text.contains("\npath.policy=direct-only\n"), "{text}");
+    assert!(text.contains("\npath.direct_wait_secs=15\n"));
+
+    std::fs::create_dir_all(&home.0).expect("mkdir");
+    let file = home.0.join("settings.conf");
+    std::fs::write(
+        &file,
+        "path.direct_wait_secs=42\nnet.bind=127.0.0.1:0\nfuture.key=1\n",
+    )
+    .expect("write");
+    let out = run_config(&home, &[]);
+    let text = String::from_utf8(out.stdout).expect("utf-8");
+    assert!(text.contains("\npath.direct_wait_secs=42\n"), "{text}");
+    assert!(text.contains("\nnet.bind=127.0.0.1:0\n"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown setting 'future.key'"));
+
+    // 명령줄이 파일을 이긴다.
+    let text =
+        String::from_utf8(run_config(&home, &["--bind", "127.0.0.1:7"]).stdout).expect("utf-8");
+    assert!(text.contains("\nnet.bind=127.0.0.1:7\n"), "{text}");
+
+    // 틀린 값은 기본값으로 바꾸지 않고 멈춘다 — 어느 줄인지 알려 준다.
+    std::fs::write(&file, "path.policy=direct-only\nrelay.buf_bytes=12\n").expect("write");
+    let out = run_config(&home, &[]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("line 2") && err.contains("relay.buf_bytes"),
+        "{err}"
+    );
+    let out = Command::new(BIN)
+        .args(["expose", "--home", home.path()])
+        .output()
+        .expect("run expose");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "a bad settings file must stop expose too"
+    );
+}

@@ -10,6 +10,7 @@ use nlink_core::service::Service;
 pub(crate) const USAGE: &str = "\
 Usage:
   nexa-link id
+  nexa-link config
   nexa-link expose [--allow <peer-id>=<service>[,<service>...]]...
   nexa-link connect <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...
   nexa-link proxy <peer-id> <service> [--addr <ip:port>]...
@@ -17,6 +18,7 @@ Usage:
 
 Common options:
   --home <dir>       settings folder (default: NLINK_HOME, then the per-user settings folder)
+                     holds identity.key and settings.conf (see 'nexa-link config' for keys)
   --bind <ip:port>   local UDP address for the tunnel endpoint (repeatable)
   --relay <url>      rendezvous relay used to find the peer (repeatable; never carries session data)
   -V, --version      print version
@@ -38,6 +40,7 @@ pub(crate) enum Command {
     Version,
     Smoke,
     Id(Common),
+    Config(Common),
     Expose {
         common: Common,
         allow: AccessList,
@@ -121,6 +124,12 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
             only_for("id", "--addr", !addrs.is_empty())?;
             Ok(Command::Id(common))
         }
+        ["config"] => {
+            only_for("config", "--allow", !allow_lines.is_empty())?;
+            only_for("config", "--port", port.is_some())?;
+            only_for("config", "--addr", !addrs.is_empty())?;
+            Ok(Command::Config(common))
+        }
         ["expose"] => {
             only_for("expose", "--port", port.is_some())?;
             only_for("expose", "--addr", !addrs.is_empty())?;
@@ -152,7 +161,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
             })
         }
         [] => Err("missing command".to_owned()),
-        [cmd, ..] if !matches!(*cmd, "id" | "expose" | "connect" | "proxy") => {
+        [cmd, ..] if !matches!(*cmd, "id" | "config" | "expose" | "connect" | "proxy") => {
             Err(format!("unknown command: {cmd}"))
         }
         _ => Err("wrong number of arguments".to_owned()),

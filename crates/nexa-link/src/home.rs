@@ -12,6 +12,8 @@ use crate::platform;
 const APP_DIR: &str = "nexa-link";
 /// 신원 파일 이름. 내용 = 비밀키 32바이트의 16진 글 64자.
 const IDENTITY_FILE: &str = "identity.key";
+/// 설정 파일 이름(`key=value` 글 · 없으면 기본값).
+pub(crate) const SETTINGS_FILE: &str = "settings.conf";
 
 /// 사용자 설정 폴더 규칙이 갈리는 OS 갈래.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -36,6 +36,9 @@ fn main() -> ExitCode {
             println!("smoke ok {}", nlink_core::VERSION);
             Ok(())
         }
+        Command::Config(common) => {
+            home_dir(common.home.as_deref()).and_then(|dir| run::config(&dir, &common))
+        }
         Command::Id(common) => home_dir(common.home.as_deref()).and_then(|dir| run::id(&dir)),
         Command::Expose { common, allow } => {
             home_dir(common.home.as_deref()).and_then(|dir| run::expose(&dir, &common, allow))
