@@ -39,6 +39,19 @@ fn main() -> ExitCode {
         Command::Config(common) => {
             home_dir(common.home.as_deref()).and_then(|dir| run::config(&dir, &common))
         }
+        Command::Allow {
+            common,
+            peer,
+            services,
+        } => home_dir(common.home.as_deref()).and_then(|dir| run::allow(&dir, peer, &services)),
+        Command::Revoke {
+            common,
+            peer,
+            services,
+        } => home_dir(common.home.as_deref()).and_then(|dir| run::revoke(&dir, peer, &services)),
+        Command::Allowed(common) => {
+            home_dir(common.home.as_deref()).and_then(|dir| run::allowed(&dir))
+        }
         Command::Id(common) => home_dir(common.home.as_deref()).and_then(|dir| run::id(&dir)),
         Command::Expose { common, allow } => {
             home_dir(common.home.as_deref()).and_then(|dir| run::expose(&dir, &common, allow))

@@ -6,6 +6,8 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use nlink_core::acl::AccessList;
+
 use crate::platform;
 
 /// 폴더 이름(사용자 설정 폴더 아래).
@@ -14,6 +16,8 @@ const APP_DIR: &str = "nexa-link";
 const IDENTITY_FILE: &str = "identity.key";
 /// 설정 파일 이름(`key=value` 글 · 없으면 기본값).
 pub(crate) const SETTINGS_FILE: &str = "settings.conf";
+/// 허용 목록 파일 이름(한 줄 = `allow <기기 ID> <서비스,서비스>`).
+const ALLOW_FILE: &str = "allow.conf";
 
 /// 사용자 설정 폴더 규칙이 갈리는 OS 갈래.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +96,34 @@ pub(crate) fn load_or_create_identity(
         }
         Err(e) => Err(e),
     }
+}
+
+/// 허용 목록 파일을 읽는다. 없으면 빈 목록(아무도 붙지 못한다).
+/// 한 줄이라도 틀리면 통째로 거부한다 — 반쯤 읽힌 허용 목록으로 서비스를 열지 않는다.
+pub(crate) fn load_acl(home: &Path) -> io::Result<AccessList> {
+    match fs::read_to_string(home.join(ALLOW_FILE)) {
+        Ok(text) => AccessList::parse(&text)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(AccessList::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// 허용 목록 파일을 쓴다 — 임시 파일에 다 쓴 뒤 이름을 바꿔, 쓰다 죽어도 앞의 파일이 남게 한다.
+pub(crate) fn save_acl(home: &Path, acl: &AccessList) -> io::Result<()> {
+    platform::create_private_dir(home)?;
+    let tmp = home.join(format!("{ALLOW_FILE}.tmp-{}", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let written = (|| {
+        let mut file = platform::create_private_file(&tmp)?;
+        file.write_all(acl.to_text().as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&tmp, home.join(ALLOW_FILE))
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
 }
 
 #[cfg(test)]
@@ -190,6 +222,41 @@ mod tests {
             load_or_create_identity(&dir, || panic!("must not replace a damaged identity"));
         assert_eq!(
             damaged.map_err(|e| e.kind()),
+            Err(io::ErrorKind::InvalidData)
+        );
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn acl_file_round_trips_and_damage_is_refused() {
+        use nlink_core::acl::Decision;
+        use nlink_core::id::PeerId;
+        use nlink_core::service::Service;
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-home")
+            .join(format!("acl-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(load_acl(&dir).expect("missing file").is_empty());
+        let peer = PeerId::from_bytes([3; 32]);
+        let mut acl = AccessList::new();
+        acl.allow(peer, Service::Rdp);
+        save_acl(&dir, &acl).expect("save");
+        acl.allow(peer, Service::Ssh);
+        save_acl(&dir, &acl).expect("save again");
+        let back = load_acl(&dir).expect("load");
+        assert_eq!(back.decide(&peer, Service::Ssh), Decision::Allow);
+        assert_eq!(
+            fs::read_dir(&dir).expect("dir").count(),
+            1,
+            "no temp file may be left behind"
+        );
+        fs::write(
+            dir.join(ALLOW_FILE),
+            format!("{}allow nonsense rdp\n", acl.to_text()),
+        )
+        .expect("damage");
+        assert_eq!(
+            load_acl(&dir).map(|_| ()).map_err(|e| e.kind()),
             Err(io::ErrorKind::InvalidData)
         );
         fs::remove_dir_all(&dir).expect("cleanup");

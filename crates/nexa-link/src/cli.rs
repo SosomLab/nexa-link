@@ -11,6 +11,9 @@ pub(crate) const USAGE: &str = "\
 Usage:
   nexa-link id
   nexa-link config
+  nexa-link allow <peer-id> <service>[,<service>...]
+  nexa-link revoke <peer-id> [<service>[,<service>...]]
+  nexa-link allowed
   nexa-link expose [--allow <peer-id>=<service>[,<service>...]]...
   nexa-link connect <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...
   nexa-link proxy <peer-id> <service> [--addr <ip:port>]...
@@ -41,6 +44,20 @@ pub(crate) enum Command {
     Smoke,
     Id(Common),
     Config(Common),
+    /// 허용 목록 파일에 더한다.
+    Allow {
+        common: Common,
+        peer: PeerId,
+        services: Vec<Service>,
+    },
+    /// 허용 목록 파일에서 뺀다. `services`가 비면 그 기기를 통째로.
+    Revoke {
+        common: Common,
+        peer: PeerId,
+        services: Vec<Service>,
+    },
+    /// 허용 목록 파일을 보여 준다.
+    Allowed(Common),
     Expose {
         common: Common,
         allow: AccessList,
@@ -117,6 +134,12 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
             Ok(())
         }
     };
+    // 명령 고유 옵션을 하나도 받지 않는 명령용.
+    let no_extra = |cmd: &str| {
+        only_for(cmd, "--allow", !allow_lines.is_empty())?;
+        only_for(cmd, "--port", port.is_some())?;
+        only_for(cmd, "--addr", !addrs.is_empty())
+    };
     match words.as_slice() {
         ["id"] => {
             only_for("id", "--allow", !allow_lines.is_empty())?;
@@ -129,6 +152,44 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
             only_for("config", "--port", port.is_some())?;
             only_for("config", "--addr", !addrs.is_empty())?;
             Ok(Command::Config(common))
+        }
+        ["allow", peer, services] | ["revoke", peer, services] => {
+            no_extra(words[0])?;
+            let peer = peer.parse().map_err(|e| format!("peer id: {e}"))?;
+            let services = services
+                .split(',')
+                .map(|name| {
+                    name.trim()
+                        .parse()
+                        .map_err(|e| format!("service '{name}': {e}"))
+                })
+                .collect::<Result<Vec<Service>, String>>()?;
+            Ok(if words[0] == "allow" {
+                Command::Allow {
+                    common,
+                    peer,
+                    services,
+                }
+            } else {
+                Command::Revoke {
+                    common,
+                    peer,
+                    services,
+                }
+            })
+        }
+        ["revoke", peer] => {
+            no_extra("revoke")?;
+            let peer = peer.parse().map_err(|e| format!("peer id: {e}"))?;
+            Ok(Command::Revoke {
+                common,
+                peer,
+                services: Vec::new(),
+            })
+        }
+        ["allowed"] => {
+            no_extra("allowed")?;
+            Ok(Command::Allowed(common))
         }
         ["expose"] => {
             only_for("expose", "--port", port.is_some())?;
@@ -161,7 +222,12 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
             })
         }
         [] => Err("missing command".to_owned()),
-        [cmd, ..] if !matches!(*cmd, "id" | "config" | "expose" | "connect" | "proxy") => {
+        [cmd, ..]
+            if !matches!(
+                *cmd,
+                "id" | "config" | "allow" | "revoke" | "allowed" | "expose" | "connect" | "proxy"
+            ) =>
+        {
             Err(format!("unknown command: {cmd}"))
         }
         _ => Err("wrong number of arguments".to_owned()),
@@ -285,6 +351,41 @@ mod tests {
         );
         assert!(parse(&["proxy", &a, "ssh", "--port", "22"]).is_err());
         assert!(parse(&["proxy", &a]).is_err());
+    }
+
+    #[test]
+    fn allow_revoke_allowed() {
+        let a = id_text(5);
+        let peer = PeerId::from_bytes([5; 32]);
+        assert_eq!(
+            parse(&["allow", &a, "rdp, tcp:8080"]),
+            Ok(Command::Allow {
+                common: Common::default(),
+                peer,
+                services: vec![Service::Rdp, Service::Port(8080)]
+            })
+        );
+        assert_eq!(
+            parse(&["revoke", &a, "ssh"]),
+            Ok(Command::Revoke {
+                common: Common::default(),
+                peer,
+                services: vec![Service::Ssh]
+            })
+        );
+        assert_eq!(
+            parse(&["revoke", &a]),
+            Ok(Command::Revoke {
+                common: Common::default(),
+                peer,
+                services: Vec::new()
+            })
+        );
+        assert_eq!(parse(&["allowed"]), Ok(Command::Allowed(Common::default())));
+        assert!(parse(&["allow", &a]).is_err());
+        assert!(parse(&["allow", &a, "rdp,telnet"]).is_err());
+        assert!(parse(&["allow", &a, ""]).is_err());
+        assert!(parse(&["allowed", "--port", "1"]).is_err());
     }
 
     #[test]

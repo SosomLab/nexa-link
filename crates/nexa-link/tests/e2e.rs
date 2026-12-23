@@ -359,3 +359,69 @@ fn settings_file_is_read_overridden_by_flags_and_bad_values_stop_the_program() {
         "a bad settings file must stop expose too"
     );
 }
+
+fn run_ok(args: &[&str]) -> String {
+    let out = Command::new(BIN)
+        .args(args)
+        .env_remove("NLINK_HOME")
+        .output()
+        .expect("run");
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).expect("utf-8")
+}
+
+#[test]
+fn allow_list_file_pairs_devices_and_expose_honours_it() {
+    let (home_a, home_b) = (TempHome::new("pa"), TempHome::new("pb"));
+    let (id_a, id_b) = (agent_id(&home_a), agent_id(&home_b));
+    let port = echo_service();
+    let service = format!("tcp:{port}");
+
+    // 짝짓기 = 상대가 알려 준 기기 ID를 허용 목록 파일에 올린다.
+    assert_eq!(run_ok(&["allowed", "--home", home_b.path()]), "");
+    run_ok(&[
+        "allow",
+        &id_a,
+        &format!("{service},ssh"),
+        "--home",
+        home_b.path(),
+    ]);
+    let listed = run_ok(&["allowed", "--home", home_b.path()]);
+    assert!(
+        listed.contains(&id_a) && listed.contains(&service) && listed.contains("ssh"),
+        "{listed}"
+    );
+    run_ok(&["revoke", &id_a, "ssh", "--home", home_b.path()]);
+    assert!(!run_ok(&["allowed", "--home", home_b.path()]).contains("ssh"));
+
+    // expose는 --allow 없이 파일만으로 연다.
+    let mut exposer = Agent::spawn(&["expose", "--home", home_b.path(), "--bind", "127.0.0.1:0"]);
+    let mut seen = Vec::new();
+    exposer.wait_line("ready", &mut seen);
+    let addr = seen
+        .iter()
+        .find_map(|l| l.strip_prefix("listen "))
+        .expect("listen line")
+        .to_owned();
+    let (_conn, local) = connect(&home_a, &id_b, &service, &addr);
+    assert_eq!(round_trip(&local, b"paired"), b"paired");
+    drop(exposer);
+
+    // 기기를 통째로 빼면 다시 띄운 expose는 받지 않는다.
+    run_ok(&["revoke", &id_a, "--home", home_b.path()]);
+    assert_eq!(run_ok(&["allowed", "--home", home_b.path()]), "");
+    let mut exposer = Agent::spawn(&["expose", "--home", home_b.path(), "--bind", "127.0.0.1:0"]);
+    let mut seen = Vec::new();
+    exposer.wait_line("ready", &mut seen);
+    let addr = seen
+        .iter()
+        .find_map(|l| l.strip_prefix("listen "))
+        .expect("listen line")
+        .to_owned();
+    let (_conn, local) = connect(&home_a, &id_b, &service, &addr);
+    assert_eq!(refused_bytes(&local, b"paired?"), 0);
+}

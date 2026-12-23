@@ -151,9 +151,54 @@ pub(crate) fn id(home_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn acl_file(home_dir: &Path) -> Result<AccessList, String> {
+    home::load_acl(home_dir).map_err(|e| format!("allow list in {}: {e}", home_dir.display()))
+}
+
+fn save_acl(home_dir: &Path, acl: &AccessList) -> Result<(), String> {
+    home::save_acl(home_dir, acl).map_err(|e| format!("allow list in {}: {e}", home_dir.display()))
+}
+
+/// `allow` — 허용 목록 파일에 기기 × 서비스를 더한다. 실행 중인 `expose`는 다시 띄워야 반영된다.
+pub(crate) fn allow(home_dir: &Path, peer: PeerId, services: &[Service]) -> Result<(), String> {
+    let mut acl = acl_file(home_dir)?;
+    for service in services {
+        if acl.allow(peer, *service) {
+            println!("allowed {} {service}", peer.short());
+        }
+    }
+    save_acl(home_dir, &acl)
+}
+
+/// `revoke` — 허용 목록 파일에서 뺀다. 서비스를 주지 않으면 그 기기를 통째로 뺀다.
+pub(crate) fn revoke(home_dir: &Path, peer: PeerId, services: &[Service]) -> Result<(), String> {
+    let mut acl = acl_file(home_dir)?;
+    if services.is_empty() {
+        if acl.revoke_peer(&peer) {
+            println!("revoked {}", peer.short());
+        }
+    } else {
+        for service in services {
+            if acl.revoke(&peer, *service) {
+                println!("revoked {} {service}", peer.short());
+            }
+        }
+    }
+    save_acl(home_dir, &acl)
+}
+
+/// `allowed` — 허용 목록 파일을 그 형식 그대로 보여 준다.
+pub(crate) fn allowed(home_dir: &Path) -> Result<(), String> {
+    print!("{}", acl_file(home_dir)?.to_text());
+    Ok(())
+}
+
 /// `expose` — 허용된 기기에게 이 PC의 서비스를 연다.
-pub(crate) fn expose(home_dir: &Path, common: &Common, acl: AccessList) -> Result<(), String> {
+pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Result<(), String> {
     let settings = settings(home_dir, common)?;
+    // 허용 목록 = 파일 ∪ 이번 실행의 --allow(파일은 바꾸지 않는다).
+    let merged = format!("{}{}", acl_file(home_dir)?.to_text(), extra.to_text());
+    let acl = AccessList::parse(&merged).map_err(|e| format!("allow list: {e}"))?;
     runtime()?.block_on(async {
         let transport = Arc::new(endpoint(home_dir, &settings).await?);
         println!("id {}", transport.local_id());
@@ -161,7 +206,7 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, acl: AccessList) -> Resul
             println!("listen {addr}");
         }
         if acl.is_empty() {
-            eprintln!("warning: nobody is allowed yet (use --allow <peer-id>=<service>)");
+            eprintln!("warning: nobody is allowed yet (run 'nexa-link allow <peer-id> <service>')");
         }
         println!("ready");
         let cfg = ServeConfig {
