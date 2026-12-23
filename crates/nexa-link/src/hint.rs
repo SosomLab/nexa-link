@@ -25,7 +25,7 @@ pub(crate) fn connect_hint(service: Service, local: SocketAddr, os: OsKind) -> O
         (Service::Ssh, _) => Some(format!(
             "ssh -p {port} -o HostKeyAlias=nexa-link-{port} <user>@{ip}"
         )),
-        (Service::Port(_), _) => None,
+        (Service::Port(_) | Service::UdpPort(_), _) => None,
     }
 }
 

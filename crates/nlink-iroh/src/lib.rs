@@ -21,8 +21,8 @@ use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, RelayUrl, SecretKey, Tr
 use nlink_core::id::PeerId;
 use nlink_core::policy::PathState;
 use nlink_core::transport::{
-    Connection, PeerAddr, RecvStream, SendStream, Transport, TransportError, TransportErrorKind,
-    TransportResult,
+    Connection, DatagramError, PeerAddr, RecvStream, SendStream, Transport, TransportError,
+    TransportErrorKind, TransportResult,
 };
 use noq_proto::StreamAffinity;
 
@@ -234,6 +234,19 @@ impl Connection for IrohConnection {
     async fn accept_stream(&self) -> TransportResult<(Self::Send, Self::Recv)> {
         let (s, r) = self.conn.accept_bi().await.map_err(|e| map_conn(&e))?;
         Ok((IrohSend::new(s, self.conn.clone()), IrohRecv { inner: r }))
+    }
+
+    fn max_datagram_size(&self) -> Option<usize> {
+        // 데이터그램 중계는 아직 이 어댑터에 없다 — 터널 쪽은 UDP 흐름을 열지 않는다.
+        None
+    }
+
+    fn send_datagram(&self, _data: &[u8], _direct_only: bool) -> Result<(), DatagramError> {
+        Err(DatagramError::Unsupported)
+    }
+
+    async fn recv_datagram(&self) -> TransportResult<Vec<u8>> {
+        core::future::pending().await
     }
 
     fn close(&self, reason: &str) {

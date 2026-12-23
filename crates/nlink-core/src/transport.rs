@@ -75,6 +75,19 @@ impl fmt::Display for TransportError {
 
 impl std::error::Error for TransportError {}
 
+/// 데이터그램을 보내지 못한 까닭. 어느 경우든 그 데이터그램은 버려진다(재전송하지 않는다).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DatagramError {
+    /// 이 연결은 데이터그램을 쓸 수 없다.
+    Unsupported,
+    /// 한 번에 실을 수 있는 크기를 넘는다.
+    TooLarge,
+    /// 직접 경로로만 보내라고 했는데 지금 직접 경로로 보낼 수 없다.
+    NoDirectPath,
+    /// 연결이 닫혔다.
+    Closed,
+}
+
 /// 전송 결과.
 pub type TransportResult<T> = Result<T, TransportError>;
 
@@ -126,6 +139,18 @@ pub trait Connection: Send + Sync {
     fn accept_stream(
         &self,
     ) -> impl Future<Output = TransportResult<(Self::Send, Self::Recv)>> + Send;
+
+    /// 데이터그램 하나에 실을 수 있는 최대 바이트(지금 경로 기준 · 변할 수 있다). 데이터그램을 쓸 수 없으면 `None`.
+    fn max_datagram_size(&self) -> Option<usize>;
+
+    /// 데이터그램을 보낸다 — 기다리지 않는다. 재전송 · 순서 보장이 없고, 밀리면 **오래된 것부터** 버린다
+    /// (낡은 화면 조각을 늦게 전하느니 새것을 보낸다 — DR-12).
+    ///
+    /// `direct_only`면 직접 경로로 보낼 수 있을 때만 보낸다. 릴레이로는 절대 넘기지 않고 `NoDirectPath`로 버린다.
+    fn send_datagram(&self, data: &[u8], direct_only: bool) -> Result<(), DatagramError>;
+
+    /// 상대가 보낸 데이터그램을 하나 받는다. 연결이 닫히면 오류.
+    fn recv_datagram(&self) -> impl Future<Output = TransportResult<Vec<u8>>> + Send;
 
     /// 연결을 닫는다.
     fn close(&self, reason: &str);

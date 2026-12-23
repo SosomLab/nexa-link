@@ -10,13 +10,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 use nlink_core::id::PeerId;
 use nlink_core::policy::PathState;
 use nlink_core::transport::{
-    Connection, PeerAddr, RecvStream, SendStream, Transport, TransportError, TransportErrorKind,
-    TransportResult,
+    Connection, DatagramError, PeerAddr, RecvStream, SendStream, Transport, TransportError,
+    TransportErrorKind, TransportResult,
 };
 use tokio::sync::{mpsc, watch};
 
 /// 스트림 한 방향에 쌓아 둘 수 있는 조각 수(넘으면 쓰는 쪽이 기다린다).
 const STREAM_QUEUE: usize = 8;
+/// 방향마다 쌓아 둘 수 있는 데이터그램 수(넘으면 오래된 것부터 버린다).
+const DATAGRAM_QUEUE: usize = 32;
+/// 데이터그램 하나의 최대 크기.
+pub const MEM_MAX_DATAGRAM: usize = 1200;
 /// 받지 않은 연결 · 스트림의 대기열 길이.
 const ACCEPT_QUEUE: usize = 16;
 
@@ -30,12 +34,42 @@ enum Frame {
     Fin,
 }
 
+/// 한 방향의 데이터그램 대기열 — 짧고, 넘치면 오래된 것부터 버린다.
+#[derive(Debug, Default)]
+struct DatagramQueue {
+    items: Mutex<std::collections::VecDeque<Vec<u8>>>,
+    ready: tokio::sync::Notify,
+    dropped: AtomicU64,
+}
+
+impl DatagramQueue {
+    fn push(&self, data: Vec<u8>) {
+        let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
+        if items.len() == DATAGRAM_QUEUE {
+            items.pop_front();
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        items.push_back(data);
+        drop(items);
+        self.ready.notify_one();
+    }
+
+    fn pop(&self) -> Option<Vec<u8>> {
+        self.items
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+    }
+}
+
 /// 연결 양 끝이 함께 보는 상태.
 #[derive(Debug)]
 struct Link {
     path: watch::Sender<PathState>,
     closed: watch::Sender<bool>,
     off_direct: AtomicU64,
+    /// [0] = 연결을 건 쪽 → 받은 쪽 · [1] = 그 반대.
+    datagrams: [DatagramQueue; 2],
 }
 
 impl Link {
@@ -132,16 +166,19 @@ impl Transport for MemTransport {
             path: watch::channel(self.hub.initial).0,
             closed: watch::channel(false).0,
             off_direct: AtomicU64::new(0),
+            datagrams: [DatagramQueue::default(), DatagramQueue::default()],
         });
         let (to_them, from_me) = mpsc::channel(ACCEPT_QUEUE);
         let (to_me, from_them) = mpsc::channel(ACCEPT_QUEUE);
         let mine = MemConn {
+            dialer: true,
             peer: peer.id,
             link: Arc::clone(&link),
             out: to_them,
             inc: tokio::sync::Mutex::new(from_them),
         };
         let theirs = MemConn {
+            dialer: false,
             peer: self.id,
             link,
             out: to_me,
@@ -169,6 +206,8 @@ impl Transport for MemTransport {
 /// 메모리 연결의 한쪽 끝.
 #[derive(Debug)]
 pub struct MemConn {
+    /// 연결을 건 쪽인지(데이터그램 대기열의 방향을 정한다).
+    dialer: bool,
     peer: PeerId,
     link: Arc<Link>,
     out: mpsc::Sender<(MemSend, MemRecv)>,
@@ -184,6 +223,19 @@ impl MemConn {
     /// (시험용) 직접 경로가 아닐 때 흘러간 바이트 수 — direct-only에서는 0이어야 한다.
     pub fn off_direct_bytes(&self) -> u64 {
         self.link.off_direct.load(Ordering::Relaxed)
+    }
+
+    /// (시험용) 대기열이 넘쳐 버려진 데이터그램 수(이 끝이 보낸 방향).
+    pub fn dropped_datagrams(&self) -> u64 {
+        self.outbox().dropped.load(Ordering::Relaxed)
+    }
+
+    fn outbox(&self) -> &DatagramQueue {
+        &self.link.datagrams[usize::from(!self.dialer)]
+    }
+
+    fn inbox(&self) -> &DatagramQueue {
+        &self.link.datagrams[usize::from(self.dialer)]
     }
 
     fn is_closed(&self) -> bool {
@@ -250,6 +302,49 @@ impl Connection for MemConn {
                 got = inc.recv() => {
                     return got.ok_or_else(|| err(TransportErrorKind::Closed, "peer gone"));
                 }
+                r = closed.changed() => {
+                    if r.is_err() {
+                        return Err(err(TransportErrorKind::Closed, "connection dropped"));
+                    }
+                }
+            }
+        }
+    }
+
+    fn max_datagram_size(&self) -> Option<usize> {
+        Some(MEM_MAX_DATAGRAM)
+    }
+
+    fn send_datagram(&self, data: &[u8], direct_only: bool) -> Result<(), DatagramError> {
+        if self.is_closed() {
+            return Err(DatagramError::Closed);
+        }
+        if data.len() > MEM_MAX_DATAGRAM {
+            return Err(DatagramError::TooLarge);
+        }
+        if *self.link.path.borrow() != PathState::Direct {
+            if direct_only {
+                return Err(DatagramError::NoDirectPath);
+            }
+            self.link
+                .off_direct
+                .fetch_add(data.len() as u64, Ordering::Relaxed);
+        }
+        self.outbox().push(data.to_vec());
+        Ok(())
+    }
+
+    async fn recv_datagram(&self) -> TransportResult<Vec<u8>> {
+        let mut closed = self.link.closed.subscribe();
+        loop {
+            if let Some(data) = self.inbox().pop() {
+                return Ok(data);
+            }
+            if *closed.borrow_and_update() {
+                return Err(err(TransportErrorKind::Closed, "connection closed"));
+            }
+            tokio::select! {
+                () = self.inbox().ready.notified() => {}
                 r = closed.changed() => {
                     if r.is_err() {
                         return Err(err(TransportErrorKind::Closed, "connection dropped"));
@@ -478,5 +573,49 @@ mod tests {
             send.write_all(b"x").await.map_err(|e| e.kind),
             Err(TransportErrorKind::Reset)
         );
+    }
+
+    #[tokio::test]
+    async fn datagrams_go_both_ways_and_drop_oldest_when_full() {
+        let hub = MemHub::new();
+        let (ca, cb) = pair(&hub).await;
+        ca.send_datagram(b"to b", true).expect("send");
+        cb.send_datagram(b"to a", true).expect("send");
+        assert_eq!(cb.recv_datagram().await.expect("recv"), b"to b");
+        assert_eq!(ca.recv_datagram().await.expect("recv"), b"to a");
+        // 받는 쪽이 읽지 않으면 대기열은 짧게 유지되고 오래된 것이 버려진다.
+        for i in 0..(DATAGRAM_QUEUE as u8 + 5) {
+            ca.send_datagram(&[i], true).expect("send");
+        }
+        assert_eq!(ca.dropped_datagrams(), 5);
+        assert_eq!(
+            cb.recv_datagram().await.expect("recv"),
+            [5],
+            "oldest five are gone, newest are kept"
+        );
+        assert_eq!(
+            ca.send_datagram(&[0; MEM_MAX_DATAGRAM + 1], true),
+            Err(DatagramError::TooLarge)
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_only_datagrams_are_dropped_off_the_direct_path() {
+        let hub = MemHub::with_path(PathState::RelayOnly);
+        let (ca, cb) = pair(&hub).await;
+        assert_eq!(
+            ca.send_datagram(b"x", true),
+            Err(DatagramError::NoDirectPath)
+        );
+        assert_eq!(ca.off_direct_bytes(), 0);
+        ca.send_datagram(b"yy", false).expect("unrestricted send");
+        assert_eq!(ca.off_direct_bytes(), 2);
+        assert_eq!(cb.recv_datagram().await.expect("recv"), b"yy");
+        ca.close("bye");
+        assert_eq!(
+            cb.recv_datagram().await.map_err(|e| e.kind),
+            Err(TransportErrorKind::Closed)
+        );
+        assert_eq!(ca.send_datagram(b"x", false), Err(DatagramError::Closed));
     }
 }

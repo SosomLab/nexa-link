@@ -30,6 +30,26 @@ pub enum Kind {
     Datagram,
 }
 
+/// 데이터그램 흐름 번호의 길이(바이트 · 큰 끝 먼저).
+///
+/// `Kind::Datagram` 요청은 머리말 바로 뒤에 흐름 번호를 붙여 보낸다. 그 뒤로 이 연결의 데이터그램은
+/// 모두 `흐름 번호 ‖ 내용` 모양이다. 요청을 보낸 스트림이 열려 있는 동안만 그 흐름이 살아 있다.
+pub const FLOW_ID_LEN: usize = 4;
+
+/// 데이터그램 하나를 만든다 — `흐름 번호 ‖ 내용`.
+pub fn datagram_frame(flow: u32, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(FLOW_ID_LEN + payload.len());
+    out.extend_from_slice(&flow.to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// 데이터그램에서 흐름 번호와 내용을 나눈다. 흐름 번호보다 짧으면 `None`.
+pub fn split_datagram(frame: &[u8]) -> Option<(u32, &[u8])> {
+    let (head, payload) = frame.split_first_chunk::<FLOW_ID_LEN>()?;
+    Some((u32::from_be_bytes(*head), payload))
+}
+
 /// 터널 요청.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Request {
@@ -274,5 +294,14 @@ mod tests {
             Request::decode(b"SSH-2.0-OpenSSH"),
             Err(WireError::BadMagic)
         );
+    }
+
+    #[test]
+    fn datagram_frames() {
+        let frame = datagram_frame(0x0102_0304, b"abc");
+        assert_eq!(frame, [1, 2, 3, 4, b'a', b'b', b'c']);
+        assert_eq!(split_datagram(&frame), Some((0x0102_0304, &b"abc"[..])));
+        assert_eq!(split_datagram(&datagram_frame(7, b"")), Some((7, &b""[..])));
+        assert_eq!(split_datagram(&[1, 2, 3]), None);
     }
 }

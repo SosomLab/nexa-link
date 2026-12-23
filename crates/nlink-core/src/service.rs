@@ -29,6 +29,8 @@ pub enum Service {
     Ssh,
     /// 임의 TCP 포트.
     Port(u16),
+    /// 임의 UDP 포트(데이터그램 흐름만).
+    UdpPort(u16),
 }
 
 /// 서비스 이름을 읽지 못한 이유.
@@ -36,14 +38,16 @@ pub enum Service {
 pub enum ServiceError {
     /// 모르는 이름.
     Unknown,
-    /// `tcp:` 뒤가 1~65535의 수가 아니다.
+    /// `tcp:` · `udp:` 뒤가 1~65535의 수가 아니다.
     BadPort,
 }
 
 impl fmt::Display for ServiceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unknown => f.write_str("unknown service (expected rdp, vnc, ssh, or tcp:<port>)"),
+            Self::Unknown => {
+                f.write_str("unknown service (expected rdp, vnc, ssh, tcp:<port>, or udp:<port>)")
+            }
             Self::BadPort => f.write_str("port must be a number from 1 to 65535"),
         }
     }
@@ -58,7 +62,24 @@ impl Service {
             Self::Rdp => 3389,
             Self::Vnc => 5900,
             Self::Ssh => 22,
-            Self::Port(p) => *p,
+            Self::Port(p) | Self::UdpPort(p) => *p,
+        }
+    }
+
+    /// TCP 스트림으로 열 수 있는 서비스인지.
+    pub const fn has_tcp(&self) -> bool {
+        !matches!(self, Self::UdpPort(_))
+    }
+
+    /// UDP 흐름(데이터그램 중계)으로 열 때 대상 PC에서 붙을 포트. UDP를 쓰지 않는 서비스는 `None`.
+    ///
+    /// RDP는 TCP와 같은 포트의 UDP로 화면 · 입력을 옮겨 간다(손실 허용 전송). 화면 공유의 고성능 모드도 UDP를 쓴다.
+    pub const fn udp_port(&self) -> Option<u16> {
+        match self {
+            Self::Rdp => Some(3389),
+            Self::Vnc => Some(5900),
+            Self::UdpPort(p) => Some(*p),
+            Self::Ssh | Self::Port(_) => None,
         }
     }
 
@@ -70,14 +91,14 @@ impl Service {
         match self {
             Self::Rdp => Some(13389),
             Self::Vnc => Some(15900),
-            Self::Ssh | Self::Port(_) => None,
+            Self::Ssh | Self::Port(_) | Self::UdpPort(_) => None,
         }
     }
 
     /// 흐름 성격의 기본값.
     pub const fn nature(&self) -> Nature {
         match self {
-            Self::Rdp | Self::Vnc | Self::Ssh => Nature::Interactive,
+            Self::Rdp | Self::Vnc | Self::Ssh | Self::UdpPort(_) => Nature::Interactive,
             Self::Port(_) => Nature::Bulk,
         }
     }
@@ -90,6 +111,7 @@ impl fmt::Display for Service {
             Self::Vnc => f.write_str("vnc"),
             Self::Ssh => f.write_str("ssh"),
             Self::Port(p) => write!(f, "tcp:{p}"),
+            Self::UdpPort(p) => write!(f, "udp:{p}"),
         }
     }
 }
@@ -103,7 +125,11 @@ impl FromStr for Service {
             "vnc" => Ok(Self::Vnc),
             "ssh" => Ok(Self::Ssh),
             _ => {
-                let port = s.strip_prefix("tcp:").ok_or(ServiceError::Unknown)?;
+                let (port, udp) = match (s.strip_prefix("tcp:"), s.strip_prefix("udp:")) {
+                    (Some(port), _) => (port, false),
+                    (_, Some(port)) => (port, true),
+                    _ => return Err(ServiceError::Unknown),
+                };
                 // 앞자리 0 · 부호 · 공백을 받지 않는다 — 같은 서비스의 이름은 하나뿐이어야 한다.
                 if port.is_empty()
                     || port.starts_with('0')
@@ -112,6 +138,7 @@ impl FromStr for Service {
                     return Err(ServiceError::BadPort);
                 }
                 match port.parse::<u16>() {
+                    Ok(p) if p != 0 && udp => Ok(Self::UdpPort(p)),
                     Ok(p) if p != 0 => Ok(Self::Port(p)),
                     _ => Err(ServiceError::BadPort),
                 }
@@ -133,6 +160,7 @@ mod tests {
             Service::Port(1),
             Service::Port(8080),
             Service::Port(65535),
+            Service::UdpPort(3389),
         ] {
             let name = s.to_string();
             assert!(name.len() <= MAX_SERVICE_NAME);
@@ -176,5 +204,22 @@ mod tests {
     fn built_ins_are_interactive() {
         assert_eq!(Service::Ssh.nature(), Nature::Interactive);
         assert_eq!(Service::Port(9000).nature(), Nature::Bulk);
+    }
+
+    #[test]
+    fn udp_table() {
+        assert_eq!("udp:3389".parse(), Ok(Service::UdpPort(3389)));
+        assert_eq!("udp:0".parse::<Service>(), Err(ServiceError::BadPort));
+        assert_eq!("udp:".parse::<Service>(), Err(ServiceError::BadPort));
+        assert_eq!(Service::Rdp.udp_port(), Some(3389));
+        assert_eq!(Service::Vnc.udp_port(), Some(5900));
+        assert_eq!(Service::UdpPort(7000).udp_port(), Some(7000));
+        assert_eq!(Service::Ssh.udp_port(), None);
+        assert_eq!(Service::Port(7000).udp_port(), None);
+        assert!(Service::Rdp.has_tcp() && Service::Port(1).has_tcp());
+        assert!(!Service::UdpPort(1).has_tcp());
+        assert_eq!(Service::UdpPort(7000).default_local_port(), None);
+        // tcp:7000과 udp:7000은 다른 서비스다 — 하나를 허용해도 다른 하나는 열리지 않는다.
+        assert_ne!(Service::Port(7000), Service::UdpPort(7000));
     }
 }

@@ -309,7 +309,7 @@ where
             report.service = Some(req.service);
             if !pinned {
                 Some(Some(Reply::Unavailable))
-            } else if req.kind != Kind::Stream {
+            } else if req.kind != Kind::Stream || !req.service.has_tcp() {
                 Some(Some(Reply::Unsupported))
             } else if cfg.acl.decide(&peer, req.service) != Decision::Allow {
                 Some(Some(Reply::Denied))
@@ -779,8 +779,10 @@ mod tests {
         let a = hub.endpoint(PeerId::from_bytes(A));
         let b = Arc::new(hub.endpoint(PeerId::from_bytes(B)));
         let log = Arc::new(Log::default());
+        let mut acl = allow(Service::Ssh);
+        acl.allow(PeerId::from_bytes(A), Service::UdpPort(9));
         let cfg = ServeConfig {
-            acl: allow(Service::Ssh),
+            acl,
             tunnel: TunnelConfig::default(),
             audit: log.clone(),
         };
@@ -795,9 +797,16 @@ mod tests {
             service: Service::Ssh,
         }
         .encode();
+        // UDP 전용 서비스는 TCP 스트림으로 열 수 없다(허용 목록에 있어도).
+        let udp_as_stream = Request {
+            kind: Kind::Stream,
+            service: Service::UdpPort(9),
+        }
+        .encode();
         for (bytes, want) in [
             (b"GET / HTTP/1.1\r\n".to_vec(), Reply::BadRequest),
             (datagram, Reply::Unsupported),
+            (udp_as_stream, Reply::Unsupported),
         ] {
             let (mut send, mut recv) = conn.open_stream().await.expect("open");
             send.write_all(&bytes).await.expect("write");
@@ -808,7 +817,7 @@ mod tests {
             }
             assert_eq!(Reply::decode(&buf), Ok(Some(want)));
         }
-        let reports = log.wait_reports(2).await;
+        let reports = log.wait_reports(3).await;
         assert_eq!(reports[0].service, None);
         assert_eq!(reports[1].service, Some(Service::Ssh));
     }
