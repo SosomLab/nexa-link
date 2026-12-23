@@ -9,6 +9,7 @@
 //! 응답:  ok 1
 //!        id <기기 ID>
 //!        uptime <초>
+//!        relay <URL> <connecting|connected|refused|failing>       (쓰는 릴레이마다 한 줄)
 //!        session <기기 ID> <서비스> <tcp|udp> <열린 지 몇 초>     (세션마다 한 줄)
 //!        end
 //! 오류:  err <까닭>
@@ -100,6 +101,51 @@ pub struct SessionInfo {
     pub age_secs: u64,
 }
 
+/// 릴레이와의 연결 상태(제어 통로에 싣는 낱말).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelayHealth {
+    /// 붙는 중.
+    Connecting,
+    /// 붙었다.
+    Connected,
+    /// 릴레이가 이 기기를 받아 주지 않았다.
+    Refused,
+    /// 붙지 못하고 다시 시도하는 중.
+    Failing,
+}
+
+impl RelayHealth {
+    /// 글 형식의 낱말.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Connecting => "connecting",
+            Self::Connected => "connected",
+            Self::Refused => "refused",
+            Self::Failing => "failing",
+        }
+    }
+
+    fn from_word(word: &str) -> Option<Self> {
+        [
+            Self::Connecting,
+            Self::Connected,
+            Self::Refused,
+            Self::Failing,
+        ]
+        .into_iter()
+        .find(|h| h.word() == word)
+    }
+}
+
+/// 릴레이 하나의 상태.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayInfo {
+    /// 릴레이 URL(빈칸 없는 글).
+    pub url: String,
+    /// 연결 상태.
+    pub health: RelayHealth,
+}
+
 /// `status`의 답.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
@@ -107,6 +153,8 @@ pub struct Status {
     pub id: PeerId,
     /// 에이전트가 떠 있은 시간(초).
     pub uptime_secs: u64,
+    /// 쓰는 릴레이의 상태(릴레이를 쓰지 않거나 아직 고르지 못했으면 비어 있다).
+    pub relays: Vec<RelayInfo>,
     /// 열린 세션.
     pub sessions: Vec<SessionInfo>,
 }
@@ -125,6 +173,16 @@ impl Status {
             "ok {VERSION}\nid {}\nuptime {}\n",
             self.id, self.uptime_secs
         );
+        for r in &self.relays {
+            // 한 줄 = 낱말 세 개여야 한다 — 빈칸 · 제어 문자가 든 URL은 싣지 않는다.
+            if !r.url.is_empty()
+                && !r
+                    .url
+                    .contains(|c: char| c.is_whitespace() || c.is_control())
+            {
+                out.push_str(&format!("relay {} {}\n", r.url, r.health.word()));
+            }
+        }
         for s in &self.sessions {
             out.push_str(&format!(
                 "session {} {} {} {}\n",
@@ -154,6 +212,7 @@ impl Status {
             return Err(ControlError::Version(version));
         }
         let (mut id, mut uptime, mut sessions, mut ended) = (None, None, Vec::new(), false);
+        let mut relays = Vec::new();
         for line in lines {
             let mut words = line.split(' ');
             match (words.next(), ended) {
@@ -161,6 +220,19 @@ impl Status {
                 (Some("end"), _) => ended = words.next().is_none(),
                 (Some("id"), _) => id = words.next().and_then(|w| w.parse().ok()),
                 (Some("uptime"), _) => uptime = words.next().and_then(|w| w.parse().ok()),
+                (Some("relay"), _) => {
+                    let (Some(url), Some(health), None) = (
+                        words.next().filter(|w| !w.is_empty()),
+                        words.next().and_then(RelayHealth::from_word),
+                        words.next(),
+                    ) else {
+                        return Err(bad());
+                    };
+                    relays.push(RelayInfo {
+                        url: url.to_owned(),
+                        health,
+                    });
+                }
                 (Some("session"), _) => {
                     let (Some(peer), Some(service), Some(kind), Some(age), None) = (
                         words.next().and_then(|w| w.parse().ok()),
@@ -191,6 +263,7 @@ impl Status {
             (Some(id), Some(uptime_secs), true) => Ok(Self {
                 id,
                 uptime_secs,
+                relays,
                 sessions,
             }),
             _ => Err(bad()),
@@ -237,6 +310,16 @@ mod tests {
         Status {
             id: PeerId::from_bytes([1; 32]),
             uptime_secs: 3723,
+            relays: vec![
+                RelayInfo {
+                    url: "https://relay.example/".to_owned(),
+                    health: RelayHealth::Connected,
+                },
+                RelayInfo {
+                    url: "https://relay2.example/".to_owned(),
+                    health: RelayHealth::Refused,
+                },
+            ],
             sessions: vec![
                 SessionInfo {
                     peer: PeerId::from_bytes([2; 32]),
@@ -270,6 +353,7 @@ mod tests {
         );
         assert_eq!(Status::parse(&text), Ok(s));
         let empty = Status {
+            relays: Vec::new(),
             sessions: Vec::new(),
             ..status()
         };
@@ -296,6 +380,15 @@ mod tests {
             Status::parse(&encode_error(&ControlError::UnknownRequest)),
             Err(ControlError::Refused("unknown control request".to_owned()))
         );
+        assert_eq!(
+            Status::parse(&text.replace("/ connected\n", "/ happy\n")),
+            Err(ControlError::Malformed)
+        );
+        // 빈칸이 든 URL은 줄을 깨뜨리므로 싣지 않는다.
+        let mut odd = status();
+        odd.relays[0].url = "https://relay.example/ connected\nid x".to_owned();
+        let back = Status::parse(&odd.encode()).expect("still well-formed");
+        assert_eq!(back.relays.len(), 1);
         // 같은 판에서 더해진 모르는 줄은 건너뛴다.
         let more = text.replace("uptime ", "future 1 2 3\nuptime ");
         assert_eq!(Status::parse(&more), Ok(status()));

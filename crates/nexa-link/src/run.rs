@@ -125,6 +125,18 @@ const RELAY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// 릴레이에 붙었는지 · 거절됐는지를 알린다(상태가 바뀔 때만 · 주기적으로 깨어나지 않는다).
 /// 붙으면 고정 줄 `relay ready <url>`, 붙지 못하면 표준 오류에 경고. 런타임 안에서 불러야 한다.
 fn announce_relays(transport: &IrohTransport, settings: &Settings, stdout_is_data: bool) {
+    announce_relays_into(transport, settings, stdout_is_data, None);
+}
+
+/// 릴레이 상태를 함께 쓰는 자리 — 알림 작업이 채우고 제어 통로의 `status`가 읽는다.
+type RelayBoard = Arc<std::sync::Mutex<Vec<control::RelayInfo>>>;
+
+fn announce_relays_into(
+    transport: &IrohTransport,
+    settings: &Settings,
+    stdout_is_data: bool,
+    board: Option<RelayBoard>,
+) {
     use std::sync::atomic::{AtomicBool, Ordering};
     if settings.relay.is_empty() {
         return;
@@ -138,6 +150,22 @@ fn announce_relays(transport: &IrohTransport, settings: &Settings, stdout_is_dat
             .iter()
             .map(|r| (r.url.clone(), std::mem::discriminant(&r.state)))
             .collect();
+        if let Some(board) = &board {
+            *board
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = reports
+                .iter()
+                .map(|r| control::RelayInfo {
+                    url: r.url.clone(),
+                    health: match r.state {
+                        nlink_iroh::RelayState::Connecting => control::RelayHealth::Connecting,
+                        nlink_iroh::RelayState::Connected => control::RelayHealth::Connected,
+                        nlink_iroh::RelayState::Denied(_) => control::RelayHealth::Refused,
+                        nlink_iroh::RelayState::Failed(_) => control::RelayHealth::Failing,
+                    },
+                })
+                .collect();
+        }
         for (report, key) in reports.iter().zip(&now) {
             if last.contains(key) {
                 continue;
@@ -440,7 +468,8 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
     };
     runtime()?.block_on(async {
         let transport = Arc::new(endpoint(home_dir, &settings).await?);
-        announce_relays(&transport, &settings, false);
+        let relay_board = RelayBoard::default();
+        announce_relays_into(&transport, &settings, false, Some(Arc::clone(&relay_board)));
         println!("id {}", transport.local_id());
         for addr in transport.local_addr().direct {
             println!("listen {addr}");
@@ -457,6 +486,10 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
                 Ok(control::Request::Status) => control::Status {
                     id,
                     uptime_secs: started.elapsed().as_secs(),
+                    relays: relay_board
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone(),
                     sessions: asked
                         .snapshot()
                         .iter()

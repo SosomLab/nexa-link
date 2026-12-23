@@ -130,11 +130,14 @@ pub(crate) fn relay_line(url: &str, state: &nlink_iroh::RelayState) -> Option<(b
 pub(crate) fn status_text(status: &nlink_core::control::Status) -> String {
     use nlink_core::wire::Kind;
     let mut out = format!(
-        "id {}\nuptime {}\nsessions {}\n",
+        "id {}\nuptime {}\n",
         status.id,
-        duration(status.uptime_secs),
-        status.sessions.len()
+        duration(status.uptime_secs)
     );
+    for r in &status.relays {
+        out.push_str(&format!("relay {} {}\n", r.url, r.health.word()));
+    }
+    out.push_str(&format!("sessions {}\n", status.sessions.len()));
     for s in &status.sessions {
         let kind = match s.kind {
             Kind::Stream => "tcp",
@@ -354,5 +357,34 @@ mod tests {
             let (_, line) = relay_line("https://relay.example/", &state).expect("line");
             assert!(!line.contains(['\n', '\r']), "{line}");
         }
+    }
+
+    #[test]
+    fn status_text_lists_relays_then_sessions() {
+        use nlink_core::control::{RelayHealth, RelayInfo, SessionInfo, Status};
+        use nlink_core::id::PeerId;
+        use nlink_core::service::Service;
+        use nlink_core::wire::Kind;
+        let peer = PeerId::from_bytes([9; 32]);
+        let text = status_text(&Status {
+            id: peer,
+            uptime_secs: 3720,
+            relays: vec![RelayInfo {
+                url: "https://relay.example/".to_owned(),
+                health: RelayHealth::Refused,
+            }],
+            sessions: vec![SessionInfo {
+                peer,
+                service: Service::Rdp,
+                kind: Kind::Datagram,
+                age_secs: 65,
+            }],
+        });
+        assert_eq!(
+            text,
+            format!(
+                "id {peer}\nuptime 1h2m\nrelay https://relay.example/ refused\nsessions 1\nsession {peer} rdp udp 1m5s\n"
+            )
+        );
     }
 }
