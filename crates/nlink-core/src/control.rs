@@ -33,6 +33,8 @@ pub const MAX_REQUEST_LEN: usize = 64;
 pub enum Request {
     /// 지금 상태(기기 ID · 떠 있은 시간 · 열린 세션).
     Status,
+    /// 정상 종료(열린 세션을 닫고 끝낸다).
+    Stop,
 }
 
 /// 형식 오류.
@@ -66,6 +68,7 @@ impl Request {
     pub fn encode(self) -> String {
         match self {
             Self::Status => format!("{MAGIC} {VERSION} status\n"),
+            Self::Stop => format!("{MAGIC} {VERSION} stop\n"),
         }
     }
 
@@ -83,6 +86,7 @@ impl Request {
         }
         match verb {
             "status" => Ok(Self::Status),
+            "stop" => Ok(Self::Stop),
             _ => Err(ControlError::UnknownRequest),
         }
     }
@@ -271,6 +275,32 @@ impl Status {
     }
 }
 
+/// 내용 없는 승낙 답(`stop`의 답) — `ok <판>` · `end`.
+pub fn encode_ack() -> String {
+    format!("ok {VERSION}\nend\n")
+}
+
+/// 승낙 답을 읽는다. 끝 줄 `end`가 없으면(중간에 끊긴 답) 받지 않는다 · 사이의 모르는 줄은 건너뛴다.
+pub fn parse_ack(text: &str) -> Result<(), ControlError> {
+    let mut lines = text.lines();
+    let first = lines.next().ok_or(ControlError::Malformed)?;
+    if let Some(why) = first.strip_prefix("err ") {
+        return Err(ControlError::Refused(why.to_owned()));
+    }
+    let version: u32 = first
+        .strip_prefix("ok ")
+        .and_then(|v| v.parse().ok())
+        .ok_or(ControlError::Malformed)?;
+    if version != VERSION {
+        return Err(ControlError::Version(version));
+    }
+    if lines.any(|line| line == "end") {
+        Ok(())
+    } else {
+        Err(ControlError::Malformed)
+    }
+}
+
 /// 오류 답 한 줄.
 pub fn encode_error(error: &ControlError) -> String {
     format!("err {error}\n")
@@ -281,6 +311,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ack_round_trips_and_a_cut_or_refused_answer_is_not_an_ack() {
+        assert_eq!(encode_ack(), "ok 1\nend\n");
+        assert_eq!(parse_ack(&encode_ack()), Ok(()));
+        // 뒤에 줄이 더해져도(같은 판의 확장) 읽는다.
+        assert_eq!(parse_ack("ok 1\nlater thing\nend\n"), Ok(()));
+        assert_eq!(parse_ack("ok 1\n"), Err(ControlError::Malformed));
+        assert_eq!(parse_ack(""), Err(ControlError::Malformed));
+        assert_eq!(parse_ack("ok 2\nend\n"), Err(ControlError::Version(2)));
+        assert_eq!(
+            parse_ack(&encode_error(&ControlError::UnknownRequest)),
+            Err(ControlError::Refused("unknown control request".to_owned()))
+        );
+    }
+
+    #[test]
     fn request_round_trips_and_rejects_other_shapes() {
         assert_eq!(Request::Status.encode(), "nlctl 1 status\n");
         assert_eq!(Request::parse("nlctl 1 status\n"), Ok(Request::Status));
@@ -289,8 +334,10 @@ mod tests {
             Request::parse("nlctl 2 status"),
             Err(ControlError::Version(2))
         );
+        assert_eq!(Request::Stop.encode(), "nlctl 1 stop\n");
+        assert_eq!(Request::parse("nlctl 1 stop\n"), Ok(Request::Stop));
         assert_eq!(
-            Request::parse("nlctl 1 stop"),
+            Request::parse("nlctl 1 restart"),
             Err(ControlError::UnknownRequest)
         );
         for bad in [

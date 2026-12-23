@@ -313,6 +313,42 @@ fn run_config(home: &TempHome, extra: &[&str]) -> std::process::Output {
         .expect("run config")
 }
 
+/// `stop`: 떠 있는 `expose`가 종료 코드 0으로 끝나고 통로 흔적을 치운다 — 끝난 뒤의 `stop` · `status`는 오류.
+#[cfg(unix)]
+#[test]
+fn stop_shuts_the_running_expose_down_cleanly() {
+    let home = TempHome::new("st");
+    let _ = agent_id(&home);
+    let mut exposer = Agent::spawn(&["expose", "--home", home.path(), "--bind", "127.0.0.1:0"]);
+    exposer.wait_line("ready", &mut Vec::new());
+
+    let out = run_ok(&["stop", "--home", home.path()]);
+    assert_eq!(out, "stopped\n");
+    // `stopped`가 찍혔으면 통로는 이미 없다. 프로세스도 곧 0으로 끝난다.
+    let mut code = None;
+    for _ in 0..100 {
+        if let Some(status) = exposer.child.try_wait().expect("try_wait") {
+            code = status.code();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(code, Some(0));
+    assert!(!std::path::Path::new(home.path())
+        .join("control.sock")
+        .exists());
+
+    for cmd in ["stop", "status"] {
+        let again = Command::new(BIN)
+            .args([cmd, "--home", home.path()])
+            .env_remove("NLINK_HOME")
+            .output()
+            .expect("run");
+        assert_eq!(again.status.code(), Some(1), "{cmd}");
+        assert!(String::from_utf8_lossy(&again.stderr).contains("no running"));
+    }
+}
+
 /// `status`: 떠 있는 `expose`가 열린 세션을 알려 준다 — 열려 있는 동안만 보이고, 에이전트가 없으면 오류.
 #[cfg(unix)]
 #[test]

@@ -499,6 +499,9 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
         let sessions = Arc::new(nlink_agent::sessions::Sessions::default());
         let (id, started) = (transport.local_id(), std::time::Instant::now());
         let asked = Arc::clone(&sessions);
+        // `nexa-link stop`이 오면 깨운다(허가 하나를 남기므로 기다리기 전에 와도 놓치지 않는다).
+        let stop = Arc::new(tokio::sync::Notify::new());
+        let stop_asked = Arc::clone(&stop);
         let opened = platform::control_serve(home_dir, control::MAX_REQUEST_LEN, move |line| {
             match control::Request::parse(line) {
                 Ok(control::Request::Status) => control::Status {
@@ -520,6 +523,10 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
                         .collect(),
                 }
                 .encode(),
+                Ok(control::Request::Stop) => {
+                    stop_asked.notify_one();
+                    control::encode_ack()
+                }
                 Err(e) => control::encode_error(&e),
             }
         });
@@ -548,9 +555,14 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
             }),
         };
         let served = until_signal(async {
-            Err::<(), _>(describe(
-                &serve(Arc::clone(&transport), Arc::new(cfg)).await,
-            ))
+            tokio::select! {
+                end = serve(Arc::clone(&transport), Arc::new(cfg)) => Err::<(), _>(describe(&end)),
+                () = stop.notified() => {
+                    // 승낙 답이 통로로 나갈 틈을 준 뒤 끝낸다(답은 요청을 처리한 태스크가 쓴다).
+                    tokio::time::sleep(STOP_GRACE).await;
+                    Ok(())
+                }
+            }
         })
         .await;
         transport.close().await;
@@ -561,20 +573,50 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
     })
 }
 
+/// `stop` 요청을 받은 뒤 끝내기 전에 승낙 답이 나가도록 두는 틈.
+const STOP_GRACE: std::time::Duration = std::time::Duration::from_millis(50);
+/// `stop`이 승낙을 받은 뒤 에이전트가 실제로 사라지기를 기다리는 한도 · 다시 물어보는 간격.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const STOP_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// 떠 있는 `expose`에게 요청 하나를 보내고 답 글을 받는다(오류는 명령 이름을 붙여 사람이 읽을 글로).
+fn ask_agent(home_dir: &Path, what: &str, request: control::Request) -> Result<String, String> {
+    use std::io::ErrorKind;
+    platform::control_ask(home_dir, &request.encode()).map_err(|e| match e.kind() {
+        ErrorKind::Unsupported => format!("'{what}' is not available on this OS yet"),
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused => format!(
+            "no running 'nexa-link expose' answers for this home ({})",
+            home_dir.display()
+        ),
+        _ => format!("{what}: {e}"),
+    })
+}
+
+/// `stop` — 이 홈으로 떠 있는 `expose`를 정상 종료시킨다. 승낙을 받은 뒤 실제로 사라질 때까지 기다려
+/// `stopped`를 찍으므로, 이 명령이 0으로 끝나면 곧바로 같은 홈으로 다시 띄워도 된다.
+pub(crate) fn stop(home_dir: &Path) -> Result<(), String> {
+    use std::io::ErrorKind;
+    let reply = ask_agent(home_dir, "stop", control::Request::Stop)?;
+    control::parse_ack(&reply).map_err(|e| format!("stop: {e}"))?;
+    let asked = std::time::Instant::now();
+    loop {
+        // 통로가 사라졌으면(소켓 파일이 치워졌거나 받는 쪽이 없으면) 끝난 것이다.
+        match platform::control_ask(home_dir, &control::Request::Status.encode()) {
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
+                println!("stopped");
+                return Ok(());
+            }
+            _ if asked.elapsed() >= STOP_WAIT => {
+                return Err("stop: the agent accepted the request but is still running".to_owned());
+            }
+            _ => std::thread::sleep(STOP_POLL),
+        }
+    }
+}
+
 /// `status` — 이 홈으로 떠 있는 `expose`에게 물어 지금 상태를 보여 준다.
 pub(crate) fn status(home_dir: &Path) -> Result<(), String> {
-    use std::io::ErrorKind;
-    let reply =
-        platform::control_ask(home_dir, &control::Request::Status.encode()).map_err(|e| match e
-            .kind()
-        {
-            ErrorKind::Unsupported => "'status' is not available on this OS yet".to_owned(),
-            ErrorKind::NotFound | ErrorKind::ConnectionRefused => format!(
-                "no running 'nexa-link expose' answers for this home ({})",
-                home_dir.display()
-            ),
-            _ => format!("status: {e}"),
-        })?;
+    let reply = ask_agent(home_dir, "status", control::Request::Status)?;
     let status = control::Status::parse(&reply).map_err(|e| format!("status: {e}"))?;
     print!("{}", hint::status_text(&status));
     Ok(())

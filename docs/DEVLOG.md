@@ -4,6 +4,7 @@
 
 ## 2026-12-24
 
+- 12-24 40차 — **제어 통로 둘째 조각 `nexa-link stop`**(T-34): 떠 있는 `expose`를 정상 종료(끝점 닫기 → 통로 치우기 → 0) · 승낙 뒤 사라질 때까지 기다려 `stopped` — `stop && expose`가 경쟁 없이 된다 · 판 1 그대로(옛 에이전트는 모르는 요청으로 답)([journal §40](journal/2026-12-24.md)).
 - 12-24 39차 — **OS 결합 층을 `nlink-plat` 크레이트로 분리**(T-42): `platform` · `home` · `autostart`를 `iroh` 없는 크레이트로 옮겨 게이트가 Windows · Linux 분기를 교차 분석 — §38의 결함을 되살리면 로컬에서 1초 만에 잡힌다 · 릴리스 +32바이트([journal §39](journal/2026-12-24.md)).
 - 12-24 38차 — **Windows 컴파일 결함 수정(CI가 잡음)**: `CONTROL_TIMEOUT`이 유닉스 분기에서만 쓰여 Windows에서 미사용 오류 → `#[cfg(unix)]` · 로컬 게이트는 실행 파일 크레이트의 Windows 분기를 못 본다(`ring` 교차 빌드 불가) → OS 결합 층 분리를 T-42로([journal §38](journal/2026-12-24.md)).
 - 12-24 37차 — **보호 옵션 ④ 안전번호 대조** `nexa-link verify <ID>`: 두 ID의 SHA-256에서 다섯 자리 × 6묶음 — ID를 주고받는 길의 바꿔치기를 사람이 견줘 잡는다 · SHA-256은 core에 직접(표준 벡터 · 파이썬 값과 대조)([journal §37](journal/2026-12-24.md)).

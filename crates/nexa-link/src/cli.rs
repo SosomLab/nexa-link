@@ -27,6 +27,8 @@ Usage:
       (prints a safety number; if both sides read the same number, the device IDs were not swapped on the way)
   nexa-link status
       (asks the running 'expose' of this home: device ID, uptime, open sessions)
+  nexa-link stop
+      (asks the running 'expose' of this home to shut down cleanly; prints 'stopped' once it is gone)
   nexa-link relay-id [<peer-id>]
       (prints a device ID in the form a relay server's allow list takes; this device when omitted)
   nexa-link autostart
@@ -78,6 +80,7 @@ pub(crate) enum Command {
     Allowed(Common),
     /// 떠 있는 `expose`의 상태를 보여 준다.
     Status(Common),
+    Stop(Common),
     /// 상대 기기와의 안전번호를 출력한다.
     Verify {
         common: Common,
@@ -281,6 +284,10 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
             no_extra("status")?;
             Ok(Command::Status(common))
         }
+        ["stop"] => {
+            no_extra("stop")?;
+            Ok(Command::Stop(common))
+        }
         ["relay-id"] => {
             no_extra("relay-id")?;
             Ok(Command::RelayId { common, peer: None })
@@ -352,6 +359,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                     | "autostart"
                     | "relay-id"
                     | "status"
+                    | "stop"
                     | "verify"
                     | "allow"
                     | "revoke"
@@ -616,6 +624,8 @@ mod tests {
         assert!(matches!(parse(&["status"]), Ok(Command::Status(_))));
         assert!(parse(&["status", "now"]).is_err());
         assert!(parse(&["status", "--port", "1"]).is_err());
+        assert!(matches!(parse(&["stop"]), Ok(Command::Stop(_))));
+        assert!(parse(&["stop", "now"]).is_err());
     }
 
     #[test]
