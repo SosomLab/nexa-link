@@ -4,14 +4,15 @@
 
 ## ▶ 다음 세션 시작점(12-24 새벽 · [journal 12-24 §23~§30](journal/2026-12-24.md))
 
-- **지금 되는 것**(전부 시험 · 실행 파일로 확인): `expose` ↔ `connect`로 TCP 서비스(rdp · vnc · ssh · tcp:N)와 UDP 흐름(rdp · vnc · udp:N) 터널 · `proxy`로 실제 `ssh`가 ProxyCommand 접속 · 허용 목록(`allow [--for 2h]` · `revoke` · `allowed`) — 실행 중인 `expose`에 바로 반영 · 회수 · 만료되면 열린 세션도 5초 안에 끊김 · 설정 파일(`config` · 키 24개) · 도우미(`ssh-config` · `--rdp-file` · `autostart` · `relay-id`) · `status`(떠 있는 `expose`의 열린 세션 · macOS · Linux) · direct-only 강제 · 끊긴 터널 자동 재연결(로컬 포트 유지).
+- **지금 되는 것**(전부 시험 · 실행 파일로 확인): `expose` ↔ `connect`로 TCP 서비스(rdp · vnc · ssh · tcp:N)와 UDP 흐름(rdp · vnc · udp:N) 터널 · `proxy`로 실제 `ssh`가 ProxyCommand 접속 · 허용 목록(`allow [--for 2h]` · `revoke` · `allowed`) — 실행 중인 `expose`에 바로 반영 · 회수 · 만료되면 열린 세션도 5초 안에 끊김 · 설정 파일(`config` · 키 24개) · 도우미(`ssh-config` · `--rdp-file` · `autostart` · `relay-id`) · `status`(떠 있는 `expose`의 열린 세션 · 릴레이 상태) · `stop`(정상 종료 — 둘 다 macOS · Linux) · direct-only 강제 · 끊긴 터널 자동 재연결(로컬 포트 유지).
 - **보호 옵션**(DR-15 · 전부 기본 끔 · 기본선 위에 더하는 것만): 인증 전 무응답 `acl.silent_deny` · 기한부 허가 `allow --for` · 감사 기록 파일 `audit.file` · 릴레이 접근 토큰 `net.relay_token` · 안전번호 대조 `verify`도 구현. 남은 것 = 접속 시간대 제한(현지 시각 필요) · 리스너 접근 제한(OS별) · 접속 승인(UI).
 - **릴레이**: 운영 문서 = [19](19-relay-operations.md)(실제 기동은 **미확인** · §7 체크리스트) · 붙으면 `relay ready <url>` · 거절 · 10초 미연결은 경고. 시험은 이 PC의 시험용 릴레이(토큰 접근 제어 포함)로만 했다.
 - **실측**(loopback · [18 §7](18-build-and-test.md)): 릴리스 4.03 MB · 유휴 RSS 3.7 MB · 부하 뒤 11.5 MB · 더해진 왕복 지연 p50 약 170µs(20 Mbps 부하 중에도 같음 · 포화 전송 중 2~5ms) · 처리량 약 450 Mbps · 릴레이 구성에서 전송 중 릴레이 경유 0~4.3 KB(탐침 추정 · 세션 데이터 아님) — 예산 게이트(`scripts/budget.conf`)가 지킨다.
 - **망 흉내 실측**(왕복 50ms · 50 Mbps · `scripts/netem.sh`): 처리량 35 Mbps · 대량 전송 중 작은 왕복 초과분 +1.5ms(기본 BBR — CUBIC이면 46 Mbps · +38ms) · 손실에 민감하다: 0.1% 23 · 0.3% 9 · 1% 4~5 Mbps(원인 = 전송의 BBRv3 고정 문턱 · 설정으로 못 푼다 · A-18 미채택 · [journal §31](journal/2026-12-24.md)).
 - **가장 큰 미해결** = ① 실제 릴레이 서버(운영 주체 · 주소 · 공인 인증서)와 서로 다른 NAT 뒤 2대 실측(R-1~R-8) — 코드로 더 줄일 수 없는 불확실성이 여기 몰려 있다 ② **사용자 결정 대기** — 릴레이 구성에서 UDP를 살릴지(`udp.direct_guard` 기본 `strict` → `selected` · [10 §2](10-decision-record.md)) ③ 로그인 전 상주(시스템 서비스 · T-33 본체 · 제어 통로 T-34).
-- **다음 후보**([TODO](TODO.md)): 시스템 서비스 + 제어 통로(M5) → 손실 복구 → 측정 흐름에 UDP · 동시 연결 추가.
-- **확인 남음**: CI macOS 러너(GitHub 쪽 용량 문제로 대기/취소 — Windows · Linux 작업은 통과) · systemd 유닛 · `schtasks` 줄의 실제 등록(문법만 확인).
+- **구조**: `nlink-core` · `nlink-agent` · `nlink-iroh` · **`nlink-plat`**(12-24 분리 — OS 결합: 홈 폴더 · 권한 · 제어 통로 · 신호 · 자동 시작) · `nexa-link`(bin). **OS 분기는 `nlink-plat`에만 둔다** — 게이트가 Windows · Linux 대상으로 교차 분석하는 범위가 거기까지다([journal §38~§39](journal/2026-12-24.md)).
+- **다음 후보**([TODO](TODO.md)): 제어 통로의 Windows 이름 있는 파이프 · 쓰기 요청(M5) → 시스템 서비스 등록 → 손실 복구(실제 망 실측 뒤).
+- **확인 남음**: CI는 **작업별 결론**으로 본다(12-24 새벽 Windows가 네 커밋 동안 빨강이었다 — `1b6d1ae`에서 3-OS 초록 복구 · macOS 러너는 대기/취소가 잦다) · systemd 유닛 · `schtasks` 줄의 실제 등록(문법만 확인).
 - 확정 대기(기술 스택 · 자체 화면 프로토콜 · 예산 수치)는 [10 §2](10-decision-record.md) — 권장안으로 진행 중([15 §9](15-dev-methodology.md)). 권한 설정 제안본은 사용자 적용 대기.
 - 커밋 제목의 T 번호: 초기 여섯 커밋은 임시 번호 · 정본은 TODO 표.
 
