@@ -57,6 +57,7 @@ pub(crate) fn append_private_file(path: &Path) -> io::Result<fs::File> {
 const CONTROL_SOCKET: &str = "control.sock";
 
 /// 제어 통로 요청 하나를 기다리는 시간(서버) · 답을 기다리는 시간(클라이언트).
+#[cfg(unix)]
 const CONTROL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// 제어 통로를 연다 — 요청 한 줄마다 `answer`가 돌려준 글을 답하고 연결을 닫는다. 런타임 안에서 부른다.

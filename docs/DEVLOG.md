@@ -4,6 +4,7 @@
 
 ## 2026-12-24
 
+- 12-24 38차 — **Windows 컴파일 결함 수정(CI가 잡음)**: `CONTROL_TIMEOUT`이 유닉스 분기에서만 쓰여 Windows에서 미사용 오류 → `#[cfg(unix)]` · 로컬 게이트는 실행 파일 크레이트의 Windows 분기를 못 본다(`ring` 교차 빌드 불가) → OS 결합 층 분리를 T-42로([journal §38](journal/2026-12-24.md)).
 - 12-24 37차 — **보호 옵션 ④ 안전번호 대조** `nexa-link verify <ID>`: 두 ID의 SHA-256에서 다섯 자리 × 6묶음 — ID를 주고받는 길의 바꿔치기를 사람이 견줘 잡는다 · SHA-256은 core에 직접(표준 벡터 · 파이썬 값과 대조)([journal §37](journal/2026-12-24.md)).
 - 12-24 36차 — **Windows 결함 수정(CI가 잡음)**: 로컬 포트 옮기기가 `AddrInUse`만 봐서 Windows의 접근 거부(10013 · 독점 · 예약 범위 포트)에서 멈췄다 → `port_unusable` 판정으로 · CI는 작업별 결론으로 본다([journal §36](journal/2026-12-24.md)).
 - 12-24 35차 — **`status`에 릴레이 연결 상태**(`relay <URL> connected|refused|…`) — 판을 올리지 않고 줄만 더함(모르는 줄은 건너뛴다는 규칙의 첫 사용)([journal §35](journal/2026-12-24.md)).
