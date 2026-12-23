@@ -90,6 +90,33 @@ pub(crate) fn ssh_config(
     format!("Host {alias}\n    ProxyCommand {command}\n    HostKeyAlias nexa-link-{peer}\n")
 }
 
+/// 릴레이 상태를 알리는 줄. `true`면 다른 프로그램이 읽는 고정 줄(표준 출력), `false`면 사람이 읽는
+/// 경고(표준 오류). 붙는 중에는 줄이 없다.
+pub(crate) fn relay_line(url: &str, state: &nlink_iroh::RelayState) -> Option<(bool, String)> {
+    use nlink_iroh::RelayState;
+    match state {
+        RelayState::Connecting => None,
+        RelayState::Connected => Some((true, format!("relay ready {url}"))),
+        RelayState::Denied(reason) => {
+            let reason = if reason.is_empty() {
+                String::new()
+            } else {
+                format!(": {reason}")
+            };
+            Some((
+                false,
+                format!(
+                    "warning: relay {url} refused this device{reason} (check net.relay_token, or have the relay's operator allow the ID that 'nexa-link relay-id' prints); peers cannot find this device through it"
+                ),
+            ))
+        }
+        RelayState::Failed(error) => Some((
+            false,
+            format!("warning: relay {url} is not reachable yet (retrying): {error}"),
+        )),
+    }
+}
+
 /// 초를 사람이 읽는 길이로(큰 단위 둘까지): `45s` · `30m` · `1h59m` · `2d3h`.
 pub(crate) fn duration(secs: u64) -> String {
     let parts = [
@@ -254,5 +281,33 @@ mod tests {
         );
         // 시계를 읽지 못한 경우(가장 먼 미래)에는 만료로 보인다.
         assert!(with_expiry_note("allow nlx rdp until=10", u64::MAX).ends_with("# expired"));
+    }
+
+    #[test]
+    fn relay_lines_separate_the_fixed_line_from_warnings() {
+        use nlink_iroh::RelayState;
+        let url = "https://relay.example/";
+        assert_eq!(relay_line(url, &RelayState::Connecting), None);
+        assert_eq!(
+            relay_line(url, &RelayState::Connected),
+            Some((true, "relay ready https://relay.example/".to_owned()))
+        );
+        let (fixed, denied) =
+            relay_line(url, &RelayState::Denied("bad token".to_owned())).expect("line");
+        assert!(
+            !fixed && denied.contains("refused this device: bad token ("),
+            "{denied}"
+        );
+        let (_, bare) = relay_line(url, &RelayState::Denied(String::new())).expect("line");
+        assert!(
+            bare.contains("refused this device (check net.relay_token"),
+            "{bare}"
+        );
+        let (fixed, failed) =
+            relay_line(url, &RelayState::Failed("timeout".to_owned())).expect("line");
+        assert!(
+            !fixed && failed.ends_with("(retrying): timeout"),
+            "{failed}"
+        );
     }
 }

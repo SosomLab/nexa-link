@@ -21,6 +21,7 @@ use iroh::endpoint::{
 };
 use iroh::{
     Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr,
+    Watcher as _,
 };
 use nlink_core::id::PeerId;
 use nlink_core::policy::{Congestion, DatagramGuard, PathState};
@@ -103,7 +104,68 @@ pub struct IrohTransport {
     datagram_guard: DatagramGuard,
 }
 
+/// 릴레이 하나와의 연결 상태.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RelayState {
+    /// 아직 붙는 중이다(실패한 적 없음).
+    Connecting,
+    /// 붙었다 — 이 릴레이로 상대가 이 기기를 찾을 수 있다.
+    Connected,
+    /// 릴레이가 이 기기를 받아 주지 않았다(토큰 · 허용 목록). 다시 해도 같은 결과이므로 사용자가 고쳐야
+    /// 한다. 글은 릴레이가 알려 준 까닭(없을 수 있다).
+    Denied(String),
+    /// 그 밖의 까닭으로 붙지 못했다(다시 시도하는 중). 글은 사람이 읽을 오류.
+    Failed(String),
+}
+
+/// 릴레이 하나의 상태 보고.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayReport {
+    /// 릴레이 URL.
+    pub url: String,
+    /// 지금 상태.
+    pub state: RelayState,
+}
+
 impl IrohTransport {
+    /// 릴레이 연결 상태를 지켜본다 — 지금 상태로 한 번, 그 뒤로는 바뀔 때마다 `on_change`를 부른다
+    /// (주기적으로 깨어나지 않는다). 돌려준 future를 버리면 멈춘다. 릴레이를 쓰지 않으면 빈 목록으로
+    /// 한 번 부르고 기다리기만 한다.
+    ///
+    /// "홈 릴레이 주소가 있다"([`Transport::local_addr`]의 `relay`)는 붙었다는 뜻이 **아니다** — 릴레이가
+    /// 거절해도 주소는 나온다. 붙었는지는 이것으로 본다.
+    pub fn watch_relays(
+        &self,
+        mut on_change: impl FnMut(&[RelayReport]) + Send + 'static,
+    ) -> impl Future<Output = ()> + Send + 'static {
+        let mut watcher = self.ep.home_relay_status();
+        async move {
+            let mut value = watcher.get();
+            loop {
+                let reports: Vec<RelayReport> = value
+                    .iter()
+                    .map(|status| RelayReport {
+                        url: status.url().to_string(),
+                        state: if status.is_connected() {
+                            RelayState::Connected
+                        } else if let Some(reason) = status.auth_denied_reason() {
+                            RelayState::Denied(reason.to_owned())
+                        } else if let Some(error) = status.last_error() {
+                            RelayState::Failed(error.to_string())
+                        } else {
+                            RelayState::Connecting
+                        },
+                    })
+                    .collect();
+                on_change(&reports);
+                match watcher.updated().await {
+                    Ok(next) => value = next,
+                    Err(_) => return,
+                }
+            }
+        }
+    }
+
     /// 주어진 비밀키 · 선택으로 끝점을 묶는다.
     pub async fn bind(secret: [u8; 32], opts: BindOptions) -> TransportResult<Self> {
         Self::bind_inner(secret, opts, false).await

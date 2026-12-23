@@ -1,6 +1,6 @@
 //! 명령 실행 — 전송 어댑터와 에이전트 런타임을 잇는다.
 //!
-//! 표준 출력 = 다른 프로그램이 읽는 고정 줄(`id` · `listen` · `ready` · `forward` · `path`),
+//! 표준 출력 = 다른 프로그램이 읽는 고정 줄(`id` · `listen` · `ready` · `relay ready` · `forward` · `path`),
 //! 표준 오류 = 사람이 읽는 기록. 둘 다 영어.
 
 use std::path::Path;
@@ -109,6 +109,51 @@ pub(crate) fn config(home_dir: &Path, common: &Common) -> Result<(), String> {
     // 비밀 값(릴레이 토큰)은 가려서 보여 준다.
     print!("{}", settings.to_display_text());
     Ok(())
+}
+
+/// 이 시간 안에 어느 릴레이에도 붙지 못하면 한 번 경고한다(시험용 릴레이에서는 약 3초에 붙는다).
+/// 닿지 않는 릴레이는 상태 보고에 아예 나타나지 않으므로(홈 릴레이를 고르지 못한다) 시간으로 알아챈다.
+const RELAY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// 릴레이에 붙었는지 · 거절됐는지를 알린다(상태가 바뀔 때만 · 주기적으로 깨어나지 않는다).
+/// 붙으면 고정 줄 `relay ready <url>`, 붙지 못하면 표준 오류에 경고. 런타임 안에서 불러야 한다.
+fn announce_relays(transport: &IrohTransport, settings: &Settings, stdout_is_data: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    if settings.relay.is_empty() {
+        return;
+    }
+    // 무언가 알렸는가(붙었다 · 거절됐다 · 오류) — 알린 것이 없을 때만 시간 경고를 낸다.
+    let said = Arc::new(AtomicBool::new(false));
+    let mut last: Vec<(String, std::mem::Discriminant<nlink_iroh::RelayState>)> = Vec::new();
+    let told = Arc::clone(&said);
+    tokio::spawn(transport.watch_relays(move |reports| {
+        let now: Vec<_> = reports
+            .iter()
+            .map(|r| (r.url.clone(), std::mem::discriminant(&r.state)))
+            .collect();
+        for (report, key) in reports.iter().zip(&now) {
+            if last.contains(key) {
+                continue;
+            }
+            match hint::relay_line(&report.url, &report.state) {
+                Some((true, line)) if !stdout_is_data => println!("{line}"),
+                Some((_, line)) => eprintln!("{line}"),
+                None => continue,
+            }
+            told.store(true, Ordering::Relaxed);
+        }
+        last = now;
+    }));
+    let urls = settings.relay.join(", ");
+    tokio::spawn(async move {
+        tokio::time::sleep(RELAY_WAIT).await;
+        if !said.load(Ordering::Relaxed) {
+            eprintln!(
+                "warning: no relay connected after {}s ({urls}); peers cannot find this device through a relay until one connects (still trying)",
+                RELAY_WAIT.as_secs()
+            );
+        }
+    });
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime, String> {
@@ -372,6 +417,7 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
     };
     runtime()?.block_on(async {
         let transport = Arc::new(endpoint(home_dir, &settings).await?);
+        announce_relays(&transport, &settings, false);
         println!("id {}", transport.local_id());
         for addr in transport.local_addr().direct {
             println!("listen {addr}");
@@ -445,6 +491,7 @@ pub(crate) fn connect(
     };
     runtime()?.block_on(async {
         let transport = endpoint(home_dir, &settings).await?;
+        announce_relays(&transport, &settings, false);
         let target = PeerAddr {
             id: peer,
             relay: settings.relay.first().cloned(),
@@ -556,6 +603,7 @@ pub(crate) fn proxy(
     let rt = runtime()?;
     let result = rt.block_on(async {
         let transport = endpoint(home_dir, &settings).await?;
+        announce_relays(&transport, &settings, true);
         let target = PeerAddr {
             id: peer,
             relay: settings.relay.first().cloned(),

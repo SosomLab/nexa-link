@@ -13,7 +13,7 @@ use nlink_core::policy::{DatagramGuard, PathState};
 use nlink_core::transport::{
     Connection, DatagramError, PeerAddr, RecvStream, SendStream, Transport,
 };
-use nlink_iroh::{generate_secret, BindOptions, IrohConnection, IrohTransport};
+use nlink_iroh::{generate_secret, BindOptions, IrohConnection, IrohTransport, RelayState};
 use tokio::time::timeout;
 
 const LIMIT: Duration = Duration::from_secs(60);
@@ -206,6 +206,24 @@ async fn peers_meet_through_relay_then_talk_directly() {
     .expect("test timed out");
 }
 
+/// 릴레이 상태가 "붙는 중"을 벗어날 때까지 기다려 그 상태를 돌려준다.
+async fn relay_state(t: &IrohTransport) -> RelayState {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let watch = tokio::spawn(t.watch_relays(move |reports| {
+        if let Some(r) = reports.first() {
+            let _ = tx.send(r.state.clone());
+        }
+    }));
+    let state = loop {
+        match rx.recv().await.expect("watch ended") {
+            RelayState::Connecting => {}
+            settled => break settled,
+        }
+    };
+    watch.abort();
+    state
+}
+
 /// 토큰을 가진 쪽만 받는 릴레이(시험용 접근 제어).
 #[derive(Debug)]
 struct TokenOnly(&'static str);
@@ -256,8 +274,16 @@ async fn relay_token_admits_holders_and_keeps_others_out() {
                 !matches!(got, Ok(Ok(_))),
                 "token {token:?} must not reach the peer through the relay"
             );
+            // 릴레이가 거절했다는 것이 상태로 보인다 — `expose` · `connect`의 경고가 이 신호를 쓴다.
+            // (홈 릴레이 주소는 거절돼도 나오므로 신호가 못 된다.)
+            assert!(
+                matches!(relay_state(&outsider).await, RelayState::Denied(_)),
+                "token {token:?}: the relay's refusal must be reported"
+            );
             outsider.close().await;
         }
+
+        assert_eq!(relay_state(&b).await, RelayState::Connected);
 
         // 토큰이 맞으면 만난다.
         let a = bind(Some("good-token")).await.unwrap();
