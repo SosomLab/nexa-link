@@ -313,6 +313,21 @@ fn run_config(home: &TempHome, extra: &[&str]) -> std::process::Output {
         .expect("run config")
 }
 
+/// `relay-id`는 같은 기기 ID를 릴레이 서버가 받는 표기(64자리 소문자 16진)로 낸다.
+#[test]
+fn relay_id_prints_the_same_key_in_the_relay_servers_form() {
+    let home = TempHome::new("rid");
+    let own = agent_id(&home);
+    let mine = run_ok(&["relay-id", "--home", home.path()]);
+    let by_id = run_ok(&["relay-id", &own]);
+    assert_eq!(mine, by_id);
+    let text = mine.trim();
+    assert_eq!(text.len(), 64, "{text}");
+    assert!(text
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+}
+
 /// `config`는 릴레이 토큰을 보여 주지 않는다.
 #[test]
 fn config_never_prints_the_relay_token() {

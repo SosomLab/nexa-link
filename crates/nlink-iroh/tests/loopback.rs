@@ -366,3 +366,17 @@ async fn relay_token_is_refused_with_a_plain_http_relay() {
         .expect_err("must be refused");
     assert!(err.to_string().contains("https"), "{err}");
 }
+
+/// 릴레이 표기는 iroh가 끝점 ID를 글로 쓰는 방식과 같아야 한다(릴레이 서버 설정이 그 글을 읽는다).
+#[tokio::test]
+async fn relay_id_matches_what_iroh_prints_for_the_endpoint() {
+    let secret = generate_secret();
+    let id = nlink_iroh::peer_id_of(&secret);
+    let text = nlink_iroh::relay_id_of(&id).expect("valid key");
+    let key: iroh::PublicKey = text.parse().expect("iroh must read it back");
+    assert_eq!(key.as_bytes(), id.as_bytes());
+    assert_eq!(
+        text,
+        iroh::SecretKey::from_bytes(&secret).public().to_string()
+    );
+}

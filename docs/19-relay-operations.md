@@ -209,7 +209,7 @@ nexa-link connect <peer-id> rdp --relay https://relay.example
 
 | 수단 | 지금 | 근거 |
 | --- | --- | --- |
-| ID 허용 목록 | **코드 변경 없이 사용 가능** — 단 표기 변환 필요 | Nexa Link 기기 ID는 iroh 공개 키와 같은 32바이트다(`crates/nlink-iroh/src/lib.rs`의 `local_id` = `PeerId::from_bytes(*self.ep.id().as_bytes())`). 그러나 사용자에게 보이는 표기는 `nl` 접두 + 자체 인코딩 + 검사 문자(`crates/nlink-core/src/id.rs`)이고, 릴레이 설정은 iroh `PublicKey`의 문자열(`decode_base32_hex` — iroh-base `src/key.rs`)을 받는다 → **변환해 출력하는 명령이 없다** |
+| ID 허용 목록 | **코드 변경 없이 사용 가능** — 단 표기 변환 필요 | Nexa Link 기기 ID는 iroh 공개 키와 같은 32바이트다(`crates/nlink-iroh/src/lib.rs`의 `local_id` = `PeerId::from_bytes(*self.ep.id().as_bytes())`). 그러나 사용자에게 보이는 표기는 `nl` 접두 + 자체 인코딩 + 검사 문자(`crates/nlink-core/src/id.rs`)이고, 릴레이 설정은 iroh `PublicKey`의 문자열(`decode_base32_hex` — iroh-base `src/key.rs`)을 받는다 → 변환은 `nexa-link relay-id [<peer-id>]`(12-24 추가 · iroh가 끝점 ID를 쓰는 글과 같음을 시험으로 고정) |
 | 공유 토큰 | **지원**(12-24) — `settings.conf`의 `net.relay_token=<토큰>` | 어댑터가 `RelayMode::Custom(RelayMap::from_iter(urls).with_auth_token(…))`로 넘긴다(`crates/nlink-iroh/src/lib.rs` `bind_inner`) · 릴레이 URL에 `http://`가 섞이면 거절 · `config` 출력은 `<hidden>` · 명령줄 옵션은 두지 않았다(프로세스 목록에 보인다) · 시험 = `tests/relay.rs`의 토큰 릴레이(맞는 토큰만 만남) |
 | HTTP 콜아웃 | 클라이언트 쪽 변경 불필요(서버가 ID로 묻는다) | 콜아웃 서비스는 우리가 만들지 않았다 |
 
@@ -218,7 +218,7 @@ nexa-link connect <peer-id> rdp --relay https://relay.example
 - `RelayMap::with_auth_token(token)` / `RelayConfig::with_auth_token(token)`(iroh-relay 1.7.0 `src/relay_map.rs`) — 네이티브에서는 WebSocket 업그레이드 요청의 `Authorization: Bearer` 헤더로 보낸다.
 - 어댑터: `BindOptions`에 `relay_token: Option<String>`을 더하고 `RelayMode::custom(urls)` 대신 `RelayMode::Custom(RelayMap::from_iter(urls).with_auth_token(t))`(`RelayMap::from_iter`가 `RelayUrl`을 받는 것은 iroh 1.7.0 `RelayMode::custom` 구현이 같은 호출을 쓰는 것으로 확인).
 - wrapper: 설정 키 하나(예: `net.relay_token` · DR-15 "기법 하나 = 키 하나") + 설정 레지스트리 등재 + 시험 1개 이상. 토큰은 비밀이므로 `nexa-link config` 출력 · 로그에 찍지 않는다 · 토큰이 있는데 릴레이 URL이 `http://`면 거부(평문 유출 방지).
-- 운영 편의: 기기 ID를 iroh EndpointId 표기로 내는 명령(예: `nexa-link id --relay-form`) — 허용 목록 운영에 필요.
+- 운영 편의: 기기 ID를 릴레이 표기로 내는 명령 = `nexa-link relay-id [<peer-id>]`(구현됨) — 허용 목록 운영에 쓴다.
 
 ### 5-3. 공개 릴레이가 되는 위험과 완화
 
@@ -256,7 +256,7 @@ nexa-link connect <peer-id> rdp --relay https://relay.example
 - [ ] 접속당 서버 메모리 · 동시 접속 상한 실측 → §2-3 추정 대체
 - [ ] 클라이언트당 수신 속도 제한 값 결정(연결 시간이 늘지 않는 최소값 실측)
 - [x] Nexa Link 토큰 지원 — `net.relay_token`(12-24 · journal §25) · 남은 것 = 실제 릴레이의 `access.shared_token`과 맞물려 확인
-- [ ] 기기 ID → iroh EndpointId 표기 변환 출력(허용 목록 운영용)
+- [x] 기기 ID → 릴레이 표기 출력 — `nexa-link relay-id [<peer-id>]`(12-24 · 64자리 소문자 16진 · journal §26)
 - [ ] QAD 서버 유무가 Nexa Link(`presets::Minimal`) 연결에 주는 영향 확인
 - [ ] 접근 제어가 QAD에도 걸리는지 · 설정 재적재 없이 허용 목록을 바꿀 수 있는지 확인
 - [ ] SIGTERM 종료 동작 · `/healthz` 응답 형식 · 로그에 남는 개인 정보 확인

@@ -86,6 +86,13 @@ pub fn generate_secret() -> [u8; 32] {
 pub fn peer_id_of(secret: &[u8; 32]) -> PeerId {
     PeerId::from_bytes(*SecretKey::from_bytes(secret).public().as_bytes())
 }
+/// 기기 ID를 **릴레이 서버 설정이 받는 표기**(iroh의 끝점 ID 글)로 바꾼다 — 릴레이의 허용 · 차단
+/// 목록에 적을 때 쓴다. 공개키로 쓸 수 없는 32바이트면 `None`.
+pub fn relay_id_of(id: &PeerId) -> Option<String> {
+    PublicKey::from_bytes(id.as_bytes())
+        .ok()
+        .map(|key| key.to_string())
+}
 
 /// iroh 끝점 — [`Transport`] 구현.
 #[derive(Debug, Clone)]

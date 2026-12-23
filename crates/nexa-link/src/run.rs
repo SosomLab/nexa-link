@@ -183,7 +183,22 @@ async fn until_signal<T>(
 
 /// `id` — 이 기기의 ID를 보여 준다(없으면 신원을 만든다).
 pub(crate) fn id(home_dir: &Path) -> Result<(), String> {
-    println!("{}", nlink_iroh::peer_id_of(&identity(home_dir)?));
+    println!("{}", id_of(home_dir)?);
+    Ok(())
+}
+
+/// 이 기기의 ID.
+pub(crate) fn id_of(home_dir: &Path) -> Result<PeerId, String> {
+    Ok(nlink_iroh::peer_id_of(&identity(home_dir)?))
+}
+
+/// `relay-id` — 기기 ID를 릴레이 서버의 허용 · 차단 목록이 받는 표기로 출력한다.
+// 깔때기 하나로 쓰려고 값으로 받는다(`and_then`에 그대로 넘긴다).
+#[allow(clippy::needless_pass_by_value)]
+pub(crate) fn relay_id(peer: PeerId) -> Result<(), String> {
+    let text = nlink_iroh::relay_id_of(&peer)
+        .ok_or("this device ID is not a valid public key, so a relay cannot list it")?;
+    println!("{text}");
     Ok(())
 }
 

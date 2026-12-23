@@ -22,7 +22,10 @@ Usage:
   nexa-link ssh-config <peer-id> [<service>] [--name <alias>] [--addr <ip:port>]...
             (prints a block for ~/.ssh/config; it does not edit the file; <service> defaults to ssh,
        use tcp:<port> when the peer's SSH server listens on another port)
+    nexa-link relay-id [<peer-id>]
+      (prints a device ID in the form a relay server's allow list takes; this device when omitted)
   nexa-link autostart
+
       (prints how to start 'expose' when you log in on this OS; it does not install anything)
 
 Common options:
@@ -66,6 +69,11 @@ pub(crate) enum Command {
     },
     /// 허용 목록 파일을 보여 준다.
     Allowed(Common),
+    /// 기기 ID를 릴레이 서버 설정이 받는 표기로 출력한다(`peer`가 없으면 이 기기).
+    RelayId {
+        common: Common,
+        peer: Option<PeerId>,
+    },
     Expose {
         common: Common,
         allow: AccessList,
@@ -219,6 +227,18 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                 services: Vec::new(),
             })
         }
+        ["relay-id"] => {
+            no_extra("relay-id")?;
+            Ok(Command::RelayId { common, peer: None })
+        }
+        ["relay-id", peer] => {
+            no_extra("relay-id")?;
+            let peer = peer.parse().map_err(|e| format!("peer id: {e}"))?;
+            Ok(Command::RelayId {
+                common,
+                peer: Some(peer),
+            })
+        }
         ["allowed"] => {
             no_extra("allowed")?;
             Ok(Command::Allowed(common))
@@ -276,6 +296,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                 *cmd,
                 "id" | "config"
                     | "autostart"
+                    | "relay-id"
                     | "allow"
                     | "revoke"
                     | "allowed"
@@ -520,6 +541,20 @@ mod tests {
         ));
         assert!(parse(&["autostart", "rdp"]).is_err());
         assert!(parse(&["autostart", "--port", "1"]).is_err());
+    }
+    #[test]
+    fn relay_id_takes_an_optional_peer() {
+        let a = PeerId::from_bytes([7; 32]).to_string();
+        assert!(matches!(
+            parse(&["relay-id"]),
+            Ok(Command::RelayId { peer: None, .. })
+        ));
+        assert!(matches!(
+            parse(&["relay-id", &a]),
+            Ok(Command::RelayId { peer: Some(p), .. }) if p == PeerId::from_bytes([7; 32])
+        ));
+        assert!(parse(&["relay-id", "not-an-id"]).is_err());
+        assert!(parse(&["relay-id", &a, "extra"]).is_err());
     }
 
     #[test]
