@@ -21,7 +21,7 @@ use iroh::endpoint::{
 };
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, RelayUrl, SecretKey, TransportAddr};
 use nlink_core::id::PeerId;
-use nlink_core::policy::{DatagramGuard, PathState};
+use nlink_core::policy::{Congestion, DatagramGuard, PathState};
 use nlink_core::transport::{
     Connection, DatagramError, PeerAddr, RecvStream, SendStream, Transport, TransportError,
     TransportErrorKind, TransportResult,
@@ -63,6 +63,8 @@ pub struct BindOptions {
     /// 연결 하나가 "보냈지만 아직 확인받지 못한" 채로 둘 수 있는 양의 상한(바이트). `None`이면
     /// 라이브러리 기본(10 MB).
     pub send_window: Option<u64>,
+    /// 혼잡 제어 방식([`Congestion`]). 기본은 전송 기본값(noq: CUBIC).
+    pub congestion: Congestion,
 }
 
 /// 새 32바이트 비밀키를 만든다(운영체제 난수). 저장은 호출자 몫이다.
@@ -127,6 +129,7 @@ impl IrohTransport {
             || opts.initial_mtu.is_some()
             || opts.stream_receive_window.is_some()
             || opts.send_window.is_some()
+            || opts.congestion != Congestion::TransportDefault
         {
             // iroh 기본 전송 설정(홀펀칭 · 멀티패스용 조정 포함)에서 시작해 준 값만 바꾼다.
             let mut cfg = QuicTransportConfig::builder();
@@ -141,6 +144,22 @@ impl IrohTransport {
             }
             if let Some(window) = opts.send_window {
                 cfg = cfg.send_window(window);
+            }
+            {
+                use noq_proto::congestion::{Bbr3Config, CubicConfig, NewRenoConfig};
+                use std::sync::Arc;
+                cfg = match opts.congestion {
+                    Congestion::TransportDefault => cfg,
+                    Congestion::Cubic => {
+                        cfg.congestion_controller_factory(Arc::new(CubicConfig::default()))
+                    }
+                    Congestion::NewReno => {
+                        cfg.congestion_controller_factory(Arc::new(NewRenoConfig::default()))
+                    }
+                    Congestion::Bbr => {
+                        cfg.congestion_controller_factory(Arc::new(Bbr3Config::default()))
+                    }
+                };
             }
             builder = builder.transport_config(cfg.build());
         }

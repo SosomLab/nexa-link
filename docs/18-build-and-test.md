@@ -147,8 +147,22 @@ scripts/tmp-clean.sh --apply   # 실제로 지운다
 | 12-24 | 중계 버퍼 비교 `relay.buf_bytes` 4K · 16K · 64K · 256K | 처리량 409 · 453 · 432 · 461 Mbps(차이는 잡음 수준) · 상주 16.0 → 20.7 MB · 256K에서 최대 지연 23ms 튐 → **16K 유지** | [journal §9](journal/2026-12-24.md) |
 | 12-24 | 릴레이 구성(시험용 릴레이 · loopback) — `tests/relay.rs` | 릴레이 주소만으로 연결 1.05초(같은 프로세스 두 번째 35~40ms) · 직접 경로까지 +6ms · 양방향 8 MiB 전송 중 릴레이 경로 0바이트 · 연결 준비 11~16 KB · 유휴 5초에 30바이트 · UDP는 `strict`에서 막히고 `selected`에서 1236바이트 왕복 | [journal §13 · §14](journal/2026-12-24.md) |
 | 12-24 | 부하 중의 작은 왕복(같은 터널 · 64바이트) | 20 Mbps 부하 중 203~216µs(유휴와 같음) · 포화 중 23~25ms(스트림 창 1.25 MB) → 512 KiB 11.8~12.8ms · 256 KiB 8.7ms · 64 KiB 4.6ms · 우선순위 효과 없음 · 부하 뒤 상주 18~20.6 → 11.5 MB(512 KiB) → **기본 512 KiB** | [journal §16](journal/2026-12-24.md) |
+| 12-24 | 망 흉내 `scripts/netem.sh`(왕복 50ms · 50 Mbps) — 혼잡 제어 비교 | CUBIC 46 Mbps · 대량 전송 중 작은 왕복 초과분 +38ms / NewReno 46 · +27ms / BBR 35 · +1.5ms · 손실 1%: 2 · 2 · 7 Mbps · 스트림 창 128 KiB는 +1.3ms지만 18 Mbps → **기본 BBR** | [journal §17](journal/2026-12-24.md) |
 
-## 8. 예정
+## 8. 측정 흐름 — `scripts/measure.sh` · `scripts/netem.sh`
 
-- **예산 게이트(M4)** — [00 §6](00-product-scope.md)의 품질 예산(실행 파일 크기 · 유휴 상주 메모리 · 유휴 CPU · 추가 지연 · 처리량)을 측정 흐름으로 재고 수치를 확정한 뒤 게이트 단계로 넣는다([TODO](TODO.md) T-28 · T-32). 그 전까지 `full`의 `release-size`는 보고만 한다.
-- 전송 어댑터 크레이트가 들어오면 그 크레이트는 교차 clippy에 넣지 않는다(§3-3) — CI 3-OS 실행이 맡는다.
+둘 다 격리 홈 · loopback · 내가 띄운 프로세스만 끝낸다. 판정 줄 하나로만 판정한다. 설정값 비교는 `NLINK_MEASURE_SETTINGS="키=값;키=값"`, 다른 실행 파일은 `NLINK_MEASURE_BIN`.
+
+| 스크립트 | 재는 것 | 판정 줄 | 산출물 |
+| --- | --- | --- | --- |
+| `scripts/measure.sh` | 망 지연이 없는 loopback — 터널 **자신의** 비용(더해진 왕복 지연 · 처리량 · 상주 · 크기 · 부하 중의 작은 왕복) → `scripts/budget.conf` 예산과 대조 | `★ MEASURE OK` | `target/measure/<시각>/summary.txt` |
+| `scripts/netem.sh [--delay-ms N] [--mbps F] [--loss-pct F] …` | 지연 · 손실 · 대역 제한이 있는 경로 — 유휴 왕복 · 대량 처리량 · **대량 전송 중의 작은 왕복** | `★ NETEM OK` | `target/netem/<시각>/summary.txt` |
+
+**예산**(`scripts/budget.conf` · 형식 `<이름> <max|min> <값>`): 넘으면 `★ MEASURE 실패: budget <이름들>`. 항목마다 `budget <이름> <값> <max|min> <한도> ok|OVER` 줄이 남는다. 일부러 벗어나 볼 때(빌드 옵션 · 설정값 비교)는 `NLINK_MEASURE_NO_BUDGET=1`. 예산을 늘릴 때는 까닭을 journal에 남긴다.
+
+**망 흉내**(`scripts/lib/netem.py`): 두 끝점 사이에 끼는 UDP 중계 — 한 방향 지연 · 흔들림 · 무작위 손실 · 대역(병목 + 대기열 길이). 관리자 권한이나 OS 설정 변경 없이 돈다. 끝점이 이 도구를 건너뛰어 직접 붙지 못하게 **접속 측은 IPv4(127.0.0.1), 제공 측은 IPv6(::1)에만 묶는다**(서로의 주소로는 보낼 수 없다). 한계: 인터프리터 속도 때문에 수십 Mbps 이하에서만 쓴다(그 이상은 도구가 병목) · 유휴 왕복에 도구 자신의 몫 약 2ms가 얹힌다 · 실제 NAT · 무선 구간의 몰아치는 손실은 흉내 내지 못한다(실제 망 = R-3 · R-7).
+
+## 9. 예정
+
+- 망 흉내 결과를 게이트에 넣을지 — 값이 실행마다 흔들려(특히 99분위) 지금은 비교 도구로만 쓴다.
+- 전송 어댑터 크레이트는 교차 clippy에 넣지 않는다(§3-3) — CI 3-OS 실행이 맡는다.

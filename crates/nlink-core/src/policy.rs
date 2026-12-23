@@ -144,6 +144,22 @@ pub enum DatagramGuard {
     Selected,
 }
 
+/// 혼잡 제어 방식(A-5) — 보내는 속도를 무엇으로 정하는가.
+///
+/// 전송이 그 방식을 갖고 있지 않으면 전송 기본값으로 돈다(동작의 옳고 그름과는 무관 · 성능만 다르다).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Congestion {
+    /// 전송의 기본값을 그대로 쓴다.
+    #[default]
+    TransportDefault,
+    /// 손실 기반(CUBIC) — 손실이 날 때까지 늘린다. 병목 대기열을 채우는 경향이 있다.
+    Cubic,
+    /// 손실 기반(NewReno) — CUBIC보다 느리게 늘린다.
+    NewReno,
+    /// 대역 · 지연 추정 기반(BBR) — 병목 대기열을 덜 채우는 쪽을 노린다.
+    Bbr,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

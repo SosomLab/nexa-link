@@ -10,7 +10,8 @@ OS 기본 원격 프로그램은 스스로 홀펀칭을 할 수 없으므로 **�
 
 - 영어 한 줄: *Peer-to-peer tunnel for RDP, Screen Sharing, SSH, and PowerShell. No port forwarding or VPN required.*
 - 조직: **SosomLab** · 개발자: Sangyong Bae · 저장소 `git@kiros33.github.com:SosomLab/nexa-link.git`(SSH 별칭 · 형제 저장소도 같은 형식) · 라이선스 **PolyForm Noncommercial 1.0.0**([LICENSE.md](LICENSE.md) · [한글본](LICENSE.ko.md))
-- 현 단계: 저장소 초기화 · 규칙 · 제품 정의 · 라이선스 정리됨(2026-12-24). **설계 진행 중**(개발 범위 · 적용 기술 · 서비스 범위 정리 → 그 뒤 스캐폴딩 · push) · 스택 · 시제품 착수는 미정(§2 아래 "확정 대기"). 현황의 원본은 `docs/STATUS.md`(첫 커밋에서 최소 틀로 함께 생성 — [16 §6](docs/16-doc-git-conventions.md) 체크리스트).
+- 현 단계(2026-12-24 밤 기준 · 원본 = [docs/STATUS.md](docs/STATUS.md)): **명령줄 터널이 동작한다** — `expose` ↔ `connect`(TCP: rdp · vnc · ssh · tcp:N / UDP: rdp · vnc · udp:N) · `proxy`(실제 `ssh`의 ProxyCommand) · 허용 목록(`allow` · `revoke` · `allowed` — 실행 중 반영 · 회수하면 열린 세션도 끊김) · 설정 파일(`config`). 마일스톤 M0~M3 완료 · M4(속도) 진행([docs/MILESTONES.md](docs/MILESTONES.md)). 아직 없는 것 = 서비스 상주 · 제어 통로(M5) · 실제 릴레이 운영과 2대 PC 실측(R-1~R-8) · UI(M8).
+- 구조: `crates/nlink-core`(의존 0 · 도메인 + 전송 포트) · `nlink-agent`(tokio · 중계기 · 터널 흐름 · 설정) · `nlink-iroh`(전송 어댑터 · iroh =1.7.0) · `nexa-link`(실행 파일 · CLI). 게이트 = `bash scripts/gate.sh [quick|full]`(판정 줄 `★ GATE OK`) · 측정 = `scripts/measure.sh`(예산 `scripts/budget.conf`) · `scripts/netem.sh`(망 흉내) — [docs/18](docs/18-build-and-test.md).
 
 ## 2. 확정 결정 (요약 — 전문 [docs/10](docs/10-decision-record.md))
 
@@ -33,7 +34,7 @@ OS 기본 원격 프로그램은 스스로 홀펀칭을 할 수 없으므로 **�
 | DR-6 | **개발 방식 = 스크립트 우선 · 입출력 토큰 최소** · 조사 · 문서는 에이전트(심도 작업이 아니면 Opus)(사용자 확정 2026-12-24) |
 | DR-4 | **경로 정책** — 기본 개발 · 테스트는 `direct-only`(원격 데이터는 PC 간 직접 경로로만 · 없으면 연결 안 함) · `limited`(속도 제한 릴레이)는 설계에서 확장 지점으로만 고려(사용자 확정 2026-12-24) |
 
-**확정 대기**(조사 제안만 있음 · [docs/10 §2](docs/10-decision-record.md)): 기술 스택(Rust + `iroh` 제안) · 0단계 시제품 착수 · **자체 화면 프로토콜을 범위에 넣을지**(권장 = 터널 먼저).
+**확정 대기**([docs/10 §2](docs/10-decision-record.md) — 권장안으로 진행 중): 기술 스택(Rust + `iroh` — 구현 · 실측까지 이 안으로 진행됨) · **자체 화면 프로토콜을 범위에 넣을지**(권장 = 터널 먼저) · **릴레이 구성에서 UDP를 살릴지**(`udp.direct_guard` 기본 `strict` → `selected` 권고) · 예산 수치(`scripts/budget.conf` 잠정값).
 규칙 차용에서 **세 저장소가 서로 달라 이 저장소 값을 정한 것**은 [15 §6](docs/15-dev-methodology.md) 표(사용자 확정 전까지 보수적 값).
 
 ## 3. 작업 규약 (요지 · 원문 = 링크)

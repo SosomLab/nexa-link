@@ -10,7 +10,7 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use nlink_core::policy::{DatagramGuard, PathPolicy, PathTimers};
+use nlink_core::policy::{Congestion, DatagramGuard, PathPolicy, PathTimers};
 
 use crate::relay::RelayConfig;
 use crate::tunnel::TunnelConfig;
@@ -60,6 +60,8 @@ pub const KEY_NET_INITIAL_MTU: &str = "net.initial_mtu";
 pub const KEY_STREAM_WINDOW: &str = "quic.stream_window_bytes";
 /// 연결 하나의 송신 창 바이트(0 = 전송 기본값).
 pub const KEY_SEND_WINDOW: &str = "quic.send_window_bytes";
+/// 혼잡 제어 방식.
+pub const KEY_CONGESTION: &str = "quic.congestion";
 
 /// 모든 설정 키 — 파일 출력 순서이기도 하다.
 pub const KEYS: &[KeyInfo] = &[
@@ -122,6 +124,11 @@ pub const KEYS: &[KeyInfo] = &[
         accepts: "0 | 16384..=134217728",
         about: "per-connection limit on sent but unacknowledged bytes (0 = transport default, 10 MB)",
     },
+        KeyInfo {
+        key: KEY_CONGESTION,
+        accepts: "default | cubic | newreno | bbr",
+        about: "congestion control: default is the transport's own choice (cubic); cubic and newreno grow until packets are lost and tend to fill the bottleneck queue; bbr estimates bandwidth and delay and aims to keep that queue short",
+    },
     KeyInfo {
         key: KEY_NET_BIND,
         accepts: "comma-separated ip:port list (empty = any address, any port)",
@@ -165,6 +172,8 @@ pub struct Settings {
     pub stream_window_bytes: Option<u32>,
     /// 연결 송신 창(없으면 전송 기본값).
     pub send_window_bytes: Option<u64>,
+    /// 혼잡 제어 방식.
+    pub congestion: Congestion,
     /// 기본 로컬 포트가 쓰이는 중일 때 시도할 포트 수.
     pub port_tries: u16,
     /// 끝점 로컬 주소.
@@ -193,6 +202,8 @@ impl Default for Settings {
             // docs/journal 2026-12-24 §16).
             stream_window_bytes: Some(524_288),
             send_window_bytes: None,
+            // 대량 전송 중에도 작은 왕복이 덜 밀리는 쪽(A-5 · 실측은 docs/journal 2026-12-24 §17).
+            congestion: Congestion::Bbr,
             port_tries: 10,
             bind: Vec::new(),
             relay: Vec::new(),
@@ -289,6 +300,14 @@ impl Settings {
             KEY_SEND_WINDOW => {
                 window(value, 16_384, 134_217_728_u64).map(|v| self.send_window_bytes = v)
             }
+            KEY_CONGESTION => match value {
+                "default" => Some(Congestion::TransportDefault),
+                "cubic" => Some(Congestion::Cubic),
+                "newreno" => Some(Congestion::NewReno),
+                "bbr" => Some(Congestion::Bbr),
+                _ => None,
+            }
+            .map(|v| self.congestion = v),
             KEY_NET_BIND => list(value)
                 .map(|a| a.parse().ok())
                 .collect::<Option<Vec<_>>>()
@@ -361,6 +380,13 @@ impl Settings {
             KEY_NET_INITIAL_MTU => self.initial_mtu.to_string(),
             KEY_STREAM_WINDOW => self.stream_window_bytes.unwrap_or(0).to_string(),
             KEY_SEND_WINDOW => self.send_window_bytes.unwrap_or(0).to_string(),
+            KEY_CONGESTION => match self.congestion {
+                Congestion::TransportDefault => "default",
+                Congestion::Cubic => "cubic",
+                Congestion::NewReno => "newreno",
+                Congestion::Bbr => "bbr",
+            }
+            .to_owned(),
             KEY_NET_BIND => self
                 .bind
                 .iter()
@@ -437,6 +463,7 @@ mod tests {
             initial_mtu: 1300,
             stream_window_bytes: Some(262_144),
             send_window_bytes: None,
+            congestion: Congestion::Bbr,
             port_tries: 3,
             bind: vec![
                 "127.0.0.1:0".parse().expect("addr"),
