@@ -313,6 +313,24 @@ fn run_config(home: &TempHome, extra: &[&str]) -> std::process::Output {
         .expect("run config")
 }
 
+/// `config`는 릴레이 토큰을 보여 주지 않는다.
+#[test]
+fn config_never_prints_the_relay_token() {
+    let home = TempHome::new("tok");
+    std::fs::create_dir_all(&home.0).expect("mkdir");
+    std::fs::write(
+        home.0.join("settings.conf"),
+        "net.relay=https://relay.example\nnet.relay_token=s3cret-Token\n",
+    )
+    .expect("write settings");
+    let out = run_config(&home, &[]);
+    assert!(out.status.success());
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(!text.contains("s3cret-Token"), "{text}");
+    assert!(text.contains("net.relay_token=<hidden>"), "{text}");
+}
+
 #[test]
 fn settings_file_is_read_overridden_by_flags_and_bad_values_stop_the_program() {
     let home = TempHome::new("s");

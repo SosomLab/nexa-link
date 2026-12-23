@@ -348,3 +348,21 @@ async fn datagram_flood_never_blocks_and_newest_survives() {
     .await
     .expect("test timed out");
 }
+
+/// 릴레이 토큰은 평문(`http://`) 릴레이와 함께 쓸 수 없다 — 묶기 전에 거절한다.
+#[tokio::test]
+async fn relay_token_is_refused_with_a_plain_http_relay() {
+    let opts = BindOptions {
+        relay_urls: vec![
+            "https://relay.example".to_owned(),
+            "http://127.0.0.1:9".to_owned(),
+        ],
+        relay_token: Some("t".to_owned()),
+        bind_addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0))],
+        ..BindOptions::default()
+    };
+    let err = IrohTransport::bind(generate_secret(), opts)
+        .await
+        .expect_err("must be refused");
+    assert!(err.to_string().contains("https"), "{err}");
+}

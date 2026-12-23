@@ -123,7 +123,8 @@ pub(crate) fn config(home_dir: &Path, common: &Common) -> Result<(), String> {
         "# settings file: {}",
         home_dir.join(home::SETTINGS_FILE).display()
     );
-    print!("{}", settings.to_text());
+    // 비밀 값(릴레이 토큰)은 가려서 보여 준다.
+    print!("{}", settings.to_display_text());
     Ok(())
 }
 
@@ -139,6 +140,7 @@ async fn endpoint(home_dir: &Path, settings: &Settings) -> Result<IrohTransport,
     let secret = identity(home_dir)?;
     let opts = BindOptions {
         relay_urls: settings.relay.clone(),
+        relay_token: settings.relay_token.get().map(str::to_owned),
         bind_addrs: settings.bind.clone(),
         datagram_send_buffer: Some(settings.udp_send_buffer_bytes),
         initial_mtu: Some(settings.initial_mtu),

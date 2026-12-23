@@ -19,7 +19,9 @@ use iroh::endpoint::{
     presets, ConnectError, ConnectWithOptsError, ConnectingError, ConnectionError, PathId,
     QuicTransportConfig, ReadError, SendDatagramError, StoppedError, VarInt, WriteError,
 };
-use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, RelayUrl, SecretKey, TransportAddr};
+use iroh::{
+    Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr,
+};
 use nlink_core::id::PeerId;
 use nlink_core::policy::{Congestion, DatagramGuard, PathState};
 use nlink_core::transport::{
@@ -37,6 +39,9 @@ pub struct BindOptions {
     /// 쓸 릴레이 URL(예: `https://relay.example`). 비어 있으면 릴레이 없음(직접 주소만 · 기본).
     /// n0 공용 릴레이는 어떤 경우에도 넣지 않는다.
     pub relay_urls: Vec<String>,
+    /// 릴레이에 보낼 접근 토큰(토큰 가진 쪽만 받는 릴레이용). 릴레이 URL이 전부 `https://`일 때만
+    /// 받는다 — 평문 연결로 토큰을 흘리지 않는다.
+    pub relay_token: Option<String>,
     /// 묶을 UDP 소켓 주소. 비어 있으면 iroh 기본(IPv4 · IPv6 임의 주소 · 임의 포트).
     pub bind_addrs: Vec<SocketAddr>,
     /// 데이터그램 송신 버퍼(바이트 · 대기열의 데이터그램 본문 + 항목당 부대 비용의 합). 가득 차면 새 것을
@@ -123,7 +128,15 @@ impl IrohTransport {
                 let url: RelayUrl = s.parse().map_err(|_| other("relay url does not parse"))?;
                 urls.push(url);
             }
-            RelayMode::custom(urls)
+            match &opts.relay_token {
+                Some(token) => {
+                    if !opts.relay_urls.iter().all(|u| u.starts_with("https://")) {
+                        return Err(other("a relay token needs https relay urls"));
+                    }
+                    RelayMode::Custom(RelayMap::from_iter(urls).with_auth_token(token.as_str()))
+                }
+                None => RelayMode::custom(urls),
+            }
         };
         // Minimal = 빈 설정(주소 찾기 없음 · 릴레이 없음) + 암호 공급자만.
         let mut builder = Endpoint::builder(presets::Minimal)

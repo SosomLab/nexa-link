@@ -56,6 +56,7 @@ pub const KEY_RECONNECT: &str = "connect.reconnect_max_secs";
 pub const KEY_NET_BIND: &str = "net.bind";
 /// 랑데부 릴레이 URL 목록.
 pub const KEY_NET_RELAY: &str = "net.relay";
+pub const KEY_NET_RELAY_TOKEN: &str = "net.relay_token";
 /// 경로 MTU 탐색 전에 쓸 UDP 페이로드 크기.
 pub const KEY_NET_INITIAL_MTU: &str = "net.initial_mtu";
 /// 스트림 하나의 수신 창 바이트(0 = 전송 기본값).
@@ -151,9 +152,47 @@ pub const KEYS: &[KeyInfo] = &[
     KeyInfo {
         key: KEY_NET_RELAY,
         accepts: "comma-separated URL list (empty = none)",
-        about: "rendezvous relays used to find peers; they never carry session data in direct-only",
+                about: "rendezvous relays used to find peers; they never carry session data in direct-only",
+    },
+    KeyInfo {
+        key: KEY_NET_RELAY_TOKEN,
+        accepts: "token of 1 to 256 letters, digits and ._~+/=- (empty = none)",
+        about: "access token sent to the relays (for a relay that admits only token holders); needs https relays; 'config' never prints it",
     },
 ];
+
+/// 비밀 값 — 디버그 출력에 내용이 나오지 않는다.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    /// 값이 있으면 그 값.
+    pub fn get(&self) -> Option<&str> {
+        (!self.0.is_empty()).then_some(self.0.as_str())
+    }
+}
+
+impl core::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(if self.0.is_empty() {
+            "Secret(none)"
+        } else {
+            "Secret(set)"
+        })
+    }
+}
+
+/// `config`가 비밀 값 자리에 보여 주는 글 — 설정 값으로는 받지 않는 글자(`<`)를 써서, 출력을 그대로
+/// 설정 파일에 붙여도 이 글이 토큰이 되지 않는다.
+pub const HIDDEN: &str = "<hidden>";
+
+/// 토큰으로 받는 글자(HTTP Bearer 토큰의 글자 범위).
+fn token_ok(value: &str) -> bool {
+    value.len() <= 256
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._~+/=-".contains(&b))
+}
 
 /// 읽어 낸 설정.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -198,6 +237,8 @@ pub struct Settings {
     pub bind: Vec<SocketAddr>,
     /// 랑데부 릴레이 URL.
     pub relay: Vec<String>,
+    /// 릴레이 접근 토큰(없으면 보내지 않는다).
+    pub relay_token: Secret,
 }
 
 impl Default for Settings {
@@ -227,6 +268,7 @@ impl Default for Settings {
             reconnect_max_secs: 30,
             bind: Vec::new(),
             relay: Vec::new(),
+            relay_token: Secret::default(),
         }
     }
 }
@@ -341,6 +383,9 @@ impl Settings {
                     .all(|u| u.starts_with("https://") || u.starts_with("http://"));
                 fine.then(|| self.relay = urls)
             }
+            KEY_NET_RELAY_TOKEN => {
+                token_ok(value).then(|| self.relay_token = Secret(value.to_owned()))
+            }
             _ => return None,
         };
         Some(ok.is_some())
@@ -418,6 +463,7 @@ impl Settings {
                 .collect::<Vec<_>>()
                 .join(","),
             KEY_NET_RELAY => self.relay.join(","),
+            KEY_NET_RELAY_TOKEN => self.relay_token.0.clone(),
             _ => String::new(),
         }
     }
@@ -435,6 +481,17 @@ impl Settings {
             ));
         }
         out
+    }
+
+    /// 화면에 보여 줄 설정 글 — [`Self::to_text`]와 같되 비밀 값은 [`HIDDEN`]으로 가린다.
+    pub fn to_display_text(&self) -> String {
+        match self.relay_token.get() {
+            Some(token) => self.to_text().replace(
+                &format!("{KEY_NET_RELAY_TOKEN}={token}\n"),
+                &format!("{KEY_NET_RELAY_TOKEN}={HIDDEN}\n"),
+            ),
+            None => self.to_text(),
+        }
     }
 
     /// 터널 설정으로.
@@ -496,6 +553,7 @@ mod tests {
                 "[::1]:7000".parse().expect("addr"),
             ],
             relay: vec!["https://relay.example".to_owned()],
+            relay_token: Secret("tok-1.A.b~c+d/e=".to_owned()),
         };
         for s in [Settings::default(), custom] {
             let text = s.to_text();
@@ -549,6 +607,8 @@ mod tests {
             ),
             ("net.bind=127.0.0.1", 1, KEY_NET_BIND),
             ("net.relay=relay.example", 1, KEY_NET_RELAY),
+            ("net.relay_token=has space", 1, KEY_NET_RELAY_TOKEN),
+            ("net.relay_token=<hidden>", 1, KEY_NET_RELAY_TOKEN),
         ] {
             let got = Settings::from_text(text).expect_err(text);
             assert_eq!((got.line, got.key.as_str()), (line, key), "{text}");
@@ -566,5 +626,20 @@ mod tests {
             (1, 3600, 1_048_576)
         );
         assert!(s.bind.is_empty() && s.relay.is_empty());
+    }
+
+    #[test]
+    fn display_text_hides_the_relay_token_and_cannot_be_read_back_as_one() {
+        let (s, _) = Settings::from_text("net.relay_token=s3cret-Token").expect("parse");
+        assert_eq!(s.relay_token.get(), Some("s3cret-Token"));
+        let shown = s.to_display_text();
+        assert!(!shown.contains("s3cret-Token"), "{shown}");
+        assert!(shown.contains("net.relay_token=<hidden>\n"));
+        assert!(!format!("{s:?}").contains("s3cret-Token"));
+        // 가린 출력을 그대로 설정 파일로 쓰면 토큰이 되지 않고 오류로 멈춘다.
+        assert!(Settings::from_text(&shown).is_err());
+        // 토큰이 없으면 두 출력은 같다.
+        let none = Settings::default();
+        assert_eq!(none.to_display_text(), none.to_text());
     }
 }

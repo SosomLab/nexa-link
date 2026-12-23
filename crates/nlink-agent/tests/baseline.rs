@@ -28,6 +28,7 @@ const REVIEWED_KEYS: &[&str] = &[
     "connect.reconnect_max_secs",
     "net.bind",
     "net.relay",
+    "net.relay_token",
     "net.initial_mtu",
     "quic.stream_window_bytes",
     "quic.send_window_bytes",

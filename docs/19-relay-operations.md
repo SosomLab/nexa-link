@@ -6,9 +6,9 @@
 ## 1. 요지
 
 - **릴레이가 하는 일**: 두 PC가 서로의 주소를 모를 때 공개 키(ID)로 만나게 해 주고, 홀펀칭 협상 패킷을 전해 준다. 선택적으로 QUIC 주소 발견(QAD — "밖에서 보이는 내 주소")을 알려 준다.
-- **하지 않는 일**: direct-only(기본 · DR-4)에서는 **세션 데이터를 나르지 않는다**. 이 PC 실측에서 양방향 8 MiB 전송 중 릴레이 경로 0바이트(§2).
+- **하지 않는 일**: direct-only(기본 · DR-4)에서는 **세션 데이터를 나르지 않는다**. 이 PC 실측에서 양방향 8 MiB 전송 중 릴레이 경로 0~4.3 KB(탐침 패킷으로 추정 · §2).
 - **지금 상태**: 공용 릴레이는 운영하지 않는다. 시험은 iroh `test-utils`의 자체 서명 릴레이(127.0.0.1)로만 했다. 배포 실행 파일은 릴레이의 TLS 인증서를 정상 검증하므로 **공인 인증서를 단 실제 릴레이가 있어야** 실기 확인(R-3 · R-4)을 할 수 있다.
-- **릴레이 접근 토큰은 지금 Nexa Link가 보내지 못한다**(어댑터가 URL 목록만 넘긴다 · §5-2). 릴레이 쪽의 ID 허용 목록(`access.allowlist`)은 Nexa Link 코드 변경 없이 쓸 수 있다(단 ID 표기 변환이 필요).
+- **릴레이 접근 토큰**은 설정 `net.relay_token`으로 보낸다(12-24 추가 · `https` 릴레이에서만 · §5-2). 릴레이 쪽의 ID 허용 목록(`access.allowlist`)도 쓸 수 있다(단 ID 표기 변환이 필요).
 
 ## 2. 릴레이의 역할과 부담 — 실측 수치로
 
@@ -24,7 +24,7 @@
 | 구간 | 한 끝점이 릴레이 경로로 보낸 양 |
 | --- | --- |
 | 연결 준비(핸드셰이크 + 홀펀칭 협상) | 11.4~15.6 KB |
-| 양방향 4 MiB씩 전송 | **0바이트** |
+| 양방향 4 MiB씩 전송 | **0~4.3 KB**(0 · 1452 · 2904 · 4334바이트 — 1452바이트 단위 · 경로 MTU 탐침으로 추정 · 전송량의 0.05% 이하 · journal §25) |
 | 유휴 | 5초에 30바이트(초당 6바이트 · 하루 약 0.5 MB) |
 
 릴레이 서버 자체도 붙어 있는 클라이언트마다 유지 신호를 보낸다 — 소스: iroh-relay 1.7.0 `src/protos/relay.rs`의 `PING_INTERVAL`(15초) + `src/server/client.rs`의 무작위 지연. 이 양은 위 실측에 따로 잡히지 않았다(**미측정**).
@@ -210,10 +210,10 @@ nexa-link connect <peer-id> rdp --relay https://relay.example
 | 수단 | 지금 | 근거 |
 | --- | --- | --- |
 | ID 허용 목록 | **코드 변경 없이 사용 가능** — 단 표기 변환 필요 | Nexa Link 기기 ID는 iroh 공개 키와 같은 32바이트다(`crates/nlink-iroh/src/lib.rs`의 `local_id` = `PeerId::from_bytes(*self.ep.id().as_bytes())`). 그러나 사용자에게 보이는 표기는 `nl` 접두 + 자체 인코딩 + 검사 문자(`crates/nlink-core/src/id.rs`)이고, 릴레이 설정은 iroh `PublicKey`의 문자열(`decode_base32_hex` — iroh-base `src/key.rs`)을 받는다 → **변환해 출력하는 명령이 없다** |
-| 공유 토큰 | **미지원** | 어댑터는 `RelayMode::custom(urls)`로 URL만 넘긴다(`crates/nlink-iroh/src/lib.rs` `bind_inner`). `BindOptions`에 토큰 자리가 없고 설정 키 · 명령줄 옵션도 없다 |
+| 공유 토큰 | **지원**(12-24) — `settings.conf`의 `net.relay_token=<토큰>` | 어댑터가 `RelayMode::Custom(RelayMap::from_iter(urls).with_auth_token(…))`로 넘긴다(`crates/nlink-iroh/src/lib.rs` `bind_inner`) · 릴레이 URL에 `http://`가 섞이면 거절 · `config` 출력은 `<hidden>` · 명령줄 옵션은 두지 않았다(프로세스 목록에 보인다) · 시험 = `tests/relay.rs`의 토큰 릴레이(맞는 토큰만 만남) |
 | HTTP 콜아웃 | 클라이언트 쪽 변경 불필요(서버가 ID로 묻는다) | 콜아웃 서비스는 우리가 만들지 않았다 |
 
-**필요한 변경(토큰 지원)** — iroh 1.7.0이 이미 받는 자리가 있다.
+**토큰 지원의 구현 근거**(12-24 구현됨 · 아래는 설계 당시의 메모) — iroh 1.7.0이 이미 받는 자리가 있다.
 - iroh가 `RelayMap` · `RelayConfig`를 다시 내보낸다(iroh 1.7.0 `src/lib.rs`의 `pub use iroh_relay::{RelayConfig, RelayMap, …}`) · `RelayMode::Custom(RelayMap)`(`src/endpoint.rs`).
 - `RelayMap::with_auth_token(token)` / `RelayConfig::with_auth_token(token)`(iroh-relay 1.7.0 `src/relay_map.rs`) — 네이티브에서는 WebSocket 업그레이드 요청의 `Authorization: Bearer` 헤더로 보낸다.
 - 어댑터: `BindOptions`에 `relay_token: Option<String>`을 더하고 `RelayMode::custom(urls)` 대신 `RelayMode::Custom(RelayMap::from_iter(urls).with_auth_token(t))`(`RelayMap::from_iter`가 `RelayUrl`을 받는 것은 iroh 1.7.0 `RelayMode::custom` 구현이 같은 호출을 쓰는 것으로 확인).
@@ -255,7 +255,7 @@ nexa-link connect <peer-id> rdp --relay https://relay.example
 - [ ] 서로 다른 망의 PC 2대로 직접 연결 성립 여부 · 걸리는 시간(R-3) · 릴레이를 지나는 바이트(연결당 · 유휴 · 재펀칭 · R-4)를 실제 릴레이 지표로 확인
 - [ ] 접속당 서버 메모리 · 동시 접속 상한 실측 → §2-3 추정 대체
 - [ ] 클라이언트당 수신 속도 제한 값 결정(연결 시간이 늘지 않는 최소값 실측)
-- [ ] Nexa Link 토큰 지원(§5-2 필요한 변경 · 설정 키 · 시험 · 결정 기록에 기록)
+- [x] Nexa Link 토큰 지원 — `net.relay_token`(12-24 · journal §25) · 남은 것 = 실제 릴레이의 `access.shared_token`과 맞물려 확인
 - [ ] 기기 ID → iroh EndpointId 표기 변환 출력(허용 목록 운영용)
 - [ ] QAD 서버 유무가 Nexa Link(`presets::Minimal`) 연결에 주는 영향 확인
 - [ ] 접근 제어가 QAD에도 걸리는지 · 설정 재적재 없이 허용 목록을 바꿀 수 있는지 확인

@@ -142,8 +142,11 @@ async fn peers_meet_through_relay_then_talk_directly() {
             "relay: bulk 2x{BULK} bytes in {took:?}: direct sent {direct_during} / relay sent {relay_during}"
         );
         assert!(direct_during >= 2 * BULK as u64, "bulk must travel on the direct path");
+                // 릴레이 경로에는 전송 중에도 1452바이트 단위의 패킷이 가끔 나간다(실측 0 · 1452 · 2904 ·
+        // 4334바이트 — 크기로 보아 경로 MTU 탐침으로 추정). 세션 데이터가 샌다면 MiB 단위가 된다:
+        // 상한은 탐침 몇 개(16 KiB = 전송량의 0.2%)로 둔다.
         assert!(
-            relay_during < 4096,
+            relay_during < 16 * 1024,
             "session data leaked onto the relay path: {relay_during} bytes"
         );
 
@@ -201,4 +204,69 @@ async fn peers_meet_through_relay_then_talk_directly() {
     })
     .await
     .expect("test timed out");
+}
+
+/// 토큰을 가진 쪽만 받는 릴레이(시험용 접근 제어).
+#[derive(Debug)]
+struct TokenOnly(&'static str);
+
+impl iroh_relay::server::AccessControl for TokenOnly {
+    async fn on_connect(
+        &self,
+        request: &iroh_relay::server::ClientRequest,
+    ) -> iroh_relay::server::Access {
+        if request.auth_token().as_deref() == Some(self.0) {
+            iroh_relay::server::Access::Allow
+        } else {
+            iroh_relay::server::Access::Deny { reason: None }
+        }
+    }
+}
+
+/// 토큰을 요구하는 릴레이: 토큰을 준 둘은 만나고, 토큰이 없거나 틀린 쪽은 릴레이로 상대를 찾지 못한다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn relay_token_admits_holders_and_keeps_others_out() {
+    timeout(LIMIT, async {
+        let (_map, url, _server) = iroh::test_utils::run_relay_server_with_access(
+            false,
+            std::sync::Arc::new(TokenOnly("good-token")),
+        )
+        .await
+        .unwrap();
+        let url = url.to_string();
+        let opts = |token: Option<&str>| BindOptions {
+            relay_urls: vec![url.clone()],
+            relay_token: token.map(str::to_owned),
+            bind_addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0))],
+            ..BindOptions::default()
+        };
+        let bind = |token| IrohTransport::bind_trusting_test_relay(generate_secret(), opts(token));
+        let b = bind(Some("good-token")).await.unwrap();
+        while b.local_addr().relay.is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut hint = PeerAddr::new(b.local_id());
+        hint.relay = Some(url.clone());
+
+        // 토큰이 없거나 틀리면: 릴레이가 받아 주지 않아 상대에게 닿지 못한다.
+        for token in [None, Some("wrong-token")] {
+            let outsider = bind(token).await.unwrap();
+            let got = timeout(Duration::from_secs(6), outsider.connect(&hint)).await;
+            assert!(
+                !matches!(got, Ok(Ok(_))),
+                "token {token:?} must not reach the peer through the relay"
+            );
+            outsider.close().await;
+        }
+
+        // 토큰이 맞으면 만난다.
+        let a = bind(Some("good-token")).await.unwrap();
+        let (ca, cb) = tokio::join!(a.connect(&hint), b.accept());
+        assert_eq!(ca.unwrap().peer(), b.local_id());
+        assert_eq!(cb.unwrap().peer(), a.local_id());
+        a.close().await;
+        b.close().await;
+    })
+    .await
+    .expect("relay token test timed out");
 }

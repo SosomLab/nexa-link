@@ -128,6 +128,7 @@ Settings live in `settings.conf` in the settings folder (macOS `~/Library/Applic
 | --- | --- | --- |
 | `path.policy` | `direct-only` | Session data never goes through a relay. `limited` is reserved and not implemented. |
 | `net.relay` | empty | Rendezvous relays used to find peers. |
+| `net.relay_token` | empty | Access token sent to the relays, for a relay that admits only token holders. Needs `https` relays. `config` never prints it. |
 | `net.bind` | empty | Local UDP addresses of the tunnel endpoint. |
 | `acl.recheck_secs` | `5` | How often open sessions are re-checked against the allow list. |
 | `connect.reconnect_max_secs` | `30` | Longest wait between reconnect tries when the tunnel drops (0 = exit instead). |
@@ -145,7 +146,7 @@ Measured on one macOS PC over loopback, plus a simulated network (`scripts/netem
 | Resident memory after load | about 11.5 MB |
 | Round-trip time added by the tunnel (median) | about 0.17 ms; the same under a 20 Mbps load, about 12 ms while a saturating transfer runs |
 | Tunnel throughput (loopback) | about 450 Mbps |
-| Bytes through the relay during transfer (relay configured, test relay on the same PC) | 0 bytes; about 11 to 16 KB to set up a connection, about 30 bytes per 5 s idle |
+| Bytes through the relay during transfer (relay configured, test relay on the same PC) | 0 to 4.3 KB of probe packets (under 0.05% of the 8 MiB sent; no session data); about 11 to 16 KB to set up a connection, about 30 bytes per 5 s idle |
 | Simulated path, 50 ms round trip, 50 Mbps | 35 Mbps; small round trips during a bulk transfer get about 1.5 ms extra (BBR); 7 Mbps at 1% loss |
 | Simulated path, 3% loss, 90th percentile of a 10 ms-interval flow | UDP datagrams 52.3 ms vs. TCP stream 104.9 ms |
 
