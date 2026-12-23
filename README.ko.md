@@ -172,7 +172,7 @@ bash scripts/e2e-ssh.sh      # 실제 ssh 클라이언트로 터널 확인
 
 게이트는 요약을 찍고 판정 줄 하나로 끝납니다(`★ GATE OK(quick)` 또는 실패한 단계 이름이 붙은 실패 줄).
 
-크레이트: `nlink-core`(신원 · 허용 목록 · 경로 정책 · 서비스 표 · OS · 런타임 의존 없음) · `nlink-iroh`(iroh 위의 전송 어댑터 · QUIC · 홀펀칭) · `nlink-agent`(스트림 중계 · 터널 제공 · 설정) · `nexa-link`(명령줄 프로그램).
+크레이트: `nlink-core`(신원 · 허용 목록 · 경로 정책 · 서비스 표 · OS · 런타임 의존 없음) · `nlink-iroh`(iroh 위의 전송 어댑터 · QUIC · 홀펀칭) · `nlink-plat`(OS 결합 — 홈 폴더 · 파일 권한 · 제어 통로 · 신호 · 자동 시작) · `nlink-agent`(스트림 중계 · 터널 제공 · 설정) · `nexa-link`(명령줄 프로그램).
 
 ## 라이선스
 

@@ -16,4 +16,5 @@ workspace = true
 nlink-core = { workspace = true }
 nlink-agent = { workspace = true }
 nlink-iroh = { workspace = true }
+nlink-plat = { workspace = true }
 tokio = { workspace = true }

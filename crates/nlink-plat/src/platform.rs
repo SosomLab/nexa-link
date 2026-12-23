@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::home::OsKind;
 
 /// 이 빌드의 설정 폴더 규칙.
-pub(crate) const OS_KIND: OsKind = if cfg!(windows) {
+pub const OS_KIND: OsKind = if cfg!(windows) {
     OsKind::Windows
 } else if cfg!(target_os = "macos") {
     OsKind::MacOs
@@ -17,7 +17,7 @@ pub(crate) const OS_KIND: OsKind = if cfg!(windows) {
 
 /// 본인만 들어갈 수 있는 폴더를 만든다(이미 있으면 그대로 둔다).
 /// Windows는 사용자 프로필 아래 폴더의 기본 권한(본인 · 시스템 · 관리자)을 그대로 쓴다.
-pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
+pub fn create_private_dir(dir: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -29,7 +29,7 @@ pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// 본인만 읽고 쓸 수 있는 새 파일을 만든다. 이미 있으면 실패한다(덮어쓰지 않는다).
-pub(crate) fn create_private_file(path: &Path) -> io::Result<fs::File> {
+pub fn create_private_file(path: &Path) -> io::Result<fs::File> {
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -41,7 +41,7 @@ pub(crate) fn create_private_file(path: &Path) -> io::Result<fs::File> {
 }
 
 /// 본인만 읽고 쓸 수 있는 파일을 덧붙이기 모드로 연다. 없으면 만든다.
-pub(crate) fn append_private_file(path: &Path) -> io::Result<fs::File> {
+pub fn append_private_file(path: &Path) -> io::Result<fs::File> {
     let mut opts = fs::OpenOptions::new();
     opts.append(true).create(true);
     #[cfg(unix)]
@@ -65,7 +65,7 @@ const CONTROL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 /// 유닉스: 홈 폴더의 소켓(본인만 · 0600). 같은 홈으로 이미 떠 있는 에이전트가 듣고 있으면 건드리지 않고
 /// `AddrInUse`. 그 밖의 OS는 아직 없다 — `Unsupported`(조용히 넘기지 않는다).
 #[cfg(unix)]
-pub(crate) fn control_serve(
+pub fn control_serve(
     home: &Path,
     max_request: usize,
     answer: impl Fn(&str) -> String + Send + Sync + 'static,
@@ -114,7 +114,7 @@ pub(crate) fn control_serve(
 }
 
 #[cfg(not(unix))]
-pub(crate) fn control_serve(
+pub fn control_serve(
     _home: &Path,
     _max_request: usize,
     _answer: impl Fn(&str) -> String + Send + Sync + 'static,
@@ -123,7 +123,7 @@ pub(crate) fn control_serve(
 }
 
 /// 끝날 때 제어 통로의 흔적(소켓 파일)을 치운다.
-pub(crate) fn control_cleanup(home: &Path) {
+pub fn control_cleanup(home: &Path) {
     #[cfg(unix)]
     let _ = fs::remove_file(home.join(CONTROL_SOCKET));
     #[cfg(not(unix))]
@@ -132,7 +132,7 @@ pub(crate) fn control_cleanup(home: &Path) {
 
 /// 떠 있는 에이전트에게 요청 한 줄을 보내고 답 전체를 받는다(런타임 없이 · 기다림에 상한).
 #[cfg(unix)]
-pub(crate) fn control_ask(home: &Path, request: &str) -> io::Result<String> {
+pub fn control_ask(home: &Path, request: &str) -> io::Result<String> {
     use std::io::{Read, Write};
     let mut stream = std::os::unix::net::UnixStream::connect(home.join(CONTROL_SOCKET))?;
     stream.set_read_timeout(Some(CONTROL_TIMEOUT))?;
@@ -145,14 +145,14 @@ pub(crate) fn control_ask(home: &Path, request: &str) -> io::Result<String> {
 }
 
 #[cfg(not(unix))]
-pub(crate) fn control_ask(_home: &Path, _request: &str) -> io::Result<String> {
+pub fn control_ask(_home: &Path, _request: &str) -> io::Result<String> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
 /// 끝내라는 신호가 올 때까지 기다린다 — Ctrl-C, 그리고 유닉스에서는 SIGTERM · SIGHUP
 /// (ssh는 끝날 때 `ProxyCommand` 프로세스에 SIGHUP을 보낸다).
 /// 신호를 받을 수 없는 환경이면 영원히 기다린다(신호 없이도 동작은 한다).
-pub(crate) async fn shutdown_signal() {
+pub async fn shutdown_signal() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};

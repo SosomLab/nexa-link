@@ -1,17 +1,15 @@
 //! Nexa Link 에이전트 — wrapper(DR-8): core를 감싸 CLI · 백그라운드 서비스로 만든다.
 
 mod audit_log;
-mod autostart;
 mod cli;
 mod hint;
-mod home;
-mod platform;
 mod run;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use cli::Command;
+use nlink_plat::{autostart, home, platform};
 
 fn home_dir(flag: Option<&str>) -> Result<PathBuf, String> {
     home::resolve_home(flag, |name| std::env::var(name).ok(), platform::OS_KIND).ok_or_else(|| {

@@ -6,6 +6,7 @@ members = [
   "crates/nlink-core",
     "crates/nlink-agent",
     "crates/nlink-iroh", # core — 터널 본체 로직(신원 · 허용 목록 · 경로 정책 · 서비스 표). 의존 0 · OS·실행 형태·화면을 모른다
+  "crates/nlink-plat", # wrapper — OS 결합 층(홈 폴더 · 권한 · 제어 통로 · 신호 · 자동 시작). iroh에 기대지 않아 교차 정적 분석 대상
   "crates/nexa-link",  # (bin) wrapper — CLI · 백그라운드 서비스 · OS 결합. core를 감싸 실행 형태로 만든다
 ]
 
@@ -34,6 +35,7 @@ unwrap_used = "warn"
 nlink-core = { path = "crates/nlink-core" }
 nlink-agent = { path = "crates/nlink-agent" }
 nlink-iroh = { path = "crates/nlink-iroh" }
+nlink-plat = { path = "crates/nlink-plat" }
 # 외부 crate — 추가는 docs/10 §3 원장에 건별로.
 tokio = { version = "1", default-features = false, features = ["rt", "net", "io-util", "io-std", "signal", "time", "sync", "macros"] }
 

@@ -2046,6 +2046,7 @@ dependencies = [
  "nlink-agent",
  "nlink-core",
  "nlink-iroh",
+ "nlink-plat",
  "tokio",
 ]
 
@@ -2070,6 +2071,14 @@ dependencies = [
  "iroh-relay",
  "nlink-core",
  "noq-proto",
+ "tokio",
+]
+
+[[package]]
+name = "nlink-plat"
+version = "0.1.0"
+dependencies = [
+ "nlink-core",
  "tokio",
 ]
 

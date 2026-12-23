@@ -75,7 +75,7 @@
 | T-39 | P1 | 중 | T-18 | M7 릴레이 운영 문서 · 릴레이 접근 토큰 · 터널 전용 안내 | 🚧 12-24 문서 = [19](19-relay-operations.md) · 토큰 = `net.relay_token`([journal §25](journal/2026-12-24.md)) · 릴레이 표기 = `relay-id` · 남은 것 = 실제 기동 확인(19 §7) |
 | T-40 | P1 | 대 | T-33 | M7 패키징(설치본) · 릴리스 파이프라인(태그 · 공개 릴리스는 별도 승인) | ☐ |
 | T-41 | P2 | 대 | — | M8 UI(nexa-ui 트레이) · 관리 서버 · 자체 화면 기능(확정 대기 — [10 §2](10-decision-record.md)) — 별도 계획 | ☐ |
-| T-42 | P1 | 중 | — | 게이트의 틈 — 실행 파일 크레이트의 Windows 분기를 로컬에서 못 본다: OS 결합 층(`platform` · `autostart` · 홈 경로)을 `iroh` 없는 크레이트로 떼어 교차 clippy 대상에 넣기 | ☐ 12-24 등재([journal §38](journal/2026-12-24.md)) |
+| T-42 | P1 | 중 | — | 게이트의 틈 — 실행 파일 크레이트의 Windows 분기를 로컬에서 못 본다: OS 결합 층(`platform` · `autostart` · 홈 경로)을 `iroh` 없는 크레이트로 떼어 교차 clippy 대상에 넣기 | ✅ 12-24 `nlink-plat` 분리 · `CROSS_PKGS`에 추가([journal §39](journal/2026-12-24.md)) |
 
 ## 실측
 

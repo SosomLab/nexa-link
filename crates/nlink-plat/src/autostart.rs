@@ -7,10 +7,10 @@
 use crate::home::OsKind;
 
 /// 정의의 이름(launchd 라벨 · 파일 이름의 뿌리).
-pub(crate) const LABEL: &str = "com.sosomlab.nexa-link";
+pub const LABEL: &str = "com.sosomlab.nexa-link";
 
 /// `exe expose <args...>`를 로그인 때 띄우는 정의와, 등록 방법 안내(주석 줄).
-pub(crate) fn definition(os: OsKind, exe: &str, args: &[String]) -> String {
+pub fn definition(os: OsKind, exe: &str, args: &[String]) -> String {
     match os {
         OsKind::MacOs => launchd(exe, args),
         OsKind::Xdg => systemd(exe, args),

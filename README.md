@@ -172,7 +172,7 @@ bash scripts/e2e-ssh.sh      # a real ssh client through the tunnel
 
 The gate prints a summary and ends with one verdict line (`★ GATE OK(quick)` or a failure line naming the failed steps).
 
-Crates: `nlink-core` (identity, access list, path policy, service table; no OS or runtime dependencies), `nlink-iroh` (transport adapter on iroh: QUIC, hole punching), `nlink-agent` (stream relay, tunnel serving, settings), `nexa-link` (the command-line program).
+Crates: `nlink-core` (identity, access list, path policy, service table; no OS or runtime dependencies), `nlink-iroh` (transport adapter on iroh: QUIC, hole punching), `nlink-plat` (OS coupling: home folder, file permissions, control channel, signals, autostart), `nlink-agent` (stream relay, tunnel serving, settings), `nexa-link` (the command-line program).
 
 ## License
 

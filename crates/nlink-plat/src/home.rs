@@ -15,13 +15,13 @@ const APP_DIR: &str = "nexa-link";
 /// 신원 파일 이름. 내용 = 비밀키 32바이트의 16진 글 64자.
 const IDENTITY_FILE: &str = "identity.key";
 /// 설정 파일 이름(`key=value` 글 · 없으면 기본값).
-pub(crate) const SETTINGS_FILE: &str = "settings.conf";
+pub const SETTINGS_FILE: &str = "settings.conf";
 /// 허용 목록 파일 이름(한 줄 = `allow <기기 ID> <서비스,서비스>`).
 const ALLOW_FILE: &str = "allow.conf";
 
 /// 사용자 설정 폴더 규칙이 갈리는 OS 갈래.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OsKind {
+pub enum OsKind {
     Windows,
     MacOs,
     /// Linux와 그 밖의 유닉스(XDG 규칙).
@@ -29,7 +29,7 @@ pub(crate) enum OsKind {
 }
 
 /// 설정 폴더를 정한다(순수 함수 — 환경 변수는 `env`로 받는다).
-pub(crate) fn resolve_home(
+pub fn resolve_home(
     flag: Option<&str>,
     env: impl Fn(&str) -> Option<String>,
     os: OsKind,
@@ -72,7 +72,7 @@ fn from_hex(text: &str) -> Option<[u8; 32]> {
 
 /// 신원을 읽는다. 없으면 `generate`로 새로 만들어 본인만 읽을 수 있는 파일로 적는다.
 /// 있는데 읽을 수 없으면(깨짐) 덮어쓰지 않고 오류를 낸다 — 기기 ID가 조용히 바뀌면 안 된다.
-pub(crate) fn load_or_create_identity(
+pub fn load_or_create_identity(
     home: &Path,
     generate: impl FnOnce() -> [u8; 32],
 ) -> io::Result<[u8; 32]> {
@@ -100,7 +100,7 @@ pub(crate) fn load_or_create_identity(
 
 /// 허용 목록 파일을 읽는다. 없으면 빈 목록(아무도 붙지 못한다).
 /// 한 줄이라도 틀리면 통째로 거부한다 — 반쯤 읽힌 허용 목록으로 서비스를 열지 않는다.
-pub(crate) fn load_acl(home: &Path) -> io::Result<AccessList> {
+pub fn load_acl(home: &Path) -> io::Result<AccessList> {
     match fs::read_to_string(home.join(ALLOW_FILE)) {
         Ok(text) => AccessList::parse(&text)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string())),
@@ -110,7 +110,7 @@ pub(crate) fn load_acl(home: &Path) -> io::Result<AccessList> {
 }
 
 /// 허용 목록 파일을 쓴다 — 임시 파일에 다 쓴 뒤 이름을 바꿔, 쓰다 죽어도 앞의 파일이 남게 한다.
-pub(crate) fn save_acl(home: &Path, acl: &AccessList) -> io::Result<()> {
+pub fn save_acl(home: &Path, acl: &AccessList) -> io::Result<()> {
     platform::create_private_dir(home)?;
     let tmp = home.join(format!("{ALLOW_FILE}.tmp-{}", std::process::id()));
     let _ = fs::remove_file(&tmp);

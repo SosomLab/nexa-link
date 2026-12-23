@@ -93,7 +93,7 @@ FAIL 단계 아래의 발췌는 로그에서 `error[` · `error:` · `FAILED` ·
 
 > 외부 C 의존이 없는 크레이트만 교차 clippy 한다 — 전송 어댑터(외부 암호 라이브러리의 빌드 스크립트가 대상 OS용 C 컴파일러를 요구)는 호스트 clippy + CI(3-OS 실행)가 본다.
 
-교차 대상은 변수 `CROSS_PKGS`(현재 `-p nlink-core`) 한 곳에서 정한다. 그 밖의 크레이트(`nexa-link` 등)는 호스트 clippy(2단계)와 **CI의 3-OS 실행**(§4)이 본다. macOS(x86_64)는 이 PC가 호스트라 2단계가 맡는다(12-24 기준).
+교차 대상은 변수 `CROSS_PKGS`(현재 `-p nlink-core -p nlink-agent -p nlink-plat`) 한 곳에서 정한다. **OS 분기가 있는 코드는 `nlink-plat`에 둔다** — 실행 파일 크레이트에 두면 로컬 게이트가 Windows 분기를 못 봐 CI에서야 깨진다(12-24 실제로 네 커밋이 빨강 · [journal §38~§39](journal/2026-12-24.md)). 그 밖의 크레이트(`nexa-link` 등)는 호스트 clippy(2단계)와 **CI의 3-OS 실행**(§4)이 본다. macOS(x86_64)는 이 PC가 호스트라 2단계가 맡는다(12-24 기준).
 
 ## 4. CI — `.github/workflows/ci.yml`
 
