@@ -313,6 +313,31 @@ fn run_config(home: &TempHome, extra: &[&str]) -> std::process::Output {
         .expect("run config")
 }
 
+/// 한 홈에 에이전트 하나(3-OS — 제어 통로가 없는 OS에서도 잠금은 걸린다): 둘째 `expose`는 아무 줄도
+/// 찍지 않고 1로 끝나고, 먼저 뜬 것이 끝나면 다시 띄울 수 있다.
+#[test]
+fn second_expose_with_the_same_home_is_refused_until_the_first_ends() {
+    let home = TempHome::new("lk");
+    let _ = agent_id(&home);
+    let args = ["expose", "--home", home.path(), "--bind", "127.0.0.1:0"];
+    let mut first = Agent::spawn(&args);
+    first.wait_line("ready", &mut Vec::new());
+
+    let second = Command::new(BIN)
+        .args(args)
+        .env_remove("NLINK_HOME")
+        .output()
+        .expect("run second expose");
+    assert_eq!(second.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&second.stderr).contains("already running"));
+    assert!(second.stdout.is_empty());
+
+    first.child.kill().expect("kill");
+    first.child.wait().expect("wait");
+    let mut again = Agent::spawn(&args);
+    again.wait_line("ready", &mut Vec::new());
+}
+
 /// 제어 통로는 한 줄짜리 바른 요청에만 답한다 — 모르는 요청은 오류 한 줄, 긴 요청 · 끝나지 않는 요청은
 /// 답 없이 닫는다(붙잡히지 않는다). 그 뒤에도 통로는 살아 있다.
 #[cfg(unix)]
