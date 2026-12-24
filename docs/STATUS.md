@@ -2,12 +2,12 @@
 
 > 현황의 원본(CLAUDE.md 현 단계는 여기를 가리킨다). 최신 위 · 같은 날 여러 건이면 "N차"로 쌓는다. 상세는 [journal](journal/), 요약은 [DEVLOG](DEVLOG.md), 결정은 [10](10-decision-record.md).
 
-## ▶ 다음 세션 시작점(12-25 · [journal 12-24](journal/2026-12-24.md) · 새벽 묶음 요약 = §70 · 최신 = §71 `proxy` 원인 안내 · §72 포터블(Intel Mac 포함) · §73 실행 파일의 빌드 경로 제거 · §74 `net.external_addr`)
+## ▶ 다음 세션 시작점(12-25 · [journal 12-24](journal/2026-12-24.md) · 새벽 묶음 요약 = §70 · 최신 = §71 `proxy` 원인 안내 · §72 포터블(Intel Mac 포함) · §73 실행 파일의 빌드 경로 제거 · §74 `net.external_addr` · §75 양쪽 원인 안내)
 
 **12-25 한 장 그림**
-- **끝난 것**: 보안 검토 지적 처리 — 높음 H-1 · H-2 / 중간 M-1(등록 명령 쪽) · M-3 · M-4 · M-5 · M-2는 문서화 / 낮음 L-1~L-8(L-1의 읽기 쪽 등은 까닭을 적고 고치지 않음 · L-6은 라이브러리 한계라 문서화) · macOS 서비스는 root가 아니라 전용 계정(DR-22 · macOS CI에서 설치 확인) · Windows ARM64 실험 작업(CI에서 빌드 · 시험 · 설치 성공) · 포터블(설치 없이 실행 파일 + 옆 폴더 · 3-OS 묶음 · T-50 · CI에서 묶음 실행 확인) · `proxy`의 원인 안내(T-43) · 개발 · 협업 두 세션 분담([15 §7](15-dev-methodology.md)).
+- **끝난 것**: 보안 검토 지적 처리 — 높음 H-1 · H-2 / 중간 M-1(등록 명령 쪽) · M-3 · M-4 · M-5 · M-2는 문서화 / 낮음 L-1~L-8(L-1의 읽기 쪽 등은 까닭을 적고 고치지 않음 · L-6은 라이브러리 한계라 문서화) · macOS 서비스는 root가 아니라 전용 계정(DR-22 · macOS CI에서 설치 확인) · Windows ARM64 실험 작업(CI에서 빌드 · 시험 · 설치 성공) · 포터블(설치 없이 실행 파일 + 옆 폴더 · 3-OS 묶음 · T-50 · CI에서 묶음 실행 확인) · 직접 경로를 못 뚫었을 때의 원인 안내가 `connect` · `proxy` · `expose` 모두에(T-43) · 개발 · 협업 두 세션 분담([15 §7](15-dev-methodology.md)).
 - **미확인**: 실제 릴레이 · 서로 다른 NAT 뒤 2대 · 실제 원격 프로그램(R-1~R-8) · 재부팅 뒤 로그인 전 접속 · macOS 서비스의 실제 LAN 접속과 앞 판에서 올리기 · Windows ARM64 실제 기기 · 포터블을 실제 USB와 빌린 PC에서 쓰기.
-- **남은 것**(사용자 결정 없이 할 수 있는 것): 진단의 `expose` 쪽과 "릴레이만 되는 망" 시험(T-43) · 서버를 거치지 않는 우회 수단의 나머지(T-44 · 첫 수단 `net.external_addr`은 됨 · 실제 공유기로는 미확인) · 서비스를 열지 못한 연결 닫기(T-47 · 우선순위 낮춤).
+- **남은 것**(사용자 결정 없이 할 수 있는 것): 서버를 거치지 않는 우회 수단의 나머지(T-44 · 첫 수단 `net.external_addr`은 됨 · 실제 공유기로는 미확인) · 서비스를 열지 못한 연결 닫기(T-47 · 우선순위 낮춤).
 - **사용자 결정 대기**: 릴레이 구성에서 UDP를 살릴지(`udp.direct_guard`) · Windows 홈 검사 · 진짜 Windows 서비스의 `unsafe` 예외 · 불안정 진단 API 예외 · 기술 스택 · 예산 수치 · 자체 화면 프로토콜 · 릴레이 운영 주체 · 서명과 태그 정책([10 §2](10-decision-record.md) · [TODO](TODO.md)).
 
 **자세히**
@@ -15,7 +15,7 @@
 - **지금 되는 것**(전부 시험 · 실행 파일로 확인): `expose` ↔ `connect`로 TCP 서비스(rdp · vnc · ssh · tcp:N)와 UDP 흐름(rdp · vnc · udp:N) 터널 · `proxy`로 실제 `ssh`가 ProxyCommand 접속 · 허용 목록(`allow [--for 2h]` · `revoke` · `allowed`) — 실행 중인 `expose`에 바로 반영 · 회수 · 만료되면 열린 세션도 5초 안에 끊김 · 설정 파일(`config` · 키 31개) · 도우미(`ssh-config` · `--rdp-file` · `autostart` · `relay-id`) · `status`(떠 있는 `expose`의 열린 세션 · 릴레이 상태) · `stop`(정상 종료) · `doctor`(이쪽 망 점검) · `connect` 실패 때 까닭 한 줄(`cause:`) · 한 홈에 에이전트 하나(`agent.lock` · 3-OS) · direct-only 강제 · 끊긴 터널 자동 재연결(로컬 포트 유지).
 - **시스템 서비스**(12-24 저녁 · T-33 첫 조각): `autostart --system`이 부팅 때 `expose`를 띄우는 정의를 출력(Linux = systemd 시스템 유닛 · 권한 없는 계정 + 샌드박스 / macOS = LaunchDaemon · 전용 역할 계정 `_nexalink`(DR-22 · CI 러너에서 설치 · 기동 확인) / Windows = 부팅 작업 · SYSTEM + 방화벽 규칙) · 기기 공용 폴더는 `--system`(`sudo nexa-link --system allow …`). **세 OS 모두 CI 러너에 실제 등록해 확인**(`scripts/system-service-{linux,macos,windows}.sh` · 터널 왕복까지 · [journal §46~§47](journal/2026-12-24.md)) — 확인하지 못한 것은 재부팅 뒤 로그인 전 접속(러너는 재부팅 불가).
 - **제어 통로**(T-34 · T-46): 읽기 `status` · `stop`에 쓰기 요청 `allow` · `revoke` · `allowed`를 더했다 — 명령줄은 에이전트가 떠 있으면 통로로, 없으면 파일을 직접 고친다([journal §55](journal/2026-12-24.md)). Windows는 이름 있는 파이프(DR-20 · 권한 = 시스템 · 관리자 · 만든 계정 · [journal §56](journal/2026-12-24.md)) — CI의 Windows 작업에서 시험 통과 · **다른 일반 사용자가 실제로 거절되는지는 미확인**(계정 둘 필요).
-- **망 진단**(T-43 · DR-19 0단): `doctor` · `cause:` 줄은 안정 API만 쓴다 — UDP가 나가는지와 NAT 유형은 **재지 않고** 그렇다고 적는다([journal §53~§54](journal/2026-12-24.md)).
+- **망 진단**(T-43 · DR-19 0단): `doctor` · `cause:` 줄은 안정 API만 쓴다 — UDP가 나가는지와 NAT 유형은 **재지 않고** 그렇다고 적는다([journal §53~§54](journal/2026-12-24.md)). 직접 경로를 못 뚫으면 어느 쪽이 먼저 포기하든 양쪽에 `cause:` 줄이 나온다(실제 실행 파일 44/44 · 한 PC · [§75](journal/2026-12-24.md)).
 - **보안**(DR-21 · 12-25 독립 검토 = 높음 2 · 중간 5 · 낮음 8 · 소스 읽기 기준 · [journal §57~§70](journal/2026-12-24.md)):
   - 고침 — 인증 없는 패킷으로 `expose`가 끝나던 것(H-1) · 허용되지 않은 기기의 자원 상한(스트림 · 수신 창 · 연결 수 = 기기당 16 · 모르는 기기 합계 4 · H-2) · 공용 DNS 폴백 차단(M-3) · Windows 공용 폴더 선점(M-1)과 임시 폴더의 등록 스크립트(M-5) · 로그 속도 제한(M-4) · 평문 릴레이는 loopback만(L-7) · `ssh-config`의 인용(L-3) · Windows 통로의 답을 받은 뒤 생존 재확인(L-2) · 허용 목록 수정 잠금(L-5) · 홈 폴더 파일의 권한 검사(L-4 · 유닉스) · 잠금 파일 자리에 심어 둔 것 · 소유권은 연 파일로만(L-1) · macOS 데몬을 root에서 전용 계정으로(L-8).
   - 남음 — 등록 없이 `--system`을 쓸 때의 폴더 검사(`unsafe` 예외 결정 필요) · 서비스를 한 번도 열지 못한 연결 닫기(H-2 · 우선순위 낮춤) · 홈 폴더 권한 검사의 Windows 쪽 · 인터페이스 주소 노출(M-2)은 라이브러리 한계라 문서로만 안내([01 §7-4](01-architecture.md)).
@@ -27,7 +27,7 @@
 - **가장 큰 미해결** = ① 실제 릴레이 서버(운영 주체 · 주소 · 공인 인증서)와 서로 다른 NAT 뒤 2대 실측(R-1~R-8) — 코드로 더 줄일 수 없는 불확실성이 여기 몰려 있다 ② **사용자 결정 대기** — 릴레이 구성에서 UDP를 살릴지(`udp.direct_guard` 기본 `strict` → `selected` · [10 §2](10-decision-record.md)) ③ 시스템 서비스의 재부팅 뒤 로그인 전 접속 확인(실제 PC 필요 · 등록과 기동은 3-OS CI로 확인).
 - **구조**: `nlink-core` · `nlink-agent` · `nlink-iroh` · **`nlink-plat`**(12-24 분리 — OS 결합: 홈 폴더 · 권한 · 제어 통로 · 신호 · 자동 시작) · `nexa-link`(bin). **OS 분기는 `nlink-plat`에만 둔다** — 게이트가 Windows · Linux 대상으로 교차 분석하는 범위가 거기까지다([journal §38~§39](journal/2026-12-24.md)).
 - **설치본**(T-40 · 첫 조각): `.deb` · `.pkg` · zip + `install.cmd` — 설치하면 시스템 서비스가 등록 · 기동된다. 3-OS 모두 CI 러너에 실제 설치해 확인(Linux · Windows `9a4e02a` · macOS `066cefa`) · 서명 없음. macOS 자리는 `/opt/nexa-link`로 옮겼다(`275864d` · CI 러너에서 설치 · 기동 확인). 포터블 묶음(`tar.gz` · Windows `zip`)은 설치본과 따로 만든다([journal §72](journal/2026-12-24.md)).
-- **다음 후보**([TODO](TODO.md)): 진단의 나머지(T-43 — `expose` 쪽 안내 · 릴레이만 되는 망 시험) → 서버를 거치지 않는 우회 수단의 나머지(T-44) → 실제 PC에서 재부팅 뒤 접속 확인(R-2와 함께) → GUI wrapper(T-41 — CLI 쪽 전제는 갖춰짐) → 손실 복구(실제 망 실측 뒤).
+- **다음 후보**([TODO](TODO.md)): 서버를 거치지 않는 우회 수단의 나머지(T-44) → 실제 PC에서 재부팅 뒤 접속 확인(R-2와 함께) → GUI wrapper(T-41 — CLI 쪽 전제는 갖춰짐) → 손실 복구(실제 망 실측 뒤).
 - **CI**(작업별 결론으로 본다): 3-OS + Windows ARM64(실험)가 모두 초록인 최신 커밋 = `4712a55` · 커밋별 표 = [journal §70](journal/2026-12-24.md). macOS 러너는 자주 배정받지 못해 취소된다 — 취소된 커밋은 뒤 커밋의 성공이 대신한다. 심어 둔 Windows 공용 폴더가 치워지는 것은 `3616722` 로그 원문으로 확인(`nexa-link.untrusted-…`).
 - 확정 대기(기술 스택 · 자체 화면 프로토콜 · 예산 수치)는 [10 §2](10-decision-record.md) — 권장안으로 진행 중([15 §9](15-dev-methodology.md)). 권한 설정 제안본은 사용자 적용 대기.
 - 커밋 제목의 T 번호: 초기 여섯 커밋은 임시 번호 · 정본은 TODO 표.
