@@ -99,6 +99,13 @@ impl Audit for ConsoleAudit {
     fn path_ended(&self, peer: PeerId, reason: EndReason) {
         if self.admit(|l| &l.paths) {
             eprintln!("{}", audit_log::path_ended_line(&peer.short(), reason));
+            // 제공 측(`expose` — 속도 제한이 걸린 쪽)에서는 까닭도 알린다: 접속 측은 스스로 `cause:` 줄을
+            // 내지만, 이 PC의 주인은 "상대가 왔다가 끊겼다"만 보고 무엇을 고칠지 모른다. 같은 속도 제한 안이다.
+            if self.limits.is_some() {
+                if let Some(hint) = hint::serve_end_hint(reason) {
+                    eprintln!("cause: {hint}");
+                }
+            }
         }
         if let Some(file) = &self.file {
             file.append_path(&audit_log::path_ended_line(&peer.to_string(), reason));
@@ -316,6 +323,25 @@ fn relay_link(
         }))
         .unwrap_or(RelayLink::Connecting)
     })
+}
+
+/// 터널이 끝난 까닭을 알린다(표준 오류) — 이쪽 경로 정책이 끝냈으면 관측값으로 가리고, 상대가
+/// "직접 경로를 만들지 못했다"며 먼저 닫았으면 뚫기 실패로 알린다(닫힘이 왔다는 것은 릴레이로는 닿았다는
+/// 뜻이다). 양쪽이 같은 시간만큼 기다리다 거의 동시에 포기해서, 어느 쪽이 먼저든 같은 안내가 나와야 한다.
+fn explain_end(
+    transport: &IrohTransport,
+    settings: &Settings,
+    target: &PeerAddr,
+    path: PathState,
+    end: &TunnelEnd,
+) {
+    if matches!(end, TunnelEnd::Path(_)) {
+        explain_no_path(transport, settings, target, path);
+    } else if nlink_agent::tunnel::peer_found_no_direct_path(end) {
+        for line in hint::cause_lines(&[nlink_core::diag::Cause::PunchFailed]) {
+            eprintln!("cause: {line}");
+        }
+    }
 }
 
 /// 이 기기에 loopback 말고 쓸 주소가 있는가(진단의 "이 PC는 망에 닿아 있는가").
@@ -1089,10 +1115,8 @@ pub(crate) fn connect(
             loop {
                 let end =
                     forward(Arc::clone(&conn), Arc::clone(&listeners), Arc::clone(&cfg)).await;
-                if matches!(end, TunnelEnd::Path(_)) {
-                    explain_no_path(&transport, &settings, &target, conn.path_state());
-                }
-                conn.close("stopped");
+                explain_end(&transport, &settings, &target, conn.path_state(), &end);
+                conn.close(nlink_agent::tunnel::path_close_reason(&end).unwrap_or("stopped"));
                 if max_wait == 0 || !end.is_retryable() {
                     return Err::<(), _>(describe(&end));
                 }
@@ -1169,10 +1193,14 @@ pub(crate) fn proxy(
             )
             .await;
             // 경로 상태는 닫기 전에 읽는다 — 닫은 뒤에는 "경로 없음"으로 보여 까닭이 틀어진다.
-            if matches!(ended, Err(TunnelEnd::Path(_))) {
-                explain_no_path(&transport, &settings, &target, conn.path_state());
-            }
-            conn.close("proxy ended");
+            let reason = match &ended {
+                Err(end) => {
+                    explain_end(&transport, &settings, &target, conn.path_state(), end);
+                    nlink_agent::tunnel::path_close_reason(end)
+                }
+                Ok(_) => None,
+            };
+            conn.close(reason.unwrap_or("proxy ended"));
             match ended {
                 Ok(o) if o.end == nlink_agent::relay::RelayEnd::Clean => Ok(()),
                 Ok(o) => Err(format!("tunnel stream ended: {:?}", o.end)),

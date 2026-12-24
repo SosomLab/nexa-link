@@ -812,6 +812,11 @@ fn other(detail: &'static str) -> TransportError {
 fn map_conn(e: &ConnectionError) -> TransportError {
     use TransportErrorKind as K;
     let kind = match e {
+        ConnectionError::ApplicationClosed(close)
+            if close.reason.as_ref() == nlink_core::transport::CLOSE_NO_DIRECT_PATH.as_bytes() =>
+        {
+            K::ClosedNoDirectPath
+        }
         ConnectionError::ApplicationClosed(_)
         | ConnectionError::ConnectionClosed(_)
         | ConnectionError::LocallyClosed => K::Closed,

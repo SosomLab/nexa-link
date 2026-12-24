@@ -33,11 +33,19 @@ impl PeerAddr {
     }
 }
 
+/// 직접 경로를 만들지 못해 연결을 닫을 때의 닫는 사유(프로토콜의 일부 — 받는 쪽이 이 글로 가른다).
+/// 상대가 정하는 글이라 **판정에만** 쓴다 — 이 글을 새로 화면이나 기록에 옮기는 자리를 만들지 않는다
+/// (전송 오류의 `detail`에는 전부터 닫는 사유가 걸러져 들어간다).
+pub const CLOSE_NO_DIRECT_PATH: &str = "no direct path";
+
 /// 전송 오류의 종류.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransportErrorKind {
     /// 상대나 내가 정상적으로 닫았다.
     Closed,
+    /// 상대가 "직접 경로를 만들지 못했다"며 닫았다([`CLOSE_NO_DIRECT_PATH`]). 양쪽이 같은 시간만큼
+    /// 기다리다 거의 동시에 포기하므로, 늦은 쪽은 자기 판정 대신 이 닫힘을 받는다 — 까닭을 잃지 않게 가른다.
+    ClosedNoDirectPath,
     /// 상대가 흐름을 중단시켰다(reset · stop).
     Reset,
     /// 상대에게 닿지 못했다.

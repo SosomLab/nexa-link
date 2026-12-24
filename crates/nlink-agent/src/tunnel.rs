@@ -137,6 +137,33 @@ impl TunnelEnd {
     }
 }
 
+/// 상대가 "직접 경로를 만들지 못했다"며 먼저 닫았으면 이쪽 기록에도 같은 까닭으로 남긴다 — 접속 측이
+/// 늘 한발 먼저 포기해서, 이것이 없으면 제공 측 주인은 아무것도 보지 못한다(기본 설정 실측 0/21).
+fn note_peer_gave_up(e: &TransportError, peer: PeerId, audit: &dyn Audit) {
+    if e.kind == nlink_core::transport::TransportErrorKind::ClosedNoDirectPath {
+        audit.path_ended(peer, EndReason::NoDirectPath);
+    }
+}
+
+/// 이 끝을 상대에게 알릴 닫는 사유 — 경로 정책으로 끝났을 때만. "직접 경로를 만들지 못했다"는 따로 가른다:
+/// 양쪽이 같은 시간만큼 기다리다 거의 동시에 포기하므로 늦은 쪽은 닫힘만 받는다 — 그쪽도 까닭을 알릴 수 있게.
+/// 쓰던 경로를 잃은 것은 망이 흔들린 것이라 뭉뚱그린 사유로 둔다.
+pub const fn path_close_reason(end: &TunnelEnd) -> Option<&'static str> {
+    match end {
+        TunnelEnd::Path(EndReason::NoDirectPath) => {
+            Some(nlink_core::transport::CLOSE_NO_DIRECT_PATH)
+        }
+        TunnelEnd::Path(_) => Some("path policy"),
+        _ => None,
+    }
+}
+
+/// 상대가 "직접 경로를 만들지 못했다"며 닫아서 끝났는가.
+pub fn peer_found_no_direct_path(end: &TunnelEnd) -> bool {
+    matches!(end, TunnelEnd::Transport(e)
+        if e.kind == nlink_core::transport::TransportErrorKind::ClosedNoDirectPath)
+}
+
 /// 이 판이 실행할 수 있는 정책인지. `Limited`(속도 제한 릴레이)는 확장 지점만 있고 아직 실행하지 않는다.
 fn check_policy(policy: PathPolicy) -> Result<(), TunnelEnd> {
     match policy {
@@ -408,15 +435,25 @@ where
                 Ok((send, recv)) => {
                     streams.spawn(serve_stream(peer, Arc::clone(&conn), Arc::clone(&flows), send, recv, Arc::clone(&cfg)));
                 }
-                Err(_) => break,
+                Err(e) => {
+                    note_peer_gave_up(&e, peer, cfg.audit.as_ref());
+                    break;
+                }
             },
             // 들어온 데이터그램을 흐름의 로컬 소켓으로 곧바로 넘긴다(쌓아 두지 않는다).
             datagram = conn.recv_datagram() => match datagram {
                 Ok(frame) => flows.deliver(&frame),
-                Err(_) => break,
+                Err(e) => {
+                    note_peer_gave_up(&e, peer, cfg.audit.as_ref());
+                    break;
+                }
             },
-            _ = &mut watchdog => {
-                conn.close("path policy");
+            end = &mut watchdog => {
+                // 경로 감시도 연결이 닫힌 것을 본다 — 어느 가지가 먼저 알아채든 같은 기록을 남긴다.
+                match &end {
+                    TunnelEnd::Transport(e) => note_peer_gave_up(e, peer, cfg.audit.as_ref()),
+                    _ => conn.close(path_close_reason(&end).unwrap_or("path policy")),
+                }
                 break;
             }
             Some(_) = streams.join_next(), if !streams.is_empty() => {}
@@ -711,7 +748,8 @@ where
             Some(_) = streams.join_next(), if !streams.is_empty() => {}
         }
     };
-    conn.close("forward ended");
+    // 닫는 사유는 먼저 부른 것만 상대에게 간다 — 까닭을 담은 사유로 닫는다(부른 쪽이 다시 닫아도 바뀌지 않는다).
+    conn.close(path_close_reason(&end).unwrap_or("forward ended"));
     end
 }
 
@@ -825,9 +863,13 @@ where
             }
         }
     };
+    // 상대가 연결을 닫으면 두 가지가 함께 깨어난다: 서비스 열기는 오류를 "응답 전에 끊김"으로 뭉개고,
+    // 경로 감시는 닫힌 까닭(전송 오류)을 그대로 돌려준다. 무작위로 고르면 절반은 까닭을 잃는다 —
+    // 경로 감시를 먼저 본다.
     let result = tokio::select! {
-        r = work => r,
+        biased;
         end = watch_path(conn.as_ref(), &cfg.tunnel, cfg.audit.as_ref()) => Err(end),
+        r = work => r,
     };
     cfg.audit.stream_closed(&report);
     result
@@ -1474,6 +1516,110 @@ mod tests {
             let end = watch_path(conn.as_ref(), &TunnelConfig::default(), log.as_ref()).await;
             (end, t0.elapsed())
         })
+    }
+
+    /// 접속 측이 먼저 "직접 경로 없음"으로 닫으면, 제공 측은 자기 판정을 내리기 전이어도 같은 까닭을 남긴다.
+    /// 다른 사유로 닫으면 남기지 않는다(상대가 그냥 떠난 것).
+    #[tokio::test(start_paused = true)]
+    async fn the_serving_side_records_why_when_the_peer_gives_up_first() {
+        for (reason, want) in [
+            (
+                nlink_core::transport::CLOSE_NO_DIRECT_PATH,
+                vec![EndReason::NoDirectPath],
+            ),
+            ("stopped", vec![]),
+        ] {
+            let hub = MemHub::with_path(PathState::RelayOnly);
+            let a = hub.endpoint(PeerId::from_bytes(A));
+            let b = Arc::new(hub.endpoint(PeerId::from_bytes(B)));
+            let log = Arc::new(Log::default());
+            let cfg = ServeConfig {
+                acl: Arc::new(allow(Service::Ssh)),
+                sessions: Arc::default(),
+                tunnel: TunnelConfig::default(),
+                audit: Arc::clone(&log) as Arc<dyn Audit>,
+            };
+            let _serve = tokio::spawn(serve(Arc::clone(&b), Arc::new(cfg)));
+            let conn = a
+                .connect(&PeerAddr::new(b.local_id()))
+                .await
+                .expect("connect");
+            // 제공 측의 기다림(direct_wait)이 끝나기 전에 접속 측이 먼저 닫는다.
+            sleep(Duration::from_secs(1)).await;
+            conn.close(reason);
+            sleep(Duration::from_secs(1)).await;
+            assert_eq!(
+                log.ended.lock().expect("lock").as_slice(),
+                want.as_slice(),
+                "{reason}"
+            );
+        }
+    }
+
+    /// `forward`가 직접 경로를 못 만들어 끝나면 스스로 그 사유로 닫는다 — 상대(제공 측)는 그 종류의 오류를 받는다.
+    /// (닫는 사유는 처음 것만 나가므로, forward가 다른 글로 먼저 닫으면 부른 쪽이 고쳐 닫을 수 없다.)
+    #[tokio::test(start_paused = true)]
+    async fn forward_tells_the_peer_why_it_gave_up() {
+        let (conn, far) = mem_pair(PathState::RelayOnly).await;
+        let listeners = Listeners {
+            tcp: Some(bind_loopback(0).await.expect("bind")),
+            udp: None,
+        };
+        let end = forward(
+            Arc::clone(&conn),
+            Arc::new(listeners),
+            fwd_cfg(Service::Ssh),
+        )
+        .await;
+        assert_eq!(end, TunnelEnd::Path(EndReason::NoDirectPath));
+        // 부른 쪽이 다른 사유로 다시 닫아도 처음 사유가 남는다.
+        conn.close("stopped");
+        let got = far.accept_stream().await.map(|_| ()).map_err(|e| e.kind);
+        assert_eq!(
+            got,
+            Err(nlink_core::transport::TransportErrorKind::ClosedNoDirectPath)
+        );
+    }
+
+    /// `proxy`가 도는 중에 상대가 "직접 경로 없음"으로 닫으면 늘 그 까닭이 돌아온다 — "응답 전에 끊김"으로
+    /// 뭉개지지 않는다. 두 가지가 함께 깨어나 무작위로 고르던 자리라 여러 번 되풀이해 본다.
+    #[tokio::test(start_paused = true)]
+    async fn proxy_keeps_the_reason_when_the_peer_gives_up_first() {
+        for round in 0..40 {
+            let (conn, far) = mem_pair(PathState::RelayOnly).await;
+            let (_app, agent_side) = tokio::io::duplex(64);
+            let (rd, wr) = tokio::io::split(agent_side);
+            let task = tokio::spawn(proxy(Arc::clone(&conn), rd, wr, fwd_cfg(Service::Ssh)));
+            sleep(Duration::from_secs(1)).await;
+            far.close(nlink_core::transport::CLOSE_NO_DIRECT_PATH);
+            let end = task.await.expect("join").expect_err("must end");
+            assert!(peer_found_no_direct_path(&end), "round {round}: {end:?}");
+        }
+    }
+
+    /// 제공 측이 먼저 "직접 경로 없음"으로 닫으면, 접속 측은 그 까닭을 알 수 있는 끝을 받는다.
+    #[tokio::test(start_paused = true)]
+    async fn the_connecting_side_can_tell_when_the_peer_gives_up_first() {
+        let (conn, far) = mem_pair(PathState::RelayOnly).await;
+        let log = Arc::new(Log::default());
+        let task = spawn_watch(&conn, &log);
+        sleep(Duration::from_secs(1)).await;
+        far.close(nlink_core::transport::CLOSE_NO_DIRECT_PATH);
+        let (end, _) = task.await.expect("join");
+        assert!(peer_found_no_direct_path(&end), "{end:?}");
+        assert_eq!(path_close_reason(&end), None);
+        // 이쪽이 스스로 끝낸 것은 그렇게 보지 않는다.
+        assert!(!peer_found_no_direct_path(&TunnelEnd::Path(
+            EndReason::NoDirectPath
+        )));
+        assert_eq!(
+            path_close_reason(&TunnelEnd::Path(EndReason::NoDirectPath)),
+            Some(nlink_core::transport::CLOSE_NO_DIRECT_PATH)
+        );
+        assert_eq!(
+            path_close_reason(&TunnelEnd::Path(EndReason::DirectLost)),
+            Some("path policy")
+        );
     }
 
     #[tokio::test(start_paused = true)]

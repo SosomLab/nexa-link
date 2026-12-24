@@ -4,7 +4,7 @@
 //! 직접 경로가 아닐 때 흘러간 바이트를 센다 — direct-only가 지켜지는지 확인하는 데 쓴다.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use nlink_core::id::PeerId;
@@ -67,19 +67,31 @@ impl DatagramQueue {
 struct Link {
     path: watch::Sender<PathState>,
     closed: watch::Sender<bool>,
+    /// 닫는 사유가 "직접 경로 없음"이었는가.
+    no_direct: AtomicBool,
     off_direct: AtomicU64,
     /// [0] = 연결을 건 쪽 → 받은 쪽 · [1] = 그 반대.
     datagrams: [DatagramQueue; 2],
 }
 
 impl Link {
+    /// 닫힌 연결에서 돌려줄 오류 — 닫는 사유가 "직접 경로 없음"이었으면 그 종류로(실제 전송과 같게).
+    /// 시험용이라 닫은 쪽 자신도 같은 종류를 본다(실제 전송은 닫은 쪽에 `Closed`를 준다).
+    fn closed_err(&self) -> TransportError {
+        if self.no_direct.load(Ordering::Relaxed) {
+            err(TransportErrorKind::ClosedNoDirectPath, "connection closed")
+        } else {
+            err(TransportErrorKind::Closed, "connection closed")
+        }
+    }
+
     /// 직접 경로가 될 때까지 기다린다. 연결이 닫히면 오류.
     async fn wait_direct(&self) -> TransportResult<()> {
         let mut path = self.path.subscribe();
         let mut closed = self.closed.subscribe();
         loop {
             if *closed.borrow_and_update() {
-                return Err(err(TransportErrorKind::Closed, "connection closed"));
+                return Err(self.closed_err());
             }
             if *path.borrow_and_update() == PathState::Direct {
                 return Ok(());
@@ -165,6 +177,7 @@ impl Transport for MemTransport {
         let link = Arc::new(Link {
             path: watch::channel(self.hub.initial).0,
             closed: watch::channel(false).0,
+            no_direct: AtomicBool::new(false),
             off_direct: AtomicU64::new(0),
             datagrams: [DatagramQueue::default(), DatagramQueue::default()],
         });
@@ -260,7 +273,7 @@ impl Connection for MemConn {
         let mut closed = self.link.closed.subscribe();
         loop {
             if *closed.borrow_and_update() {
-                return Err(err(TransportErrorKind::Closed, "connection closed"));
+                return Err(self.link.closed_err());
             }
             let now = *path.borrow_and_update();
             if now != seen {
@@ -278,7 +291,7 @@ impl Connection for MemConn {
 
     async fn open_stream(&self) -> TransportResult<(MemSend, MemRecv)> {
         if self.is_closed() {
-            return Err(err(TransportErrorKind::Closed, "connection closed"));
+            return Err(self.link.closed_err());
         }
         let (near_tx, far_rx) = mpsc::channel(STREAM_QUEUE);
         let (far_tx, near_rx) = mpsc::channel(STREAM_QUEUE);
@@ -296,7 +309,7 @@ impl Connection for MemConn {
         let mut inc = self.inc.lock().await;
         loop {
             if *closed.borrow_and_update() {
-                return Err(err(TransportErrorKind::Closed, "connection closed"));
+                return Err(self.link.closed_err());
             }
             tokio::select! {
                 got = inc.recv() => {
@@ -341,7 +354,7 @@ impl Connection for MemConn {
                 return Ok(data);
             }
             if *closed.borrow_and_update() {
-                return Err(err(TransportErrorKind::Closed, "connection closed"));
+                return Err(self.link.closed_err());
             }
             tokio::select! {
                 () = self.inbox().ready.notified() => {}
@@ -354,7 +367,11 @@ impl Connection for MemConn {
         }
     }
 
-    fn close(&self, _reason: &str) {
+    fn close(&self, reason: &str) {
+        // 실제 전송처럼 처음 닫는 사유만 남는다.
+        if !self.is_closed() && reason == nlink_core::transport::CLOSE_NO_DIRECT_PATH {
+            self.link.no_direct.store(true, Ordering::Relaxed);
+        }
         self.link.closed.send_replace(true);
     }
 }
@@ -388,7 +405,7 @@ impl SendStream for MemSend {
             return Ok(());
         }
         if *self.link.closed.borrow() {
-            return Err(err(TransportErrorKind::Closed, "connection closed"));
+            return Err(self.link.closed_err());
         }
         if self.direct_only {
             self.link.wait_direct().await?;

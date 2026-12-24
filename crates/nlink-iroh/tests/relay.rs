@@ -6,7 +6,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use nlink_core::policy::{DatagramGuard, PathState};
@@ -295,4 +295,75 @@ async fn relay_token_admits_holders_and_keeps_others_out() {
     })
     .await
     .expect("relay token test timed out");
+}
+
+/// "릴레이만 되는 망"을 한 PC에서 만든다: 한쪽은 IPv4 loopback에만, 다른 쪽은 IPv6 loopback에만 묶는다.
+/// 릴레이(TCP)로는 만나지만 두 끝점이 서로에게 UDP를 보낼 주소 계열이 겹치지 않아 직접 경로가 생길 수 없다 —
+/// 방화벽이나 관리자 권한 없이 "UDP가 막혔거나 NAT를 못 뚫는" 상황과 같은 결과를 낸다.
+///
+/// 보는 것: 연결은 맺어지고 경로는 끝까지 `RelayOnly`다 · 그 관측값으로 진단하면 원인은 "뚫기 실패" 하나다
+/// (`connect` · `proxy`가 direct-only에서 끊으며 내는 안내의 근거).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_relay_only_network_stays_on_the_relay_and_is_diagnosed_as_punch_failure() {
+    use nlink_core::diag::{diagnose, Cause, NetFacts, RelayLink};
+    timeout(LIMIT, async {
+        let (_map, url, _server) = iroh::test_utils::run_relay_server().await.unwrap();
+        let url = url.to_string();
+        let opts = |bind: SocketAddr| BindOptions {
+            relay_urls: vec![url.clone()],
+            bind_addrs: vec![bind],
+            ..BindOptions::default()
+        };
+        let a = IrohTransport::bind_trusting_test_relay(
+            generate_secret(),
+            opts(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
+        )
+        .await
+        .unwrap();
+        // IPv6 loopback이 없는 기기에서는 이 구성을 만들 수 없다 — 건너뛰고 통과로 보이게 하지 않고 실패한다
+        // (통과한 시험의 출력은 게이트 로그에 남지 않는다 · 이 시험은 개발 PC의 게이트에서만 돈다).
+        let b = IrohTransport::bind_trusting_test_relay(
+            generate_secret(),
+            opts(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))),
+        )
+        .await
+        .expect("this test needs an IPv6 loopback address (::1)");
+        while b.local_addr().relay.is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut hint = PeerAddr::new(b.local_id());
+        hint.relay = Some(url.clone());
+        let (ca, cb) = tokio::join!(a.connect(&hint), b.accept());
+        let (ca, cb) = (ca.unwrap(), cb.unwrap());
+        assert_eq!(ca.path_state(), PathState::RelayOnly);
+
+        // 뚫기를 시도할 시간을 준다 — 그래도 직접 경로는 생기지 않는다(양쪽 모두).
+        let came_up = timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                () = wait_direct(&ca) => {}
+                () = wait_direct(&cb) => {}
+            }
+        })
+        .await;
+        assert!(came_up.is_err(), "a direct path must be impossible here");
+        assert_eq!(ca.path_state(), PathState::RelayOnly);
+        assert_eq!(cb.path_state(), PathState::RelayOnly);
+        println!("relay: relay-only network held for 5s (a and b both RelayOnly)");
+
+        // 이 관측값이면 원인은 "뚫기 실패" 하나 — 릴레이 상태나 주소를 더 보지 않는다.
+        let facts = NetFacts {
+            path: ca.path_state(),
+            relay: Some(RelayLink::Connected),
+            peer_addrs_known: false,
+            local_routable: false,
+        };
+        assert_eq!(diagnose(&facts), vec![Cause::PunchFailed]);
+
+        ca.close("done");
+        cb.close("done");
+        a.close().await;
+        b.close().await;
+    })
+    .await
+    .expect("relay-only test timed out");
 }

@@ -138,7 +138,6 @@ pub(crate) fn relay_line(url: &str, state: &nlink_iroh::RelayState) -> Option<(b
     }
 }
 
-/// `status`의 출력 — 줄마다 `이름 값…`(다른 프로그램도 읽을 수 있게 고정).
 /// 직접 경로를 못 만든 원인 후보를 사람이 읽을 줄로(DR-19 · docs/01 §4-5의 0단). 한 줄 = 원인 + 해 볼 것.
 pub(crate) fn cause_lines(causes: &[nlink_core::diag::Cause]) -> Vec<&'static str> {
     use nlink_core::diag::Cause;
@@ -158,6 +157,20 @@ pub(crate) fn cause_lines(causes: &[nlink_core::diag::Cause]) -> Vec<&'static st
         .collect()
 }
 
+/// 제공 측(`expose`)에서 경로 문제로 연결을 끝냈을 때의 안내. 고칠 것이 이 PC 쪽에 있을 수 있는 경우만
+/// 낸다. 이 줄은 허용 목록과 무관하게 불리므로(허용하지 않은 기기도 왔다가 끊긴다) 문구가 "허용한 기기라면"
+/// 으로 한정한다. 직접 경로가 없다는 것만 말한다 — 릴레이로 만났는지 아예 경로가 없었는지는 여기서 모른다.
+/// 접속 측이 먼저 포기해 닫은 경우에도 불린다(닫는 사유로 가린다 — tunnel.rs `note_peer_gave_up`).
+/// 쓰던 경로를 잃은 것(`DirectLost` · `PathLost`)은 망이 흔들린 것이라 권할 설정이 없다.
+pub(crate) fn serve_end_hint(reason: nlink_core::policy::EndReason) -> Option<&'static str> {
+    use nlink_core::policy::EndReason;
+    match reason {
+        EndReason::NoDirectPath => Some("a device connected but no direct path to it could be opened, so the connection was closed (direct-only): UDP is blocked on one side, or both sides are behind NATs that cannot be traversed (if this is a device you allowed: on this PC try a fixed 'net.bind' port, a port forward on the router, and that address in 'net.external_addr')"),
+        EndReason::NoPath | EndReason::DirectLost | EndReason::PathLost => None,
+    }
+}
+
+/// `status`의 출력 — 줄마다 `이름 값…`(다른 프로그램도 읽을 수 있게 고정).
 pub(crate) fn status_text(status: &nlink_core::control::Status) -> String {
     use nlink_core::wire::Kind;
     let mut out = format!(
@@ -458,5 +471,22 @@ mod tests {
                 "id {peer}\nuptime 1h2m\nversion 0.1.0\nrelay https://relay.example/ refused\nsessions 1\nsession {peer} rdp udp 1m5s\n"
             )
         );
+    }
+
+    /// 제공 측 안내는 "직접 경로를 못 만들었다"에만 붙고, 고칠 설정 키 이름을 담는다.
+    #[test]
+    fn serve_end_hint_only_for_no_direct_path() {
+        use nlink_core::policy::EndReason;
+        let hint = serve_end_hint(EndReason::NoDirectPath).expect("hint");
+        for key in ["net.bind", "net.external_addr"] {
+            assert!(hint.contains(key), "{hint}");
+        }
+        for reason in [
+            EndReason::NoPath,
+            EndReason::DirectLost,
+            EndReason::PathLost,
+        ] {
+            assert_eq!(serve_end_hint(reason), None);
+        }
     }
 }
