@@ -25,7 +25,10 @@ cd "${ROOT}" || exit 1
 TASK="Nexa Link (system)"
 DIR=/c/nlink-ci
 BIN="${DIR}/nexa-link.exe"
-STATE="$(cygpath -u "${PROGRAMDATA}")/nexa-link"
+# Git Bash에서는 이 환경 변수의 이름이 대소문자를 가린다(ProgramData) — 명령 프롬프트에 물어 정한다.
+PD="$(cmd /c "echo %ProgramData%" | tr -d '\r\n')"
+[ -n "${PD}" ] && [ "${PD}" != "%ProgramData%" ] || { echo "★ SYSTEM-SERVICE 실패: cannot resolve ProgramData"; exit 1; }
+STATE="$(cygpath -u "${PD}")/nexa-link"
 # 작업의 표준 출력은 어디에도 남지 않으므로(주소를 읽을 수 없다) 포트를 정해 둔다.
 ADDR=127.0.0.1:47123
 CONNECT_PID=""
