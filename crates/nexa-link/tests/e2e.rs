@@ -577,6 +577,44 @@ fn allow_and_revoke_work_without_a_running_agent() {
     assert!(!run_ok(&["allowed", "--home", home.path()]).contains(&peer));
 }
 
+/// 연결 수 상한을 실제 전송으로 넘겨 본다: 허용 목록에 없는 기기의 자리(`acl.max_unknown_conns`)가 차면
+/// 다음 모르는 기기의 연결은 받자마자 닫히고, 그래도 허용된 기기는 붙는다(모르는 기기가 밀어내지 못한다).
+#[test]
+fn strangers_beyond_the_limit_are_cut_off_but_allowed_devices_still_connect() {
+    let (home_a, home_b) = (TempHome::new("la"), TempHome::new("lb"));
+    let (home_c, home_d) = (TempHome::new("lc"), TempHome::new("ld"));
+    let (id_a, id_b) = (agent_id(&home_a), agent_id(&home_b));
+    let port = echo_service();
+    let service = format!("tcp:{port}");
+    std::fs::write(
+        Path::new(home_b.path()).join("settings.conf"),
+        "acl.max_unknown_conns=1\n",
+    )
+    .expect("write settings");
+    run_ok(&["allow", &id_a, &service, "--home", home_b.path()]);
+    let mut exposer = Agent::spawn(&["expose", "--home", home_b.path(), "--bind", "127.0.0.1:0"]);
+    let mut seen = Vec::new();
+    exposer.wait_line("ready", &mut seen);
+    let addr = seen
+        .iter()
+        .find_map(|l| l.strip_prefix("listen "))
+        .expect("listen line")
+        .to_owned();
+
+    // 첫 모르는 기기: 자리를 잡는다 — 연결은 유지되고 서비스는 거절된다.
+    let (mut first, local_c) = connect(&home_c, &id_b, &service, &addr);
+    assert_eq!(refused_bytes(&local_c, b"let me in"), 0);
+    // 둘째 모르는 기기: 자리가 없어 받자마자 닫힌다 → 접속 측은 터널이 끝났다고 보고 다시 잇기를 시작한다.
+    let (mut second, _local_d) = connect(&home_d, &id_b, &service, &addr);
+    second.wait_line("reconnecting", &mut Vec::new());
+    // 첫 기기의 연결은 그대로다(밀려나지 않았다).
+    assert!(first.child.try_wait().expect("try_wait").is_none());
+    assert_eq!(refused_bytes(&local_c, b"still here"), 0);
+    // 허용된 기기는 모르는 기기의 자리와 상관없이 붙어서 왕복한다.
+    let (_friend, local_a) = connect(&home_a, &id_b, &service, &addr);
+    assert_eq!(round_trip(&local_a, b"friends get in"), b"friends get in");
+}
+
 /// 남이 읽을 수 있는 신원 키 · 남이 쓸 수 있는 허용 목록 · 설정 파일은 쓰지 않는다(까닭과 고치는 법을 말한다).
 #[cfg(unix)]
 #[test]
