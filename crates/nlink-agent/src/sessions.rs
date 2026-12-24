@@ -54,6 +54,7 @@ pub struct SessionGuard {
 impl Sessions {
     /// 세션 하나를 등록한다. 돌려준 표를 세션이 사는 동안 들고 있는다.
     pub fn open(self: &Arc<Self>, peer: PeerId, service: Service, kind: Kind) -> SessionGuard {
+        crate::activity::bump(0);
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let key = inner.next;
         inner.next += 1;
@@ -90,6 +91,7 @@ impl Sessions {
 
 impl Drop for SessionGuard {
     fn drop(&mut self) {
+        crate::activity::bump(0);
         self.sessions
             .inner
             .lock()

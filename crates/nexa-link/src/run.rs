@@ -199,7 +199,27 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
         .map_err(|e| format!("runtime: {e}"))
 }
 
+/// 일이 지나간 뒤 조용해지면 쓰지 않는 메모리를 OS에 돌려준다(`mem.reclaim_idle_secs` · DR-17).
+/// 주기마다 한 번 깨어나 누적 활동량만 본다 — 일이 없던 유휴에는 아무것도 부르지 않는다.
+fn spawn_reclaim(secs: u64) {
+    if secs == 0 {
+        return;
+    }
+    tokio::spawn(async move {
+        let mut reclaim = nlink_core::idle::Reclaim::new();
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(secs));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            if reclaim.tick(nlink_agent::activity::total()) {
+                let _ = nlink_plat::memory::release_unused();
+            }
+        }
+    });
+}
+
 async fn endpoint(home_dir: &Path, settings: &Settings) -> Result<IrohTransport, String> {
+    spawn_reclaim(settings.mem_reclaim_idle_secs);
     let secret = identity(home_dir)?;
     let opts = BindOptions {
         relay_urls: settings.relay.clone(),

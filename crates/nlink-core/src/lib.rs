@@ -10,6 +10,7 @@ pub mod acl;
 pub mod class;
 pub mod control;
 pub mod id;
+pub mod idle;
 pub mod policy;
 pub mod safety;
 pub mod service;

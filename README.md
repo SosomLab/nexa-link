@@ -148,6 +148,7 @@ Settings live in `settings.conf` in the settings folder (macOS `~/Library/Applic
 | `net.relay_token` | empty | Access token sent to the relays, for a relay that admits only token holders. Needs `https` relays. `config` never prints it. |
 | `audit.file` | empty | `expose` appends one line per connection event (UTC time, full device ID, service, result, bytes) to this file. A relative path is inside the home folder. |
 | `audit.max_bytes` | `1048576` | At this size the audit file is renamed to `<file>.1` and a new one starts. |
+| `mem.reclaim_idle_secs` | `5` | After traffic stops for this many seconds, memory the agent no longer uses is handed back to the OS (`0` = never). |
 | `net.bind` | empty | Local UDP addresses of the tunnel endpoint. |
 | `acl.recheck_secs` | `5` | How often open sessions are re-checked against the allow list. |
 | `acl.silent_deny` | `off` | `on` = a request that is not allowed gets no refusal reply; the stream is just cut. The peer cannot tell "not allowed" from a network failure. Still logged on this side. |

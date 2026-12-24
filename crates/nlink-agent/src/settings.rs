@@ -54,6 +54,8 @@ pub const KEY_UDP_GUARD: &str = "udp.direct_guard";
 pub const KEY_UDP_SEND_BUF: &str = "udp.send_buffer_bytes";
 /// 기본 로컬 포트가 쓰이는 중일 때 옮겨 볼 포트 수.
 pub const KEY_PORT_TRIES: &str = "local.port_tries";
+/// 일이 지나간 뒤 이만큼 조용하면 쓰지 않는 메모리를 OS에 돌려준다(0 = 끔).
+pub const KEY_MEM_RECLAIM: &str = "mem.reclaim_idle_secs";
 /// 접속 기록을 덧붙일 파일.
 pub const KEY_AUDIT_FILE: &str = "audit.file";
 /// 접속 기록 파일의 크기 상한.
@@ -173,6 +175,11 @@ pub const KEYS: &[KeyInfo] = &[
                 about: "rendezvous relays used to find peers; they never carry session data in direct-only",
     },
     KeyInfo {
+        key: KEY_MEM_RECLAIM,
+        accepts: "0..=3600",
+        about: "after traffic stops for this many seconds, memory the process no longer uses is handed back to the OS (0 = never)",
+    },
+    KeyInfo {
         key: KEY_AUDIT_FILE,
         accepts: "file path (empty = off; a relative path is inside the home folder)",
         about: "'expose' appends one line per connection event (UTC time, full device ID, service, result, bytes) to this file",
@@ -275,6 +282,8 @@ pub struct Settings {
     pub audit_file: String,
     /// 접속 기록 파일의 크기 상한(바이트).
     pub audit_max_bytes: u64,
+    /// 조용해진 뒤 메모리를 반납하기까지의 시간(초 · 0 = 끔).
+    pub mem_reclaim_idle_secs: u64,
 }
 
 impl Default for Settings {
@@ -309,6 +318,7 @@ impl Default for Settings {
             relay_token: Secret::default(),
             audit_file: String::new(),
             audit_max_bytes: 1_048_576,
+            mem_reclaim_idle_secs: 5,
         }
     }
 }
@@ -437,6 +447,7 @@ impl Settings {
             KEY_AUDIT_FILE => {
                 (!value.chars().any(char::is_control)).then(|| self.audit_file = value.to_owned())
             }
+            KEY_MEM_RECLAIM => number(value, 0, 3600_u64).map(|v| self.mem_reclaim_idle_secs = v),
             KEY_AUDIT_MAX => {
                 number(value, 4096, 1_073_741_824_u64).map(|v| self.audit_max_bytes = v)
             }
@@ -531,6 +542,7 @@ impl Settings {
             KEY_NET_RELAY_TOKEN => self.relay_token.0.clone(),
             KEY_AUDIT_FILE => self.audit_file.clone(),
             KEY_AUDIT_MAX => self.audit_max_bytes.to_string(),
+            KEY_MEM_RECLAIM => self.mem_reclaim_idle_secs.to_string(),
             _ => String::new(),
         }
     }
@@ -626,6 +638,7 @@ mod tests {
             relay_token: Secret("tok-1.A.b~c+d/e=".to_owned()),
             audit_file: "logs/audit log.txt".to_owned(),
             audit_max_bytes: 4096,
+            mem_reclaim_idle_secs: 0,
         };
         for s in [Settings::default(), custom] {
             let text = s.to_text();

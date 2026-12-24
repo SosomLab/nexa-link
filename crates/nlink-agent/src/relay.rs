@@ -124,6 +124,7 @@ where
                 }
                 send.write_all(&buf[..n]).await?;
                 *to_peer += n as u64;
+                crate::activity::bump(n);
             }
         };
         let down = async move {
@@ -134,6 +135,7 @@ where
                     local_wr.shutdown().await?;
                     return Ok::<(), Stop>(());
                 }
+                crate::activity::bump(n);
                 local_wr.write_all(&buf[..n]).await?;
                 // 로컬 쪽이 버퍼를 두는 통로(표준 출력은 줄 단위로 모은다)여도 받은 즉시 내보낸다.
                 // 이게 없으면 줄바꿈으로 끝나지 않는 바이트(예: SSH 키 교환)가 버퍼에 남아 양쪽이 서로 기다린다.

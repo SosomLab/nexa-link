@@ -30,6 +30,16 @@ trap cleanup EXIT
 fail() { echo "★ MEASURE 실패: $*" | tee -a "${SUM}"; exit 1; }
 wait_for() { local n=$(( $1 * 10 )); shift; while [ "${n}" -gt 0 ]; do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; n=$((n-1)); done; return 1; }
 rss_kb() { ps -o rss= -p "$1" 2>/dev/null | tr -d ' '; }
+# 실제 점유 — OS가 이 프로세스 몫으로 치는 메모리. macOS의 ps RSS는 할당기가 "다시 써도 된다"고 돌려준
+# 쪽까지 세므로(반납해도 줄지 않는다) physical footprint를 읽는다. 그 밖의 OS는 RSS가 곧 그 값이다.
+mem_kb() {
+  if [ "$(uname -s)" = Darwin ] && command -v vmmap >/dev/null 2>&1; then
+    vmmap --summary "$1" 2>/dev/null | awk '/^Physical footprint:/ { v=$3; u=substr(v,length(v)); n=substr(v,1,length(v)-1);
+      if (u=="M") n*=1024; else if (u=="G") n*=1048576; printf "%d\n", n; exit }'
+  else
+    rss_kb "$1"
+  fi
+}
 cpu_time() { ps -o time= -p "$1" 2>/dev/null | tr -d ' '; }
 # 프로세스가 지금까지 쓴 CPU 시간(밀리초). Linux는 /proc(10ms 눈금), 그 밖은 ps의 [시:]분:초.백분초.
 cpu_ms() {
@@ -71,6 +81,10 @@ wait_for 20 grep -q '^ready$' "${OUT}/expose.out" || fail "expose did not get re
 ADDR="$(sed -n 's/^listen //p' "${OUT}/expose.out" | head -1)"
 sleep 2
 echo "idle_expose_rss_kb=$(rss_kb "${EXPOSE}")" >> "${SUM}"
+echo "idle_expose_mem_kb=$(mem_kb "${EXPOSE}")" >> "${SUM}"
+if [ "${NLINK_MEASURE_VMMAP:-0}" = 1 ] && command -v vmmap >/dev/null 2>&1; then
+  vmmap --summary "${EXPOSE}" > "${OUT}/vmmap-idle.txt" 2>&1 || true
+fi
 
 "${BIN}" connect "${ID_B}" "tcp:${PORT}" --port 0 --addr "${ADDR}" --home "${OUT}/home-a" --bind 127.0.0.1:0 \
   > "${OUT}/connect.out" 2> "${OUT}/connect.err" &
@@ -104,6 +118,7 @@ python3 scripts/lib/netbench.py multi "${LOCAL_PORT}" tunnel_multi8 >> "${SUM}" 
 {
   echo "loaded_expose_rss_kb=$(rss_kb "${EXPOSE}") cpu_time=$(cpu_time "${EXPOSE}")"
   echo "loaded_connect_rss_kb=$(rss_kb "${CONNECT}") cpu_time=$(cpu_time "${CONNECT}")"
+  echo "loaded_expose_mem_kb=$(mem_kb "${EXPOSE}")"
 } >> "${SUM}"
 grep -q '^path direct ' "${OUT}/connect.out" || fail "tunnel did not report a direct path"
 # 유휴 CPU — 터널이 이어진 채 아무것도 오가지 않는 10초 동안 양쪽 에이전트가 쓴 CPU 시간(DR-3).
@@ -111,6 +126,22 @@ grep -q '^path direct ' "${OUT}/connect.out" || fail "tunnel did not report a di
 C0=$(( $(cpu_ms "${EXPOSE}") + $(cpu_ms "${CONNECT}") ))
 sleep 10
 echo "idle_connected_cpu_ms=$(( $(cpu_ms "${EXPOSE}") + $(cpu_ms "${CONNECT}") - C0 ))" >> "${SUM}"
+# 부하가 지나간 뒤의 상주 — 동작 중에 늘어난 메모리가 유휴에서 되돌아오는가(사용자 2026-12-24).
+#  loaded = 부하 직후 / settled = 조용해지고 12초(터널은 이어진 채) / released = 상대가 끊고 11초(세션 없음).
+#  반납은 조용해진 뒤 `mem.reclaim_idle_secs`(기본 5초)의 한두 주기 안에 일어난다 — 그보다 길게 기다린다.
+sleep 2
+{
+  echo "settled_expose_rss_kb=$(rss_kb "${EXPOSE}")"
+  echo "settled_expose_mem_kb=$(mem_kb "${EXPOSE}")"
+  echo "settled_connect_mem_kb=$(mem_kb "${CONNECT}")"
+} >> "${SUM}"
+kill "${CONNECT}" 2>/dev/null; wait "${CONNECT}" 2>/dev/null
+sleep 11
+echo "released_expose_mem_kb=$(mem_kb "${EXPOSE}")" >> "${SUM}"
+# 무엇이 메모리를 붙들고 있는지(선택 · macOS) — NLINK_MEASURE_VMMAP=1이면 영역별 요약을 남긴다.
+if [ "${NLINK_MEASURE_VMMAP:-0}" = 1 ] && command -v vmmap >/dev/null 2>&1; then
+  vmmap --summary "${EXPOSE}" > "${OUT}/vmmap-released.txt" 2>&1 || true
+fi
 
 # 비교 줄 — 더해진 지연(마이크로초)과 처리량 비율.
 python3 - "${SUM}" >> "${SUM}" <<'PY'

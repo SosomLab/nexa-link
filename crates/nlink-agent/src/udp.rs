@@ -163,6 +163,7 @@ pub(crate) async fn serve_flow<C: Connection>(
             got = entry.socket.recv(&mut buf[FLOW_ID_LEN..]) => {
                 // 대상 포트가 닫혀 있으면 OS가 오류로 알려 온다 — 흐름은 유지하고(서비스가 곧 뜰 수 있다) 그 한 번만 넘어간다.
                 if let Ok(n) = got {
+                    crate::activity::bump(n);
                     last_out = Instant::now();
                     if !count_send(conn.send_datagram(frame_into(&mut buf, flow, n), true), &mut stats) {
                         break;
@@ -296,6 +297,7 @@ where
             got = socket.recv_from(&mut buf[FLOW_ID_LEN..]) => {
                 // 받기 오류는 그 한 번만 넘어간다(앞서 보낸 것이 닿지 않았다는 OS의 통지일 수 있다).
                 let Ok((n, src)) = got else { continue };
+                crate::activity::bump(n);
                 if !is_loopback(&src) {
                     continue;
                 }

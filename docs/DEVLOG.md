@@ -4,6 +4,7 @@
 
 ## 2026-12-24
 
+- 12-24 50차 — **유휴 메모리 반납**(DR-17 · 사용자 요청): 부하 뒤에도 10 MB를 붙들던 원인 = 할당기(쓰는 힙 0.5 MB · 조각화 96%) → 조용해지면 OS에 반납(`mem.reclaim_idle_secs` 기본 5초) · 실제 점유 부하 직후 10.6 MB → **1.7 MB** · 유휴 CPU 그대로 · 예산 3항목 추가 · 결정 DR-17~19 기록 · 설치본 CI 빨강 두 건(검증 쪽) 수정([journal §49~50](journal/2026-12-24.md)).
 - 12-24 49차 — **설치본 첫 조각**(T-40 · 사용자 요청): Linux `.deb` · macOS `.pkg` · Windows zip + `install.cmd` — 설치하면 시스템 서비스가 등록 · 기동, 제거는 신원을 남기고 완전 제거는 전부 지움 · 서비스 정의는 프로그램이 낸 글 그대로(`autostart --program`) · CI가 러너에 실제 설치해 확인([journal §48](journal/2026-12-24.md)).
 - 12-24 48차 — **시스템 서비스 3-OS 실기**(CI 러너에 실제 등록 → 터널 왕복 → 치움): Linux · macOS(LaunchDaemon) · Windows(부팅 작업 + 방화벽 규칙) 모두 `★ SYSTEM-SERVICE OK` · Windows 공용 폴더가 모든 로컬 사용자에게 읽히는 결함을 등록 안내의 `icacls` 줄로 막음([journal §47](journal/2026-12-24.md)).
 - 12-24 47차 — **시스템 서비스 등록 첫 조각**(T-33 · 사용자 요청): `autostart --system`(systemd 시스템 유닛 = 권한 없는 계정 + 샌드박스 / LaunchDaemon / 부팅 작업 + 방화벽 규칙 — 출력만) · 기기 공용 폴더 `--system` · 관리자가 쓴 파일을 서비스 계정에 넘김 · Linux는 CI 러너에 실제 등록해 터널 왕복까지 확인(`★ SYSTEM-SERVICE OK` · 러너의 systemd는 서비스 폴더를 ID 매핑으로 붙임 — 프로세스 UID 64359 · 디스크 소유자 65534)([journal §46](journal/2026-12-24.md)).
