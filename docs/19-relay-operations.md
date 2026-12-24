@@ -182,7 +182,7 @@ nexa-link connect <peer-id> rdp --relay https://relay.example
 ```
 
 - **양쪽 동일 지정이 필요한 까닭(코드 사실)**: 접속 측은 상대의 홈 릴레이를 **자기 설정의 첫 번째 릴레이로 가정**한다 — `crates/nexa-link/src/run.rs`에서 `PeerAddr { relay: settings.relay.first().cloned(), … }`. 그러므로 목록을 여러 개 줄 때도 **첫 항목을 양쪽에서 같게** 둔다.
-- 설정 검사는 `https://` 또는 `http://`로 시작하는지만 본다(`crates/nlink-agent/src/settings.rs`의 `KEY_NET_RELAY`). `http://`는 `--dev` 릴레이 시험용으로만 쓴다(배포본에서의 동작은 미확인).
+- 설정 검사(`crates/nlink-agent/src/settings.rs`의 `relay_url_ok` · `--relay`도 같은 검사): `https://`이거나, 평문 `http://`이면 **이 PC 자신(loopback)** 일 때만 받는다(12-25 · 보안 검토 L-7 — 평문 릴레이로는 기기 ID와 누가 누구와 이어지려는지가 길목에서 보인다). `--dev` 릴레이를 다른 PC에 두고 시험하려면 TLS를 붙이거나 양쪽 PC에서 그 PC로 포트를 넘겨(`ssh -L 3340:127.0.0.1:3340 <릴레이 PC>`) `http://127.0.0.1:3340`으로 쓴다(포트 넘기기 방식은 미확인).
 - **확인 방법**
   0. 릴레이에 붙었는지부터 본다(12-24 추가): `expose` · `connect`는 붙으면 표준 출력에 `relay ready <url>`을 내고, 릴레이가 거절하면(토큰 · 허용 목록) 표준 오류에 `warning: relay <url> refused this device …`, 10초 안에 어느 릴레이에도 붙지 못하면 `warning: no relay connected after 10s …`를 낸다. **홈 릴레이 주소가 보인다는 것은 붙었다는 뜻이 아니다** — 거절돼도 주소는 나온다(시험으로 확인 · journal §30).
   1. 두 PC에 같은 `--relay`를 주고 `connect`를 건다. 표준 출력에 `path direct <peer>`가 나오면 직접 경로가 성립한 것이다(`run.rs`의 `route_ready`).

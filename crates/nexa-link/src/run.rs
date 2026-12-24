@@ -131,6 +131,16 @@ fn settings(home_dir: &Path, common: &Common) -> Result<Settings, String> {
         settings.bind.clone_from(&common.bind);
     }
     if !common.relay.is_empty() {
+        // 명령줄로 준 주소도 설정 파일과 같은 검사를 지난다.
+        if let Some(bad) = common
+            .relay
+            .iter()
+            .find(|u| !nlink_agent::settings::relay_url_ok(u))
+        {
+            return Err(format!(
+                "--relay {bad}: use an https:// address (plain http:// is accepted only for this machine, e.g. http://127.0.0.1:3340)"
+            ));
+        }
         settings.relay.clone_from(&common.relay);
     }
     Ok(settings)

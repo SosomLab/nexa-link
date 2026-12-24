@@ -489,9 +489,7 @@ impl Settings {
                 .map(|v| self.bind = v),
             KEY_NET_RELAY => {
                 let urls: Vec<String> = list(value).map(str::to_owned).collect();
-                let fine = urls
-                    .iter()
-                    .all(|u| u.starts_with("https://") || u.starts_with("http://"));
+                let fine = urls.iter().all(|u| relay_url_ok(u));
                 fine.then(|| self.relay = urls)
             }
             KEY_AUDIT_FILE => {
@@ -650,6 +648,35 @@ impl Settings {
     }
 }
 
+/// 릴레이 주소로 받아도 되는가 — `https://…`이거나, 평문 `http://`이면 **이 PC 자신**(loopback)일 때만.
+///
+/// 평문 릴레이로는 기기 ID와 "누가 누구와 이어지려 하는가"가 길목에서 그대로 보이고 주소 교환을
+/// 바꿔치기할 수 있다(터널 내용은 그래도 종단 간 암호화다). 시험용 릴레이를 다른 PC에 두려면 TLS를
+/// 붙이거나 그 PC로 포트를 넘겨(예: `ssh -L`) loopback 주소로 쓴다.
+#[must_use]
+pub fn relay_url_ok(url: &str) -> bool {
+    if url.starts_with("https://") {
+        return true;
+    }
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority
+            .rsplit_once(':')
+            .map_or(authority, |(host, _)| host),
+    };
+    host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -752,6 +779,7 @@ mod tests {
             ),
             ("net.bind=127.0.0.1", 1, KEY_NET_BIND),
             ("net.relay=relay.example", 1, KEY_NET_RELAY),
+            ("net.relay=http://relay.example", 1, KEY_NET_RELAY),
             ("net.relay_token=has space", 1, KEY_NET_RELAY_TOKEN),
             ("acl.silent_deny=yes", 1, KEY_ACL_SILENT),
             ("acl.hours=9-18", 1, KEY_ACL_HOURS),
@@ -774,6 +802,34 @@ mod tests {
             (1, 3600, 1_048_576)
         );
         assert!(s.bind.is_empty() && s.relay.is_empty());
+    }
+
+    #[test]
+    fn plain_http_relays_are_accepted_only_on_this_machine() {
+        for good in [
+            "https://relay.example",
+            "https://relay.example:8443/path",
+            "http://127.0.0.1:3340",
+            "http://127.9.9.9",
+            "http://localhost:3340/",
+            "http://[::1]:3340",
+        ] {
+            assert!(relay_url_ok(good), "{good}");
+        }
+        for bad in [
+            "http://relay.example",
+            "http://192.0.2.7:3340",
+            "http://127.0.0.1.relay.example",
+            "http://localhost.relay.example:80",
+            "http://user@127.0.0.1:3340",
+            "http://127.0.0.1@relay.example",
+            "http://[2001:db8::1]:3340",
+            "http://",
+            "relay.example",
+            "ftp://127.0.0.1",
+        ] {
+            assert!(!relay_url_ok(bad), "{bad}");
+        }
     }
 
     #[test]
