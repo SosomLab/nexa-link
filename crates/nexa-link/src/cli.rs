@@ -29,6 +29,8 @@ Usage:
       (asks the running 'expose' of this home: device ID, uptime, open sessions)
   nexa-link stop
       (asks the running 'expose' of this home to shut down cleanly; prints 'stopped' once it is gone)
+  nexa-link doctor
+      (checks this device's side of the network: addresses, relay; says what is wrong and which setting to try)
   nexa-link relay-id [<peer-id>]
       (prints a device ID in the form a relay server's allow list takes; this device when omitted)
   nexa-link autostart [--system] [--program <path>]
@@ -90,6 +92,8 @@ pub(crate) enum Command {
     /// 떠 있는 `expose`의 상태를 보여 준다.
     Status(Common),
     Stop(Common),
+    /// 이 기기 쪽 망 상태를 점검한다.
+    Doctor(Common),
     /// 상대 기기와의 안전번호를 출력한다.
     Verify {
         common: Common,
@@ -306,6 +310,10 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
             no_extra("stop")?;
             Ok(Command::Stop(common))
         }
+        ["doctor"] => {
+            no_extra("doctor")?;
+            Ok(Command::Doctor(common))
+        }
         ["relay-id"] => {
             no_extra("relay-id")?;
             Ok(Command::RelayId { common, peer: None })
@@ -376,6 +384,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                 "id" | "config"
                     | "autostart"
                     | "relay-id"
+                    | "doctor"
                     | "status"
                     | "stop"
                     | "verify"
@@ -660,6 +669,8 @@ mod tests {
     fn status_takes_only_common_options() {
         assert!(matches!(parse(&["status"]), Ok(Command::Status(_))));
         assert!(parse(&["status", "now"]).is_err());
+        assert!(matches!(parse(&["doctor"]), Ok(Command::Doctor(_))));
+        assert!(parse(&["doctor", "now"]).is_err());
         assert!(parse(&["status", "--port", "1"]).is_err());
         assert!(matches!(parse(&["stop"]), Ok(Command::Stop(_))));
         assert!(parse(&["stop", "now"]).is_err());

@@ -245,8 +245,24 @@ fn explain_no_path(
     target: &PeerAddr,
     path: PathState,
 ) {
-    use nlink_core::diag::{diagnose, NetFacts, RelayLink};
-    let relay = (!settings.relay.is_empty()).then(|| {
+    use nlink_core::diag::{diagnose, NetFacts};
+    let facts = NetFacts {
+        path,
+        relay: relay_link(transport, settings),
+        peer_addrs_known: !target.direct.is_empty(),
+        local_routable: is_routable(transport),
+    };
+    for line in hint::cause_lines(&diagnose(&facts)) {
+        eprintln!("cause: {line}");
+    }
+}
+
+fn relay_link(
+    transport: &IrohTransport,
+    settings: &Settings,
+) -> Option<nlink_core::diag::RelayLink> {
+    use nlink_core::diag::RelayLink;
+    (!settings.relay.is_empty()).then(|| {
         RelayLink::best(transport.relays().iter().map(|r| match r.state {
             nlink_iroh::RelayState::Connecting => RelayLink::Connecting,
             nlink_iroh::RelayState::Connected => RelayLink::Connected,
@@ -254,20 +270,62 @@ fn explain_no_path(
             nlink_iroh::RelayState::Failed(_) => RelayLink::Failing,
         }))
         .unwrap_or(RelayLink::Connecting)
-    });
-    let facts = NetFacts {
-        path,
-        relay,
-        peer_addrs_known: !target.direct.is_empty(),
-        local_routable: transport
-            .local_addr()
-            .direct
-            .iter()
-            .any(|a| !a.ip().is_loopback()),
-    };
-    for line in hint::cause_lines(&diagnose(&facts)) {
-        eprintln!("cause: {line}");
-    }
+    })
+}
+
+fn is_routable(transport: &IrohTransport) -> bool {
+    transport
+        .local_addr()
+        .direct
+        .iter()
+        .any(|a| !a.ip().is_loopback())
+}
+
+/// `doctor` — 이 기기 쪽 망 상태를 점검해 알린다(DR-19 · docs/01 §4-5의 0단). 상대 없이 이쪽만 본다:
+/// 묶인 주소 · 릴레이에 붙는지. 고장이 있으면 `cause:` 줄과 함께 실패로 끝난다(스크립트가 판정할 수 있게).
+/// UDP가 밖으로 나가는지 · NAT 유형은 아직 재지 않는다 — 그렇다고 적는다.
+pub(crate) fn doctor(home_dir: &Path, common: &Common) -> Result<(), String> {
+    use nlink_core::diag::{check_local, RelayLink};
+    let settings = settings(home_dir, common)?;
+    runtime()?.block_on(async {
+        let transport = endpoint(home_dir, &settings).await?;
+        println!("id {}", transport.local_id());
+        for addr in transport.local_addr().direct {
+            println!("listen {addr}");
+        }
+        // 릴레이는 결과가 날 때까지만 기다린다(붙었다 · 거절 · 실패 — 길어도 RELAY_WAIT).
+        let deadline = std::time::Instant::now() + RELAY_WAIT;
+        let mut link = relay_link(&transport, &settings);
+        while link == Some(RelayLink::Connecting) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            link = relay_link(&transport, &settings);
+        }
+        // 기다릴 만큼 기다렸는데도 붙는 중이면 닿지 않는 것으로 본다.
+        if link == Some(RelayLink::Connecting) {
+            link = Some(RelayLink::Failing);
+        }
+        for report in transport.relays() {
+            if let Some((_, line)) = hint::relay_line(&report.url, &report.state) {
+                println!("{line}");
+            }
+        }
+        let causes = check_local(link, is_routable(&transport));
+        transport.close().await;
+        let mut problems = 0;
+        for (cause, line) in causes.iter().zip(hint::cause_lines(&causes)) {
+            if cause.is_note() {
+                println!("note: {line}");
+            } else {
+                problems += 1;
+                eprintln!("cause: {line}");
+            }
+        }
+        if problems > 0 {
+            return Err(format!("{problems} problem(s) found on this device's side"));
+        }
+        println!("ok: nothing wrong found on this device's side (not checked: whether UDP gets out, NAT type)");
+        Ok(())
+    })
 }
 
 fn describe(end: &TunnelEnd) -> String {

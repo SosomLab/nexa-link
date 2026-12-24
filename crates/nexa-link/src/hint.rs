@@ -140,6 +140,7 @@ pub(crate) fn cause_lines(causes: &[nlink_core::diag::Cause]) -> Vec<&'static st
             Cause::RelayNotReady => "the relay was still connecting when the attempt ended (try again; 'path.direct_wait_secs' sets how long to wait)",
             Cause::PeerNotFound => "the relay is connected but the peer is not there (is 'nexa-link expose' running on the peer, with the same 'net.relay'?)",
             Cause::PeerAddrsUnreachable => "the peer did not answer at the address given (it may be off, the address may have changed, or UDP is blocked on the way)",
+            Cause::NoRelay => "no relay is set: peers can reach this device only at an address you give them (set 'net.relay' to let them find it)",
             Cause::PunchFailed => "the peer was found through the relay but no direct path could be opened: UDP is blocked on one side, or both sides are behind NATs that cannot be traversed (try a fixed 'net.bind' port with a port forward on the peer's router)",
         })
         .collect()

@@ -331,6 +331,28 @@ fn connect_failure_says_why() {
     assert!(err.contains("'net.relay'"), "{err}");
 }
 
+/// `doctor` — loopback에만 묶으면 고장으로 알리고 1로 끝난다(망을 건드리지 않는 경우라 빠르다).
+#[test]
+fn doctor_reports_this_side_of_the_network() {
+    let home = TempHome::new("doc");
+    let lo = Command::new(BIN)
+        .args(["doctor", "--home", home.path(), "--bind", "127.0.0.1:0"])
+        .env_remove("NLINK_HOME")
+        .output()
+        .expect("run");
+    assert_eq!(lo.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&lo.stderr);
+    assert!(
+        err.contains("cause: this device has no network address besides loopback"),
+        "{err}"
+    );
+    let out = String::from_utf8_lossy(&lo.stdout).into_owned();
+    assert!(
+        out.starts_with("id ") && out.contains("\nlisten 127.0.0.1:"),
+        "{out}"
+    );
+}
+
 fn run_config(home: &TempHome, extra: &[&str]) -> std::process::Output {
     let mut args = vec!["config", "--home", home.path()];
     args.extend_from_slice(extra);

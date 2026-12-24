@@ -58,6 +58,31 @@ pub enum Cause {
     PeerAddrsUnreachable,
     /// 상대와 릴레이로는 만났는데 직접 경로를 뚫지 못했다(UDP 차단이나 양쪽 NAT).
     PunchFailed,
+    /// 릴레이를 쓰지 않는다 — 고장은 아니지만 상대는 이 기기의 주소를 따로 알아야 한다.
+    NoRelay,
+}
+
+impl Cause {
+    /// 고장이 아니라 알아 둘 것인가.
+    #[must_use]
+    pub fn is_note(self) -> bool {
+        self == Self::NoRelay
+    }
+}
+
+/// 상대 없이 이 기기 쪽만 본 점검(`doctor`). 문제가 없으면 비어 있다.
+#[must_use]
+pub fn check_local(relay: Option<RelayLink>, local_routable: bool) -> Vec<Cause> {
+    if !local_routable {
+        return vec![Cause::Offline];
+    }
+    match relay {
+        None => vec![Cause::NoRelay],
+        Some(RelayLink::Refused) => vec![Cause::RelayRefused],
+        Some(RelayLink::Failing) => vec![Cause::RelayUnreachable],
+        Some(RelayLink::Connecting) => vec![Cause::RelayNotReady],
+        Some(RelayLink::Connected) => Vec::new(),
+    }
 }
 
 /// 원인 후보를 가능성이 높은 순서로 낸다. 직접 경로가 있으면 비어 있다.
@@ -92,7 +117,7 @@ pub fn diagnose(facts: &NetFacts) -> Vec<Cause> {
 
 #[cfg(test)]
 mod tests {
-    use super::{diagnose, Cause, NetFacts, RelayLink};
+    use super::{check_local, diagnose, Cause, NetFacts, RelayLink};
     use crate::policy::PathState;
 
     fn facts(path: PathState, relay: Option<RelayLink>, addrs: bool, routable: bool) -> NetFacts {
@@ -114,6 +139,18 @@ mod tests {
         );
         assert_eq!(RelayLink::best([Connecting, Failing]), Some(Failing));
         assert_eq!(RelayLink::best([Failing, Refused]), Some(Refused));
+    }
+
+    #[test]
+    fn local_check_names_one_thing_or_nothing() {
+        use RelayLink::{Connected, Connecting, Failing, Refused};
+        assert_eq!(check_local(Some(Connected), false), [Cause::Offline]);
+        assert_eq!(check_local(Some(Connected), true), []);
+        assert_eq!(check_local(None, true), [Cause::NoRelay]);
+        assert_eq!(check_local(Some(Refused), true), [Cause::RelayRefused]);
+        assert_eq!(check_local(Some(Failing), true), [Cause::RelayUnreachable]);
+        assert_eq!(check_local(Some(Connecting), true), [Cause::RelayNotReady]);
+        assert!(Cause::NoRelay.is_note() && !Cause::Offline.is_note());
     }
 
     /// 조건마다 그것만 바꿔 결과가 달라지는 짝을 둔다(MC/DC).

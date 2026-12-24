@@ -49,6 +49,7 @@ fn main() -> ExitCode {
         }
         Command::Status(common) => home_dir(&common).and_then(|dir| run::status(&dir)),
         Command::Stop(common) => home_dir(&common).and_then(|dir| run::stop(&dir)),
+        Command::Doctor(common) => home_dir(&common).and_then(|dir| run::doctor(&dir, &common)),
         Command::RelayId { common, peer } => match peer {
             Some(peer) => run::relay_id(peer),
             None => home_dir(&common)
