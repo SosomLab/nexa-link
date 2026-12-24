@@ -81,7 +81,10 @@ PID="$(systemctl show -p MainPID --value nexa-link)"
 RUN_UID="$(ps -o uid= -p "${PID}" | tr -d ' ')"
 [ -n "${RUN_UID}" ] && [ "${RUN_UID}" != "0" ] || fail "service runs as uid '${RUN_UID}' (expected an unprivileged account)"
 [ "$(sudo stat -L -c %a "${STATE}")" = "700" ] || fail "state folder mode is $(sudo stat -L -c %a "${STATE}")"
-[ "$(sudo stat -L -c %u "${STATE}")" = "${RUN_UID}" ] || fail "state folder is not owned by the service account"
+# 디스크에 보이는 소유자는 프로세스 UID와 다를 수 있다(새 systemd는 서비스 폴더를 ID 매핑으로 붙인다).
+# 기준은 "서비스가 직접 만든 파일(신원)의 소유자" — 관리자가 만든 파일도 그와 같아야 서비스가 읽는다.
+SERVICE_OWNER="$(sudo stat -c %u:%g "${STATE}/identity.key")"
+echo "service uid=${RUN_UID} · on-disk owner of its files=${SERVICE_OWNER} · folder=$(sudo stat -L -c %u:%g "${STATE}")"
 
 # 4) 관리자가 허용을 더하면 파일이 서비스 계정의 것이 된다(root 소유 0600이면 서비스가 못 읽는다).
 python3 -c '
@@ -103,7 +106,7 @@ wait_for 5 test -s "${WORK}/echo.port" || fail "echo server"
 ECHO_PORT="$(cat "${WORK}/echo.port")"
 CLIENT_ID="$("${BIN}" id --home "${WORK}/client")" || fail "client id"
 sudo "${BIN}" --system allow "${CLIENT_ID}" "tcp:${ECHO_PORT}" >/dev/null || fail "allow"
-[ "$(sudo stat -c %u "${STATE}/allow.conf")" = "${RUN_UID}" ] || fail "allow.conf is owned by uid $(sudo stat -c %u "${STATE}/allow.conf"), not the service account"
+[ "$(sudo stat -c %u:%g "${STATE}/allow.conf")" = "${SERVICE_OWNER}" ] || fail "allow.conf is owned by $(sudo stat -c %u:%g "${STATE}/allow.conf"), not like the service's own files (${SERVICE_OWNER})"
 sudo "${BIN}" --system allowed | grep -q "${CLIENT_ID}" || fail "allowed does not list the client"
 
 # 5) 샌드박스 안의 서비스로 실제 터널이 열린다(일반 사용자 쪽 connect → 서비스 → echo).
