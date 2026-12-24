@@ -1,0 +1,22 @@
+# cargo-deny — 의존 crate의 공개 보안 권고(RustSec) 대조(DR-21 · docs/10 §1).
+#   로컬:  cargo deny check advisories      (cargo install cargo-deny)
+#   게이트: scripts/gate.sh full 의 `advisories` 단계(권고가 새로 나오면 push 전에 멈춘다).
+#   CI에는 넣지 않는다 — 권고는 날마다 새로 나와 코드와 무관하게 CI가 빨개진다(형제 저장소 nexa-sql의 방침과 같다).
+
+[graph]
+# 세 OS의 의존을 함께 본다(Windows 전용 · macOS 전용 crate가 빠지지 않게).
+targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+
+[advisories]
+# 취약점 권고는 하나도 무시하지 않는다. 아래는 "관리 중단" 알림 가운데 **우리가 올리거나 뺄 수 없는** 것만 —
+# 까닭과 다시 볼 조건을 적는다. 취약점 권고가 붙으면 이 목록으로 넘기지 않고 고친다.
+ignore = [
+    # chrono: 관리 중단 알림(취약점 아님). 전송 라이브러리 iroh =1.7.0이 쓰는 netwatch(와 Windows의 wmi)가
+    # 끌어온다 — 우리 코드는 쓰지 않는다(시각은 표준 라이브러리만). iroh를 올릴 때 다시 본다.
+    { id = "RUSTSEC-2026-0543", reason = "transitive via iroh 1.7.0 -> netwatch (and wmi on Windows); not used by our code; revisit on the next iroh upgrade" },
+]

@@ -35,6 +35,12 @@ package_host() {
     *) return 99 ;;
   esac
 }
+# 의존 crate의 공개 보안 권고(RustSec) 대조(DR-21 · deny.toml). 도구가 없으면 넘기지 않고 실패한다 —
+# "점검했다"와 "점검하지 못했다"가 같은 초록으로 보이면 안 된다.
+advisories_check() {
+  command -v cargo-deny >/dev/null 2>&1 || { echo "cargo-deny is not installed (cargo install cargo-deny)"; return 1; }
+  cargo deny check advisories
+}
 release_size() {
   cargo build --release -p nexa-link || return 1
   local f="target/release/nexa-link"
@@ -55,6 +61,7 @@ if [ "${LEVEL}" = full ]; then
   flow_step release-size release_size
   flow_step budget bash scripts/measure.sh
   flow_step package package_host
+  flow_step advisories advisories_check
   grep -h '^size ' "${FLOW_OUT}"/*-release-size.log >> "${FLOW_SUMMARY}" 2>/dev/null
 fi
 flow_end "${LEVEL}"
