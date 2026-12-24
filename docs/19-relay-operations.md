@@ -1,20 +1,20 @@
 # 19 · 릴레이(랑데부) 서버 운영 — 띄우는 법 · 접근 제한 · 판단 근거
 
 > Nexa Link가 상대를 찾는 데 쓰는 **릴레이 서버를 직접 운영하는 방법과 그 판단 근거**. TODO T-39("릴레이 운영 문서 · 릴레이 접근 토큰 · 터널 전용 안내")의 문서 부분이다. 구조 = [01](01-architecture.md) · 결정 = DR-4 · DR-12 · DR-15([10](10-decision-record.md)) · 시험 절차 = [18](18-build-and-test.md) · 실측 경위 = [journal 12-24 §13 · §14](journal/2026-12-24.md) · 남은 실측 = R-3 · R-4([TODO](TODO.md)).
-> 작성 2026-12-24. 근거는 로컬 소스 **iroh-relay 1.7.0 · iroh 1.7.0**(`~/.cargo/registry/src/index.crates.io-*/`)이다. 소스와 다른 웹 문서가 있으면 소스를 따른다. **실제 릴레이 서버를 띄워 본 적은 없다** — 이 문서의 절차 중 실행으로 확인하지 않은 것은 "미확인"으로 표시한다.
+> 작성 2026-12-24. 근거는 로컬 소스 **iroh-relay 1.7.0 · iroh 1.7.0**(`~/.cargo/registry/src/index.crates.io-*/`)이다. 소스와 다른 웹 문서가 있으면 소스를 따른다. **12-25에 `iroh-relay` 1.7.0 실행 파일을 이 PC의 loopback에서 띄워 확인했다**(자체 서명 인증서 · 밖으로 나가는 통신 없음 · [journal §76](journal/2026-12-24.md)) — "확인(12-25)"은 그 결과다. 실제 도메인 · 공인 인증서 · 서로 다른 망으로는 아직 띄워 보지 않았고, 실행으로 확인하지 않은 것은 "미확인"으로 표시한다.
 
 ## 1. 요지
 
 - **릴레이가 하는 일**: 두 PC가 서로의 주소를 모를 때 공개 키(ID)로 만나게 해 주고, 홀펀칭 협상 패킷을 전해 준다. 선택적으로 QUIC 주소 발견(QAD — "밖에서 보이는 내 주소")을 알려 준다.
 - **하지 않는 일**: direct-only(기본 · DR-4)에서는 **세션 데이터를 나르지 않는다**. 이 PC 실측에서 양방향 8 MiB 전송 중 릴레이 경로 0~4.3 KB(탐침 패킷으로 추정 · §2).
-- **지금 상태**: 공용 릴레이는 운영하지 않는다. 시험은 iroh `test-utils`의 자체 서명 릴레이(127.0.0.1)로만 했다. 배포 실행 파일은 릴레이의 TLS 인증서를 정상 검증하므로 **공인 인증서를 단 실제 릴레이가 있어야** 실기 확인(R-3 · R-4)을 할 수 있다.
+- **지금 상태**: 공용 릴레이는 운영하지 않는다. 시험은 iroh `test-utils`의 자체 서명 릴레이와 실제 `iroh-relay` 실행 파일로 했고, 둘 다 127.0.0.1에서만이다. 배포 실행 파일은 릴레이의 TLS 인증서를 정상 검증하므로 **공인 인증서를 단 실제 릴레이가 있어야** 실기 확인(R-3 · R-4)을 할 수 있다.
 - **릴레이 접근 토큰**은 설정 `net.relay_token`으로 보낸다(12-24 추가 · `https` 릴레이에서만 · §5-2). 릴레이 쪽의 ID 허용 목록(`access.allowlist`)도 쓸 수 있다(단 ID 표기 변환이 필요).
 
 ## 2. 릴레이의 역할과 부담 — 실측 수치로
 
 ### 2-1. 흐름
 
-1. 각 끝점은 시작할 때 설정한 릴레이에 WebSocket(HTTPS `/relay`)으로 붙어 **자기 ID로 자리를 잡는다**(홈 릴레이). 이 PC 실측으로 약 3.0초(고정 대기로 보이나 원인 미확인 · journal §13).
+1. 각 끝점은 시작할 때 설정한 릴레이에 WebSocket(HTTPS `/relay`)으로 붙어 **자기 ID로 자리를 잡는다**(홈 릴레이). 이 PC 실측으로 **주소 발견(QAD)이 켜진 릴레이면 0.29초 · 꺼졌으면 3.06초**(각 4회 · 12-25). QAD가 답하지 않으면 iroh가 주소 확인을 3초까지 기다린다(iroh 1.7.0 `src/net_report/defaults.rs`의 `PROBES_TIMEOUT`) — journal §13의 "3.0초"도 이것으로 보인다. UDP가 막힌 망에서도 같은 3초가 들 것으로 추정한다.
 2. 접속 측은 상대의 **ID + 릴레이 주소**만으로 연결을 건다. 첫 QUIC 패킷은 릴레이를 거쳐 상대에게 간다(실측: 첫 연결 1.05초 · 같은 프로세스의 두 번째 35ms).
 3. 양쪽이 릴레이를 통해 직접 주소 후보를 주고받고 홀펀칭한다. 직접 경로가 열리면(실측: 연결 뒤 +5~7ms) 스트림을 직접 경로에 고정한다.
 4. 이후 릴레이에는 유휴 유지 신호만 남는다. 릴레이 경로 자체는 닫히지 않는다(Backup 경로로 남음 · journal §13).
@@ -40,7 +40,7 @@
 | 세션 데이터 | 0 | 0 |
 
 - 위는 loopback 실측을 선형으로 늘린 **추정**이다. 실제 망에서 직접 경로가 흔들리면 재펀칭 협상이 늘어난다(R-3 · R-5에서 볼 것).
-- 대역보다 먼저 닿을 한도는 **동시 접속 수**(끝점마다 TLS + WebSocket 연결 1개를 계속 붙들고 있다)일 것으로 본다 — 접속당 서버 메모리는 **미측정**.
+- 대역보다 먼저 닿을 한도는 **동시 접속 수**(끝점마다 TLS + WebSocket 연결 1개를 계속 붙들고 있다)일 것으로 본다 — 접속당 서버 메모리는 **약 160 KB**(확인 12-25 · 이 PC macOS · TLS 접속 0 · 50 · 100 · 200개에서 상주 5.8 · 12.6 · 21.0 · 37.3 MB · 붙어만 있는 상태). 1,000개면 약 160 MB로 추정한다.
 - 결론(추정): 개인 · 소규모(끝점 수십~수백) 용도는 가장 작은 VPS로 충분하다. 대역 과금보다 "열린 릴레이가 남에게 쓰이는 위험"(§5-3)이 운영의 주 관심사다.
 
 ## 3. 띄우는 방법
@@ -49,7 +49,7 @@
 
 - 실행 파일 이름 = **`iroh-relay`**. `server` 기능이 있어야 빌드된다 — 소스: iroh-relay 1.7.0 `Cargo.toml`의 `[[bin]] name = "iroh-relay"` · `required-features = ["server"]`.
 - 공식 README의 빌드 방법(iroh 작업공간에서): `cargo build --profile optimized-release --package iroh-relay --features server` → `target/optimized-release/iroh-relay` — 소스: iroh-relay 1.7.0 `README.md` "Build the server".
-- crates.io에서 바로 설치: `cargo install iroh-relay --version 1.7.0 --features server` — 위 `[[bin]]` 선언으로 보아 될 것으로 **추정 · 미확인**(실행해 보지 않았다).
+- crates.io에서 바로 설치: `cargo install iroh-relay --version 1.7.0 --features server` — 위 `[[bin]]` 선언으로 보아 될 것으로 **추정 · 미확인**(실행해 보지 않았다). 같은 crate의 소스를 `cargo build --release --features server --bin iroh-relay`로 짓는 것은 확인했다(12-25 · 시험 전용 의존만 뺌 · 이 PC에서 2분 30초 · 12.9 MB).
 - 판 맞추기: Nexa Link는 iroh `=1.7.0`을 쓴다. 릴레이도 **같은 1.7.0**으로 맞추는 것을 권한다(프로토콜 판 협상이 있으나 판 차이 조합은 미확인).
 - 미리 빌드된 배포본(바이너리 · 컨테이너 이미지)의 유무는 **미확인**.
 
@@ -63,6 +63,7 @@
 | `--dev` | 평문 HTTP · 포트 3340 · TLS 관련 설정 무시(로컬 개발용) |
 
 - **함정**: `--config-path`로 준 파일이 **없으면 오류 없이 기본 설정으로 뜬다** — 소스: `src/main.rs`의 `Config::load`(`if config_path.exists() … else Ok(Config::default())`). 기본 설정 = TLS 없음 · HTTP `[::]:80` · 접근 `everyone` · 지표 켜짐. 경로 오타 하나로 "아무나 쓰는 평문 릴레이"가 된다 → 서비스 기동 전에 파일 존재를 확인하는 단계를 둔다(§3-6).
+- **`RUST_LOG=debug`는 운영에서 쓰지 않는다** — 시작할 때 설정 전체를 찍어 **접근 토큰이 로그에 그대로 남는다**(확인 12-25 · 소스 `src/main.rs`의 `debug!("{relay_config:#?}")`).
 - 로그 수준은 환경 변수 `RUST_LOG`(`tracing_subscriber`의 `EnvFilter::from_default_env`) · 출력은 표준 오류.
 
 ### 3-3. 설정 파일 주요 항목
@@ -95,14 +96,14 @@
 
 ### 3-4. 최소 설정 예 — 자동 인증서(권장안)
 
-`relay.example`(A/AAAA 레코드 → 192.0.2.10)을 가정한다. **이 설정으로 실제 기동해 보지 않았다(미확인)** — 키 이름 · 값의 형식은 위 구조체와 README 예에서 옮겼다.
+`relay.example`(A/AAAA 레코드 → 192.0.2.10)을 가정한다. **이 설정의 키 이름과 값 형식으로 기동하는 것을 확인했다**(12-25 · 주소를 loopback으로 바꾸고 인증서 발급 주소는 이 PC의 닫힌 포트로 돌렸다). 실제 인증서 발급은 **미확인**이다.
 
 ```toml
 # /etc/iroh-relay/config.toml
 enable_relay = true
 enable_quic_addr_discovery = true          # QAD(UDP 7842) — 홀펀칭에 "밖에서 보이는 주소"를 준다
 relay_urls = ["https://relay.example/"]
-min_protocol_version = "iroh-relay-v3"      # 같은 1.7.0 클라이언트가 v3를 말하는지는 미확인 — 처음엔 빼고 확인 후 켠다
+min_protocol_version = "iroh-relay-v3"      # 1.7.0 클라이언트가 붙는 것을 확인(12-25) · relay_urls나 tls.hostname이 없으면 기동 실패
 
 # 터널 전용: Nexa Link 기기만(§5). ID는 iroh EndpointId 표기(§5-2 참고).
 access.allowlist = ["<endpoint-id-1>", "<endpoint-id-2>"]
@@ -127,7 +128,7 @@ max_burst_bytes = 262144
 | --- | --- | --- |
 | `LetsEncrypt` | ACME 자동 발급 · `tokio-rustls-acme` · 검증 방식 **TLS-ALPN-01**(소스: `src/server/http_server.rs`의 "received TLS-ALPN-01 validation request") · `tls.hostname` · `tls.contact` 필수 · 캐시는 `cert_dir` · ACME 디렉터리는 `IROH_RELAY_ACME_URL`로 바꿀 수 있다 | TLS-ALPN-01이므로 **TCP 443이 밖에서 바로 닿아야** 발급된다(앞단 TLS 종단 프록시를 두면 깨질 것으로 추정). `--dev`와 함께 못 쓴다 |
 | `Manual` | 시작할 때 PEM 인증서 · 키를 한 번 읽는다 | 다른 도구(certbot 등)로 받은 인증서. 갱신 뒤 재시작 필요(추정) |
-| `Reloading` | Manual과 같은 파일을 주기적으로 다시 읽는다(소스: `src/main.rs`의 `reloading_resolver(…, DEFAULT_CERT_RELOAD_INTERVAL)`) | 외부 갱신 도구와 짝지을 때 권장. 주기 값은 미확인 |
+| `Reloading` | Manual과 같은 파일을 주기적으로 다시 읽는다(소스: `src/main.rs`의 `reloading_resolver(…, DEFAULT_CERT_RELOAD_INTERVAL)`) | 외부 갱신 도구와 짝지을 때 권장. 주기 = **24시간**(소스: `src/server/resolver.rs`의 `DEFAULT_CERT_RELOAD_INTERVAL`) — 만료 하루 전까지는 새 인증서를 놓아 둔다 |
 
 - 클라이언트(Nexa Link 배포본)는 자체 서명을 받지 않는다 → **공인 CA가 서명한 인증서**여야 한다. Nexa Link가 쓰는 신뢰 저장소(내장 루트 / OS 저장소)가 어느 것인지는 **미확인**(iroh `CaTlsConfig` 기본값을 따름).
 
@@ -136,12 +137,12 @@ max_burst_bytes = 262144
 | 포트 | 용도 | 열지 여부 |
 | --- | --- | --- |
 | TCP 443 | `/relay`(WebSocket) · 지연 탐침 · ACME TLS-ALPN-01 | **필수** |
-| UDP 7842 | QAD(`enable_quic_addr_discovery = true`일 때) | 권장 |
+| UDP 7842 | QAD(`enable_quic_addr_discovery = true`일 때) | **강하게 권장** — 닿지 않으면 릴레이에 붙는 데 약 3초가 더 든다(§2-1) |
 | TCP 80 | captive portal 점검(`/generate_204`) — 서버는 TLS가 있어도 HTTP 소켓을 항상 띄운다 | 선택 · 클라이언트가 이것을 얼마나 쓰는지 미확인 |
 | TCP 9090 | 지표 | **밖에 열지 않는다**(loopback 또는 방화벽 차단) |
 
-- 클라이언트 쪽 설정은 릴레이 URL에서 QAD 포트를 기본 7842로 잡는다(소스: iroh-relay 1.7.0 `src/relay_map.rs`의 `impl From<RelayUrl> for RelayConfig` → `RelayQuicConfig::default()`). 서버에서 QAD를 끄면 그 탐침은 실패할 뿐 연결 자체에 주는 영향은 **미확인**.
-- Nexa Link는 `presets::Minimal`로 끝점을 만든다(`crates/nlink-iroh/src/lib.rs` `bind_inner`) — 이 구성에서 QAD 탐침이 실제로 도는지는 **미확인**.
+- 클라이언트 쪽 설정은 릴레이 URL에서 QAD 포트를 기본 7842로 잡는다(소스: iroh-relay 1.7.0 `src/relay_map.rs`의 `impl From<RelayUrl> for RelayConfig` → `RelayQuicConfig::default()`). 서버에서 QAD를 꺼도 연결은 되지만 릴레이에 붙기까지 약 3초가 걸린다(확인 12-25 · 켜면 0.29초).
+- Nexa Link는 `presets::Minimal`로 끝점을 만든다(`crates/nlink-iroh/src/lib.rs` `bind_inner`) — 이 구성에서도 QAD 탐침이 돈다(확인 12-25 · 끝점 2개에 `qad_connections` 2).
 
 ### 3-7. 서비스로 돌리기(Linux systemd 예 — 미확인)
 
@@ -159,7 +160,8 @@ User=iroh-relay
 ExecStartPre=/usr/bin/test -f /etc/iroh-relay/config.toml   # §3-2 함정: 파일이 없으면 기본(평문 · 개방)으로 뜬다
 ExecStart=/usr/local/bin/iroh-relay --config-path /etc/iroh-relay/config.toml
 AmbientCapabilities=CAP_NET_BIND_SERVICE                     # 443 · 80 바인딩
-Environment=RUST_LOG=info
+Environment=RUST_LOG=info                                    # debug는 토큰을 찍는다(§3-2)
+KillSignal=SIGINT                                            # SIGTERM은 정리 없이 끝난다(아래)
 StateDirectory=iroh-relay                                    # /var/lib/iroh-relay (ACME 캐시)
 Restart=on-failure
 
@@ -167,9 +169,10 @@ Restart=on-failure
 WantedBy=multi-user.target
 ```
 
-- 기동 확인: `curl -s https://relay.example/healthz`(경로는 소스 `src/server.rs`의 `request_handler(Method::GET, "/healthz", …)` · 응답 본문 형식은 미확인).
+- 기동 확인: `curl -s https://relay.example/healthz`(경로는 소스 `src/server.rs`의 `request_handler(Method::GET, "/healthz", …)` · 응답 = `{"status":"ok","version":"1.7.0","git_hash":"unknown"}` · 확인 12-25). TLS를 켜면 **HTTPS에만** 있다 — HTTP 소켓의 `/healthz`는 404다.
 - 지표: 9090 소켓은 **경로와 무관하게** OpenMetrics 텍스트를 돌려주고 인증이 없다(소스: iroh-metrics 1.0.3 `src/service.rs`의 `handler`). 주요 계수는 iroh-relay 1.7.0 `src/server/metrics.rs` — `bytes_sent` · `bytes_recv` · `accepts` · `disconnects` · `unique_client_keys` · `send_packets_dropped` · `bytes_rx_ratelimited_total` · `conns_rx_ratelimited_total` · `qad_connections` 등.
-- 종료는 Ctrl-C(SIGINT)를 받으면 정리한다(소스: `src/main.rs`의 `tokio::signal::ctrl_c`). SIGTERM 처리 여부는 **미확인**(systemd 기본 종료 신호는 SIGTERM).
+- 종료는 Ctrl-C(SIGINT)를 받으면 정리한다(소스: `src/main.rs`의 `tokio::signal::ctrl_c`). **SIGTERM은 처리하지 않아 정리 없이 바로 끝난다**(확인 12-25 · SIGINT = 종료 코드 0 · SIGTERM = 143). systemd 기본 종료 신호는 SIGTERM이라 위 예에 `KillSignal=SIGINT`를 넣었다(systemd로는 미확인).
+- **재시작해도 기기 쪽은 손댈 것이 없다**(확인 12-25 · 평문 loopback): 릴레이를 껐다 켜니 떠 있던 `expose`가 스스로 다시 붙었고(1초 안), 직접 경로로 이어진 `connect`는 릴레이가 꺼진 뒤 5초 동안 끝나지 않았다. 릴레이가 없는 동안에는 `warning: relay … is not reachable yet (retrying)`이 되풀이해 나온다.
 
 ## 4. Nexa Link에서 쓰기
 
@@ -204,7 +207,8 @@ nexa-link connect <peer-id> rdp --relay https://relay.example
 | 공유 토큰 | `access.shared_token = ["t1", "t2"]` · 또는 환경 변수 `IROH_RELAY_ACCESS_TOKEN`(값 하나 · 설정 파일보다 우선) | `Authorization: Bearer <토큰>` 헤더 또는 `?token=` 쿼리 | 빈 목록 · 빈 문자열이면 기동 실패 · **폐기는 설정 변경 + 재시작뿐**(README Note) |
 | HTTP 콜아웃 | `access.http.url` · `access.http.bearer_token`(또는 `IROH_RELAY_HTTP_BEARER_TOKEN`) | 연결마다 POST · 헤더 `X-Iroh-Endpoint-Id` · 응답 `200` + 본문 `true`일 때만 허용 | 동적 목록 · 외부 서비스 필요 · 콜아웃 실패 = 거부 |
 
-- 이 접근 제어가 QAD(UDP 7842)에도 적용되는지는 **미확인**(`access`는 `RelayConfig`에 들어가고 QUIC 서버 설정은 별개).
+- **이 접근 제어는 QAD(UDP 7842)에 적용되지 않는다**(확인 12-25: 토큰이 틀려 릴레이가 거절한 끝점 둘도 `qad_connections` 2 · `accepts` 0). 아무나 "밖에서 보이는 내 주소"를 물을 수 있다는 뜻이고, 중계는 되지 않는다.
+- 확인(12-25): 공유 토큰은 목록의 어느 값이든 통하고 틀리거나 없으면 거절 · 빈 목록이면 기동 실패 · 환경 변수가 설정 파일보다 우선. ID 허용 목록은 `nexa-link relay-id`의 출력을 그대로 넣어, 목록에 있는 기기만 만났다(실제 `nexa-link` 실행 파일).
 
 ### 5-2. Nexa Link가 지금 지원하는 것 · 하지 않는 것
 
@@ -227,7 +231,7 @@ nexa-link connect <peer-id> rdp --relay https://relay.example
 - **완화(권장 순)**
   1. **ID 허용 목록** — 위조 불가 · 지금 코드로 가능 · "터널 전용"에 가장 맞는다. 단점은 기기 추가 때 갱신 + 재시작.
   2. **공유 토큰** — 기기 추가가 쉽다(토큰 배포). 단점: 토큰을 가진 누구나(설정 파일 유출 포함) 쓸 수 있고 폐기는 재시작뿐 · Nexa Link 코드 변경 필요(§5-2).
-  3. **클라이언트당 수신 속도 제한**(`limits.client.rx`) — 접근 제어를 뚫거나 허용된 기기가 오용해도 중계량에 상한을 건다. direct-only가 릴레이로 쓰는 양은 연결 준비 십여 KB · 유휴 초당 수 바이트이므로(§2-2) 낮은 값(예: 64 KiB/s)으로도 기능에 지장이 없을 것으로 **추정** — 값은 실제 릴레이에서 연결 시간이 늘지 않는지 재고 정한다. 단 `limited` 모드(T-37 · 속도 제한 릴레이)를 쓰게 되면 다시 정해야 한다.
+  3. **클라이언트당 수신 속도 제한**(`limits.client.rx`) — 접근 제어를 뚫거나 허용된 기기가 오용해도 중계량에 상한을 건다. direct-only가 릴레이로 쓰는 양은 연결 준비 십여 KB · 유휴 초당 수 바이트이므로(§2-2) 낮은 값(예: 64 KiB/s)으로도 지장이 없다: 이 PC에서 직접 경로까지 걸린 시간이 64 · 16 KiB/s(순간 허용량은 그 4배)와 8 KiB/s(순간 허용량도 8 KiB)에서 약 50ms로 같았고, 4 KiB/s(순간 4 KiB)에서 230~260ms · 2 KiB/s에서 290~380ms로 늘었다(각 3회 · 12-25). 한 기기가 여러 연결을 동시에 준비하는 경우는 재지 않았으니 64 KiB/s 예시값을 그대로 둔다. 단 `limited` 모드(T-37 · 속도 제한 릴레이)를 쓰게 되면 다시 정해야 한다.
   4. 지표(9090)는 밖에 열지 않는다 · 동시 접속 수 제한(`accept_conn_limit`)은 구현돼 있지 않으므로 기대하지 않는다(필요하면 방화벽 · 앞단에서).
 
 ## 6. 보안 관점
@@ -248,18 +252,18 @@ nexa-link connect <peer-id> rdp --relay https://relay.example
 **릴레이가 악의적이면 가능한 일**: 연결 방해(패킷 버림 · 지연 · 접속 거부 = 서비스 거부) · 메타데이터 수집(누가 언제 누구와) · 거짓 QAD 주소로 홀펀칭 실패 유도(결과는 연결 실패 · 지연이지 가로채기는 아니다 — 추정) · 클라이언트 핸드셰이크 서명을 다른 릴레이에 재사용 시도(받는 릴레이가 `min_protocol_version = "iroh-relay-v3"` + `relay_urls`로 막는다 · 소스 주석).
 **불가능한 일**: 내용 열람 · 변조된 데이터를 정상으로 통과시키기 · 허용 목록 우회.
 
-→ 운영 판단: 메타데이터가 민감하면 **남의 공용 릴레이 대신 자기 릴레이**를 쓰는 것이 이 문서의 존재 이유다. 릴레이 로그(`RUST_LOG`)와 지표에 ID · IP가 남을 수 있으므로 보존 기간을 정한다(로그에 무엇이 찍히는지는 미확인).
+→ 운영 판단: 메타데이터가 민감하면 **남의 공용 릴레이 대신 자기 릴레이**를 쓰는 것이 이 문서의 존재 이유다. 릴레이 로그(`RUST_LOG`)와 지표에 ID · IP가 남을 수 있으므로 보존 기간을 정한다. 확인(12-25): `RUST_LOG=info`에서 기기가 떠날 때와 거절될 때마다 WARN 줄이 남는다 — 떠날 때는 **접속 IP · 포트와 기기 ID 앞 10자리**, 거절은 IP · 포트. 아무 문제 없이 떠나도 WARN이다. `debug`는 접근 토큰까지 찍는다(§3-2).
 
 ## 7. 남은 일(체크리스트)
 
-- [ ] 실제 서버(공인 IP · `relay.example` 같은 실제 도메인 · 공인 인증서)에 `iroh-relay` 1.7.0을 띄워 §3-4 설정이 그대로 기동하는지 확인(키 이름 · `min_protocol_version` 값 형식 · LetsEncrypt 발급)
+- [ ] 실제 서버(공인 IP · `relay.example` 같은 실제 도메인 · 공인 인증서)에 `iroh-relay` 1.7.0을 띄워 §3-4 설정이 그대로 기동하는지 확인 — 키 이름 · `min_protocol_version` 형식은 ✅ 12-25(loopback) · 남은 것 = LetsEncrypt 발급과 공인 주소
 - [ ] 서로 다른 망의 PC 2대로 직접 연결 성립 여부 · 걸리는 시간(R-3) · 릴레이를 지나는 바이트(연결당 · 유휴 · 재펀칭 · R-4)를 실제 릴레이 지표로 확인
-- [ ] 접속당 서버 메모리 · 동시 접속 상한 실측 → §2-3 추정 대체
-- [ ] 클라이언트당 수신 속도 제한 값 결정(연결 시간이 늘지 않는 최소값 실측)
-- [x] Nexa Link 토큰 지원 — `net.relay_token`(12-24 · journal §25) · 남은 것 = 실제 릴레이의 `access.shared_token`과 맞물려 확인
+- [ ] 동시 접속 상한 실측(접속당 메모리는 ✅ 12-25 약 160 KB · 200개까지 · §2-3)
+- [ ] 클라이언트당 수신 속도 제한 값 결정 — loopback에서는 8 KiB/s까지 늘지 않음 ✅ 12-25(§5-3) · 남은 것 = 실제 망 · 여러 연결 동시
+- [x] Nexa Link 토큰 지원 — `net.relay_token`(12-24 · journal §25) · 실제 릴레이의 `access.shared_token`과 맞물림(12-25 · 어댑터 수준 — 배포 실행 파일은 자체 서명을 받지 않아 공인 인증서가 있어야 한다)
 - [x] 기기 ID → 릴레이 표기 출력 — `nexa-link relay-id [<peer-id>]`(12-24 · 64자리 소문자 16진 · journal §26)
-- [ ] QAD 서버 유무가 Nexa Link(`presets::Minimal`) 연결에 주는 영향 확인
-- [ ] 접근 제어가 QAD에도 걸리는지 · 설정 재적재 없이 허용 목록을 바꿀 수 있는지 확인
-- [ ] SIGTERM 종료 동작 · `/healthz` 응답 형식 · 로그에 남는 개인 정보 확인
+- [x] QAD 서버 유무가 Nexa Link(`presets::Minimal`) 연결에 주는 영향 — 없으면 붙는 데 약 3초(12-25 · §2-1)
+- [x] 접근 제어가 QAD에도 걸리는지 — 걸리지 않는다(12-25 · §5-1) · 허용 목록은 재시작으로 바꾼다: 소스에 설정을 다시 읽는 코드가 없고, 기기는 스스로 다시 붙는다
+- [x] SIGTERM 종료 동작 · `/healthz` 응답 형식(§3-7) · 로그에 남는 개인 정보(§6)(12-25)
 - [ ] `udp.direct_guard` 기본값 결정([10 §2](10-decision-record.md)) — 실제 릴레이 구성에서 UDP를 살릴지
 - [ ] 운영 지표 감시 항목 정하기(`bytes_recv` 급증 = 오용 신호 · `conns_rx_ratelimited_total` · `unique_client_keys`)
