@@ -32,7 +32,8 @@ pkg_build_release() {
 pkg_stage_docs() {
   local dir="$1"
   mkdir -p "${dir}"
-  cp "${PKG_ROOT}/LICENSE.md" "${PKG_ROOT}/LICENSE.ko.md" "${PKG_ROOT}/README.md" "${dir}/"
+  cp "${PKG_ROOT}/LICENSE.md" "${PKG_ROOT}/LICENSE.ko.md" "${PKG_ROOT}/README.md" \
+    "${PKG_ROOT}/PRIVACY.md" "${PKG_ROOT}/PRIVACY.ko.md" "${dir}/"
 }
 
 pkg_fail() { echo "★ PACKAGE 실패: $*"; exit 1; }

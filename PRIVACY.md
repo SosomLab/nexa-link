@@ -1,0 +1,50 @@
+# Privacy notice
+
+Nexa Link connects two of your own devices directly. There is no Nexa Link account, no Nexa Link server that your sessions pass through, and the program collects nothing for its developer: no analytics, no usage reports, no crash reports, no update checks.
+
+This notice lists everything the program sends over the network, to whom, and how to send less. It describes the program as it is built from this repository. ([Korean](PRIVACY.ko.md))
+
+## What stays on your device
+
+- **Your device identity** (a private key) is created on the device and never leaves it. Only the public half, the device ID, is shown to others.
+- **Your allow list, settings and audit log** are files in the settings folder on your device. Nothing uploads them.
+- **The audit log is off by default.** If you turn it on (`audit.file`), it records connection attempts with the time, the other device's ID, the service and the byte count. It does not record what was sent in a session, and it does not record IP addresses.
+
+## What is sent, and to whom
+
+| Who receives it | What they receive | When |
+| --- | --- | --- |
+| The developer, or any analytics, telemetry or update service | Nothing | Never |
+| Public relay, discovery or DNS services you did not configure | Nothing | Never |
+| The DNS server your device already uses | The host name of your relay | Only if you set a relay by name |
+| A relay you configured (`net.relay`) | Your device ID, your public IP address, when you connect, the ID of the device you are looking for, and the size and timing of the packets used to find it. Your relay token (`net.relay_token`), over HTTPS only, to every relay you configured. | Only if you set a relay. None is set by default. |
+| A relay you configured | Your session data: **nothing**. Sessions travel directly between the two devices and are end-to-end encrypted. | Never |
+| A device you allowed | The session you opened to it (remote desktop, SSH and so on), and whether the service you asked for is running | While connected |
+| Any device that knows your device ID and can reach you, **even one you have not allowed** | That a device with this ID is online, and the network addresses of your device (private, VPN and public addresses with the port in use). The addresses are sent so that the two devices can find a direct path, and the networking library sends them before the program can refuse the connection. | When that device connects |
+| Any device you have not allowed | A 4-byte refusal. It is the same for an unknown device and for a service you did not allow, so it does not reveal which services exist. | When it asks for a service |
+| Someone watching the network path | The ID of the device being connected to, the protocol name `nexa-link/1`, and the IP addresses and ports of both ends. Not the content. | While connecting |
+| Other devices on your local network | Nothing. Local ports opened by the program listen on this computer only (127.0.0.1). | Never |
+
+## How to send less
+
+- **Do not set a relay** (the default) and give the other device your address yourself. Then nothing is sent to any server.
+- **Run your own relay** if you need one, and protect it with a token, so that only your devices can use it.
+- **Bind to one address** (`net.bind`) so that only that address is offered to other devices, instead of every address your computer has.
+- **Turn on `acl.silent_deny`** so that devices you have not allowed get no answer at all.
+- **Keep your device ID to yourself.** A device needs your ID before it can attempt a connection.
+
+## Known limits
+
+- A device that knows your device ID and can reach your computer learns your network addresses even if it is not on your allow list. This comes from how the networking library finds a direct path and cannot be turned off in this version. Binding to one address reduces what is sent.
+- Someone watching the network can see which device ID is being connected to. The session content stays encrypted.
+- The relay you choose sees which device IDs look for each other and from which IP addresses. Choose a relay you trust, or run your own.
+
+## Other programs involved
+
+Nexa Link carries the traffic of the remote access program you use with it (Remote Desktop, Screen Sharing, SSH, PowerShell). What those programs send to each other, and their own privacy terms, are outside this notice.
+
+## Questions and changes
+
+Questions and reports go to the issue tracker of this repository. For a security problem, please do not post details publicly; say only that you have a security report and ask for a private channel.
+
+When the program starts sending something new, this notice is updated in the same change.

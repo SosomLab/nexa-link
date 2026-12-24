@@ -193,6 +193,10 @@ bash scripts/e2e-ssh.sh      # 실제 ssh 클라이언트로 터널 확인
 
 크레이트: `nlink-core`(신원 · 허용 목록 · 경로 정책 · 서비스 표 · OS · 런타임 의존 없음) · `nlink-iroh`(iroh 위의 전송 어댑터 · QUIC · 홀펀칭) · `nlink-plat`(OS 결합 — 홈 폴더 · 파일 권한 · 제어 통로 · 신호 · 자동 시작) · `nlink-agent`(스트림 중계 · 터널 제공 · 설정) · `nexa-link`(명령줄 프로그램).
 
+## 개인정보
+
+Nexa Link는 개발자에게 아무것도 보내지 않고, 내가 설정하지 않은 서버를 쓰지 않습니다. 네트워크로 보내는 것 전부와 받는 쪽, 덜 보내는 방법은 [PRIVACY.ko.md](PRIVACY.ko.md)에 있습니다([영어 원본](PRIVACY.md)).
+
 ## 라이선스
 
 [PolyForm Noncommercial 1.0.0](LICENSE.md) — 개인·비상업 무료, 상업적 사용은 별도 라이선스. ([한국어](LICENSE.ko.md))

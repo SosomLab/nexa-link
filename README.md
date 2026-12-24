@@ -193,6 +193,10 @@ The gate prints a summary and ends with one verdict line (`★ GATE OK(quick)` o
 
 Crates: `nlink-core` (identity, access list, path policy, service table; no OS or runtime dependencies), `nlink-iroh` (transport adapter on iroh: QUIC, hole punching), `nlink-plat` (OS coupling: home folder, file permissions, control channel, signals, autostart), `nlink-agent` (stream relay, tunnel serving, settings), `nexa-link` (the command-line program).
 
+## Privacy
+
+Nexa Link sends nothing to its developer and uses no server you did not configure. [PRIVACY.md](PRIVACY.md) lists everything it sends over the network, to whom, and how to send less. ([Korean](PRIVACY.ko.md))
+
 ## License
 
 [PolyForm Noncommercial 1.0.0](LICENSE.md): free for personal and noncommercial use; commercial use needs a separate license. ([Korean](LICENSE.ko.md))
