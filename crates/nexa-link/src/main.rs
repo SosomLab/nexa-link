@@ -12,15 +12,38 @@ use cli::Command;
 use nlink_plat::{autostart, home, platform};
 
 fn home_dir(common: &cli::Common) -> Result<PathBuf, String> {
+    home_dir_noted(common, true)
+}
+
+/// `note` = 포터블 폴더를 쓰게 되면 표준 오류로 한 줄 알린다. 실행 파일 옆 폴더는 스스로 알아채므로
+/// (누가 심어 둔 폴더일 수도 있다) 어느 폴더를 쓰는지 보이게 한다 — `proxy`만 조용하다
+/// (ssh가 접속할 때마다 그 줄을 화면에 내보낸다).
+fn home_dir_noted(common: &cli::Common, note: bool) -> Result<PathBuf, String> {
     let env = |name: &str| std::env::var(name).ok();
     if common.system {
         // 명시한 --system은 NLINK_HOME을 이긴다(관리자 셸에 남은 환경 변수로 엉뚱한 폴더를 고치지 않게).
         return home::system_home(env, platform::OS_KIND)
             .ok_or_else(|| "cannot find the device-wide settings folder (ProgramData)".to_owned());
     }
-    home::resolve_home(common.home.as_deref(), env, platform::OS_KIND).ok_or_else(|| {
+    // 포터블: 실행 파일 옆에 표지 폴더가 있으면 그것이 홈이다. 연결을 푼 실제 경로로 찾는다 —
+    // 설치본의 `/usr/local/bin` 연결이 놓인 폴더(일반 사용자의 폴더일 수 있다)를 보지 않게.
+    // `--system`은 위에서 먼저 갈려 이 폴더를 보지 않는다.
+    let portable = platform::program_path()
+        .ok()
+        .and_then(|exe| home::portable_home(&exe, |dir| dir.is_dir()));
+    let dir = home::resolve_home(
+        common.home.as_deref(),
+        env,
+        portable.clone(),
+        platform::OS_KIND,
+    )
+    .ok_or_else(|| {
         "cannot find a settings folder; pass --home <dir> or set NLINK_HOME".to_owned()
-    })
+    })?;
+    if note && portable.as_deref() == Some(dir.as_path()) {
+        eprintln!("nexa-link: using the portable folder {}", dir.display());
+    }
+    Ok(dir)
 }
 
 fn main() -> ExitCode {
@@ -103,7 +126,8 @@ fn main() -> ExitCode {
             peer,
             service,
             addrs,
-        } => home_dir(&common).and_then(|dir| run::proxy(&dir, &common, peer, service, addrs)),
+        } => home_dir_noted(&common, false)
+            .and_then(|dir| run::proxy(&dir, &common, peer, service, addrs)),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

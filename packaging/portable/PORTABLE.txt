@@ -1,0 +1,76 @@
+Nexa Link - portable bundle
+===========================
+
+Nothing to install. No service is registered and no administrator rights are
+needed. Unpack this folder anywhere (a USB stick works) and run the program
+from it. Typical use: reach your own PC from a borrowed or public PC.
+
+The folder "nexa-link-data" beside the program is what makes it portable.
+While it exists, the device identity, the allow list and settings.conf are
+kept there, and nothing is written to the user's settings folder on the PC
+you are using. The program says so on each run ("using the portable folder").
+Delete the folder, or pass --home <dir>, to use the per-user folder instead.
+
+Before you leave home
+---------------------
+A new identity is created on the first run, and your home PC only accepts
+devices it has allowed. So prepare the bundle while you can still reach the
+home PC:
+
+ 1. Run the bundle once and note the device ID:
+
+        ./nexa-link id                (Windows: nexa-link.exe id)
+
+ 2. On the home PC, allow that ID for the one service you need, ideally for
+    a limited time:
+
+        nexa-link allow <that-id> rdp --for 8h
+
+    If the home PC runs Nexa Link as an installed system service, the
+    service reads the device-wide allow list, so run it as administrator
+    with --system instead:
+
+        sudo nexa-link --system allow <that-id> rdp --for 8h
+        (macOS: sudo /opt/nexa-link/bin/nexa-link --system allow ...)
+
+ 3. Make sure the bundle can find the home PC: put the relay in
+    nexa-link-data/settings.conf (net.relay=...), or note the home PC's
+    address to pass with --addr.
+
+ 4. Try one connection from the bundle before you go.
+
+On the borrowed PC
+------------------
+    ./nexa-link connect <home-pc-id> rdp
+    (then point the remote desktop program at the local address it prints)
+
+Run it from the USB stick rather than copying the folder to the PC. When you
+are done, and certainly if the stick is lost, run on the home PC:
+
+    nexa-link revoke <that-id>        (system service: --system revoke)
+
+Whoever holds nexa-link-data/identity.key can connect as this device, so do
+not leave a copy behind. Remember that a public PC itself cannot be trusted:
+it can record what you type and what is on the screen, and it can copy the
+key while the stick is plugged in. Allow only what you need, for as short a
+time as you can.
+
+Notes
+-----
+* "Nothing is written" is about Nexa Link's own settings. The remote desktop
+  or ssh program you use on that PC may still keep a history of where you
+  connected, or offer to save your password. Do not save passwords there.
+* Windows: this build is not code-signed, so SmartScreen may warn before the
+  first run, and the firewall may ask whether to allow the program.
+* macOS: a bundle downloaded with a browser is quarantined and this build is
+  not code-signed. If macOS refuses to run it, clear the mark once:
+      xattr -d com.apple.quarantine ./nexa-link
+* Linux: the program needs a glibc at least as new as the build machine's.
+* "ssh-config" and "autostart" print the program's full path; that path
+  changes when the stick is mounted somewhere else.
+* On a drive whose files look readable by everyone (some FAT/exFAT mounts on
+  Linux), the program refuses to use the identity key. Use a folder on a
+  normal disk there.
+
+See README.md for commands and settings, and PRIVACY.md for what is sent to
+whom.

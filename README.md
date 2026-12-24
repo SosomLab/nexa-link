@@ -50,6 +50,24 @@ There is no public release yet; the packages are built from this repository (CI 
 
 Installing a package registers and starts the system service (see `autostart --system` below), so the PC can be reached before anyone logs in. Nobody can connect until you allow a device: `sudo nexa-link --system allow <peer-id> <service>`. The packages are not code-signed: macOS and Windows show a warning for them. On macOS run such administrator commands by full path, `sudo /opt/nexa-link/bin/nexa-link --system …`: the `nexa-link` on your PATH is a link in `/usr/local/bin`, a folder an ordinary user may own.
 
+### Portable use (no install, no service)
+
+A system service is for a PC you own and want to reach. To connect *from* a borrowed or public PC to your own, nothing needs installing: the program is a single file.
+
+| OS | Build | Bundle |
+| --- | --- | --- |
+| macOS, Linux | `bash packaging/portable/build-portable.sh` | `nexa-link-<version>-<os>-<arch>-portable.tar.gz` |
+| Windows | same script (Git Bash) | `nexa-link-<version>-windows-<arch>-portable.zip` |
+
+Unpack it anywhere (a USB stick works) and run `./nexa-link` from that folder. The bundle has a folder named `nexa-link-data` beside the program. **While that folder exists it is the settings folder**: the identity key, the allow list and `settings.conf` travel with the program, and nothing is written to the user's settings folder of the PC you are using. The program says so on each run (`using the portable folder …`; `proxy` stays quiet). Any copy of the program behaves this way if you create that folder next to it; `--home` and `NLINK_HOME` still win, and `--system` ignores it.
+
+1. **Before you leave home**, run the bundle once (`./nexa-link id`) and allow that ID on your home PC, for one service and ideally for a limited time: `nexa-link allow <id> rdp --for 8h` (if the home PC runs the installed system service, as administrator: `nexa-link --system allow …`; see above for the full path on macOS). A new identity cannot be allowed from the outside, so try one connection before you go.
+2. Make sure the bundle can find the home PC: `net.relay=…` in `nexa-link-data/settings.conf`, or the address for `--addr`.
+3. On the borrowed PC: `./nexa-link connect <home-pc-id> rdp`. Run it from the stick instead of copying the folder to that PC.
+4. Afterwards (and certainly if the stick is lost), on the home PC: `nexa-link revoke <id>` (`--system revoke` for the service).
+
+Whoever holds `nexa-link-data/identity.key` can connect as that device. A public PC cannot be trusted: it can record keystrokes and the screen, and copy the key while the stick is plugged in. "Nothing is written" covers Nexa Link's own settings only: the remote desktop or ssh program may keep its own history, so do not save passwords there. The bundle is not code-signed; on macOS a downloaded copy may need `xattr -d com.apple.quarantine ./nexa-link` once. Not yet verified: a real USB stick on each OS (FAT/exFAT mounts that show files as readable by everyone are refused on Linux), and a browser download on macOS.
+
 ## Quick start
 
 Two PCs: **A** has the service (for example an SSH server), **B** connects to it.
@@ -125,7 +143,7 @@ If a default local port is busy, `connect` moves to the next free one and says s
 | `autostart` | Print how to start `expose` when you log in on this OS (LaunchAgent, systemd user unit, or `schtasks` line). Installs nothing. |
 | `autostart --system` | Print a **system service** definition that starts `expose` at boot, before anyone logs in (needed on a PC you reach by RDP): LaunchDaemon, systemd system unit (unprivileged, sandboxed), or a boot-time `schtasks` task with a firewall rule. Installs nothing; an administrator registers it. The service uses the device-wide settings folder, managed with `--system` (for example `sudo nexa-link --system allow <peer-id> rdp`). Each definition is verified by a real installation on a CI runner (Linux, macOS, Windows); start-up after a reboot on a real PC is not verified yet. On Windows it is a Task Scheduler task, not a Windows service: it is not restarted if it fails. |
 
-Common options: `--home <dir>` (settings folder; default `NLINK_HOME`, then the per-user settings folder), `--system` (use the device-wide settings folder of the system service instead: `/var/lib/nexa-link`, `/Library/Application Support/nexa-link`, or `%ProgramData%\nexa-link`; run as administrator; not together with `--home`), `--bind <ip:port>` (local UDP address of the tunnel endpoint, repeatable), `--relay <url>` (rendezvous relay, repeatable; never carries session data), `-V` / `--version`.
+Common options: `--home <dir>` (settings folder; default `NLINK_HOME`, then a `nexa-link-data` folder beside the program if there is one, then the per-user settings folder), `--system` (use the device-wide settings folder of the system service instead: `/var/lib/nexa-link`, `/Library/Application Support/nexa-link`, or `%ProgramData%\nexa-link`; run as administrator; not together with `--home`), `--bind <ip:port>` (local UDP address of the tunnel endpoint, repeatable), `--relay <url>` (rendezvous relay, repeatable; never carries session data), `-V` / `--version`.
 
 ## Protection baseline
 

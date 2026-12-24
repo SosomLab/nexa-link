@@ -50,6 +50,24 @@ cargo build --release -p nexa-link
 
 설치하면 시스템 서비스가 등록되고 바로 뜹니다(아래 `autostart --system` 참고) — 아무도 로그인하지 않은 PC에도 접속할 수 있습니다. 기기를 허용하기 전에는 아무도 붙지 못합니다: `sudo nexa-link --system allow <기기 ID> <서비스>`. 설치본은 코드 서명이 없어 macOS와 Windows가 경고를 띄웁니다. macOS에서는 이런 관리자 명령을 전체 경로(`sudo /opt/nexa-link/bin/nexa-link --system …`)로 실행하세요. PATH의 `nexa-link`는 `/usr/local/bin`의 연결인데, 그 폴더는 일반 사용자의 것일 수 있습니다.
 
+### 포터블 사용 (설치 · 서비스 등록 없이)
+
+시스템 서비스는 내 PC에 밖에서 들어오기 위한 것입니다. 빌려 쓰는 PC나 PC방에서 집에 있는 내 PC로 접속하는 쪽은 설치할 것이 없습니다 — 프로그램은 파일 하나입니다.
+
+| OS | 만들기 | 묶음 |
+| --- | --- | --- |
+| macOS · Linux | `bash packaging/portable/build-portable.sh` | `nexa-link-<버전>-<os>-<arch>-portable.tar.gz` |
+| Windows | 같은 스크립트(Git Bash) | `nexa-link-<버전>-windows-<arch>-portable.zip` |
+
+아무 데나(USB도 됩니다) 풀고 그 폴더에서 `./nexa-link`를 실행합니다. 묶음에는 프로그램 옆에 `nexa-link-data` 폴더가 들어 있습니다. **이 폴더가 있는 동안 그것이 설정 폴더입니다**: 신원 키 · 허용 목록 · `settings.conf`가 프로그램과 함께 다니고, 쓰고 있는 PC의 사용자 설정 폴더에는 아무것도 쓰지 않습니다. 실행할 때마다 그 사실을 알립니다(`using the portable folder …` · `proxy`만 조용합니다). 프로그램 사본 어느 것이든 옆에 이 폴더를 만들면 같은 방식으로 동작합니다. `--home`과 `NLINK_HOME`이 여전히 우선이고 `--system`은 이 폴더를 보지 않습니다.
+
+1. **집을 나서기 전에** 묶음을 한 번 실행하고(`./nexa-link id`) 그 ID를 집 PC에서 허용합니다 — 서비스 하나만, 되도록 기한을 두고: `nexa-link allow <id> rdp --for 8h`(집 PC가 설치본의 시스템 서비스로 돌면 관리자로 `nexa-link --system allow …` — macOS의 전체 경로는 위 참고). 새로 생긴 신원은 밖에서 허용할 방법이 없으니, 나서기 전에 한 번 접속해 봅니다.
+2. 묶음이 집 PC를 찾을 길을 넣어 둡니다: `nexa-link-data/settings.conf`의 `net.relay=…` 또는 `--addr`에 줄 주소.
+3. 빌려 쓰는 PC에서: `./nexa-link connect <집 PC ID> rdp`. 폴더를 그 PC에 복사하지 말고 USB에서 바로 실행합니다.
+4. 끝나면(USB를 잃었다면 반드시) 집 PC에서: `nexa-link revoke <id>`(서비스면 `--system revoke`).
+
+`nexa-link-data/identity.key`를 가진 사람은 그 기기로 접속할 수 있습니다. 공용 PC는 믿을 수 없습니다 — 키 입력과 화면을 기록할 수 있고, USB가 꽂혀 있는 동안 키를 복사할 수 있습니다. "아무것도 쓰지 않는다"는 Nexa Link의 설정 이야기입니다 — 원격 데스크톱 · ssh 프로그램은 접속 기록을 남길 수 있으니 그 PC에 암호를 저장하지 마세요. 묶음은 코드 서명이 없습니다. macOS에서 내려받은 사본은 한 번 `xattr -d com.apple.quarantine ./nexa-link`가 필요할 수 있습니다. 아직 확인하지 못한 것: OS별 실제 USB(파일이 모두에게 읽히는 것으로 보이는 FAT/exFAT 마운트는 Linux에서 거절됩니다) · macOS의 브라우저 내려받기.
+
 ## 빠른 사용
 
 PC 두 대: **A**에 서비스(예: SSH 서버)가 있고 **B**가 A에 접속합니다.
@@ -125,7 +143,7 @@ PC 두 대: **A**에 서비스(예: SSH 서버)가 있고 **B**가 A에 접속�
 | `autostart` | 로그인할 때 `expose`를 띄우는 이 OS의 정의(LaunchAgent · systemd 사용자 유닛 · `schtasks` 줄)를 출력합니다. 아무것도 설치하지 않습니다. |
 | `autostart --system` | 부팅할 때(로그인 전부터) `expose`를 띄우는 **시스템 서비스** 정의를 출력합니다 — RDP로 들어갈 PC에 필요합니다. LaunchDaemon · systemd 시스템 유닛(권한 없는 계정 · 샌드박스) · 부팅 때 도는 `schtasks` 작업과 방화벽 규칙. 아무것도 설치하지 않으며 등록은 관리자가 합니다. 서비스는 기기 공용 설정 폴더를 쓰고 `--system`으로 관리합니다(예: `sudo nexa-link --system allow <기기 ID> rdp`). 세 OS 모두 CI 러너에 실제 등록해 확인했으며, 실제 PC에서 재부팅 뒤 기동은 아직 확인하지 못했습니다. Windows는 Windows 서비스가 아니라 작업 스케줄러 작업이라 실패해도 다시 뜨지 않습니다. |
 
-공통 옵션: `--home <dir>`(설정 폴더 · 기본 = `NLINK_HOME`, 없으면 사용자별 설정 폴더) · `--system`(시스템 서비스의 기기 공용 설정 폴더를 씀 — `/var/lib/nexa-link` · `/Library/Application Support/nexa-link` · `%ProgramData%\nexa-link` · 관리자 권한으로 · `--home`과 함께 못 씀) · `--bind <ip:port>`(터널 끝점의 로컬 UDP 주소 · 여러 번) · `--relay <url>`(랑데부 릴레이 · 여러 번 · 세션 데이터는 나르지 않음) · `-V` / `--version`.
+공통 옵션: `--home <dir>`(설정 폴더 · 기본 = `NLINK_HOME`, 없으면 프로그램 옆의 `nexa-link-data` 폴더(있을 때), 없으면 사용자별 설정 폴더) · `--system`(시스템 서비스의 기기 공용 설정 폴더를 씀 — `/var/lib/nexa-link` · `/Library/Application Support/nexa-link` · `%ProgramData%\nexa-link` · 관리자 권한으로 · `--home`과 함께 못 씀) · `--bind <ip:port>`(터널 끝점의 로컬 UDP 주소 · 여러 번) · `--relay <url>`(랑데부 릴레이 · 여러 번 · 세션 데이터는 나르지 않음) · `-V` / `--version`.
 
 ## 보호의 기본선
 

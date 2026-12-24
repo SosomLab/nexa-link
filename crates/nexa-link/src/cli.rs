@@ -38,7 +38,8 @@ Usage:
       (prints how to start 'expose' when you log in on this OS; it does not install anything)
 
 Common options:
-  --home <dir>       settings folder (default: NLINK_HOME, then the per-user settings folder)
+  --home <dir>       settings folder (default: NLINK_HOME, then a 'nexa-link-data' folder beside
+                     this program if there is one (portable use), then the per-user settings folder)
                      holds identity.key and settings.conf (see 'nexa-link config' for keys)
   --system           use the device-wide settings folder of the system service instead
                      (run as administrator/root; not together with --home)

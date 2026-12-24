@@ -342,6 +342,87 @@ fn connect_failure_says_why() {
     assert!(err.contains("'net.relay'"), "{err}");
 }
 
+/// 포터블: 실행 파일 옆에 `nexa-link-data` 폴더가 있으면 신원이 거기에 생기고 사용자 폴더는 건드리지 않는다.
+/// 폴더가 없으면 전처럼 사용자 폴더를 쓴다(여기서는 가짜 사용자 폴더 — 실제 폴더를 건드리지 않는다).
+#[test]
+fn a_data_folder_beside_the_program_makes_it_portable() {
+    let sandbox = TempHome::new("portable");
+    let dir = &sandbox.0;
+    let user = dir.join("user");
+    std::fs::create_dir_all(&user).expect("mkdir");
+    let exe = dir.join(Path::new(BIN).file_name().expect("file name"));
+    std::fs::copy(BIN, &exe).expect("copy program");
+    let run_id = || {
+        let out = Command::new(&exe)
+            .arg("id")
+            .env_remove("NLINK_HOME")
+            .env("HOME", &user)
+            .env("APPDATA", &user)
+            .env("XDG_CONFIG_HOME", user.join(".config"))
+            .output()
+            .expect("run id");
+        assert!(
+            out.status.success(),
+            "id failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (
+            String::from_utf8(out.stdout).expect("utf-8"),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let count_files = |root: &Path| {
+        let mut stack = vec![root.to_path_buf()];
+        let mut files = 0;
+        while let Some(d) = stack.pop() {
+            for entry in std::fs::read_dir(&d).expect("read_dir").flatten() {
+                if entry.path().is_dir() {
+                    stack.push(entry.path());
+                } else {
+                    files += 1;
+                }
+            }
+        }
+        files
+    };
+
+    let data = dir.join("nexa-link-data");
+    std::fs::create_dir(&data).expect("mkdir data");
+    let (portable_id, note) = run_id();
+    assert!(note.contains("using the portable folder"), "{note}");
+    assert!(
+        data.join("identity.key").is_file(),
+        "identity beside the program"
+    );
+    assert_eq!(count_files(&user), 0, "nothing in the user's folder");
+    assert_eq!(run_id().0, portable_id, "same device on the next run");
+
+    // PATH에 건 연결로 실행해도 진짜 파일 옆을 본다 — 연결 옆에 심어 둔 폴더는 쓰지 않는다.
+    #[cfg(unix)]
+    {
+        let links = dir.join("links");
+        std::fs::create_dir_all(links.join("nexa-link-data")).expect("mkdir planted");
+        let link = links.join("nexa-link");
+        std::os::unix::fs::symlink(&exe, &link).expect("symlink");
+        let out = Command::new(&link)
+            .arg("id")
+            .env_remove("NLINK_HOME")
+            .env("HOME", &user)
+            .env("XDG_CONFIG_HOME", user.join(".config"))
+            .output()
+            .expect("run id by link");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), portable_id);
+        assert_eq!(count_files(&links.join("nexa-link-data")), 0);
+    }
+
+    // 표지 폴더를 치우면 사용자 폴더로 돌아간다 — 다른 기기다.
+    std::fs::rename(&data, dir.join("put-away")).expect("rename");
+    let (user_id, note) = run_id();
+    assert!(note.is_empty(), "{note}");
+    assert_ne!(user_id, portable_id);
+    assert_eq!(count_files(&user), 1, "identity in the user's folder");
+}
+
 /// `proxy`(ssh의 ProxyCommand)도 같은 까닭을 알린다 — 표준 오류로만(표준 출력은 서비스 바이트의 통로다).
 #[test]
 fn proxy_failure_says_why_on_stderr_only() {

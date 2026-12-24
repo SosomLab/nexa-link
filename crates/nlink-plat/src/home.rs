@@ -1,6 +1,7 @@
 //! 설정 폴더와 기기 신원(비밀키) 파일.
 //!
-//! 폴더 우선순위 = `--home` → `NLINK_HOME` → 사용자 설정 폴더. 시험은 격리 홈(`NLINK_HOME`)만 쓴다.
+//! 폴더 우선순위 = `--home` → `NLINK_HOME` → 실행 파일 옆의 포터블 폴더 → 사용자 설정 폴더.
+//! 시험은 격리 홈(`NLINK_HOME`)만 쓴다.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -28,10 +29,24 @@ pub enum OsKind {
     Xdg,
 }
 
-/// 설정 폴더를 정한다(순수 함수 — 환경 변수는 `env`로 받는다).
+/// 포터블 표지 — 실행 파일 옆에 이 이름의 폴더가 있으면 그것이 설정 폴더다.
+///
+/// 설치 · 서비스 등록 없이 실행 파일만 들고 다니며 쓰는 경우(빌려 쓰는 PC · USB)를 위한 것이다:
+/// 신원 · 허용 목록 · 설정이 실행 파일과 함께 다니고, 그 PC의 사용자 폴더에는 아무것도 남지 않는다.
+pub const PORTABLE_DIR: &str = "nexa-link-data";
+
+/// 실행 파일 옆의 포터블 폴더(있을 때만). `exe`는 연결을 푼 실제 경로여야 한다 —
+/// PATH에 건 연결이 놓인 폴더(남이 쓸 수 있는 자리일 수 있다)가 아니라 실행 파일이 있는 폴더를 본다.
+pub fn portable_home(exe: &Path, is_dir: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let dir = exe.parent()?.join(PORTABLE_DIR);
+    is_dir(&dir).then_some(dir)
+}
+
+/// 설정 폴더를 정한다(순수 함수 — 환경 변수는 `env`로, 포터블 폴더는 `portable`로 받는다).
 pub fn resolve_home(
     flag: Option<&str>,
     env: impl Fn(&str) -> Option<String>,
+    portable: Option<PathBuf>,
     os: OsKind,
 ) -> Option<PathBuf> {
     let set = |name: &str| env(name).filter(|v| !v.is_empty());
@@ -40,6 +55,9 @@ pub fn resolve_home(
     }
     if let Some(dir) = set("NLINK_HOME") {
         return Some(PathBuf::from(dir));
+    }
+    if let Some(dir) = portable {
+        return Some(dir);
     }
     let base = match os {
         OsKind::Windows => PathBuf::from(set("APPDATA")?),
@@ -191,17 +209,51 @@ mod tests {
     fn flag_beats_env_beats_default() {
         let e = [("NLINK_HOME", "/env"), ("HOME", "/h")];
         assert_eq!(
-            resolve_home(Some("/flag"), env(&e), OsKind::Xdg),
+            resolve_home(Some("/flag"), env(&e), None, OsKind::Xdg),
             Some("/flag".into())
         );
         assert_eq!(
-            resolve_home(None, env(&e), OsKind::Xdg),
+            resolve_home(None, env(&e), None, OsKind::Xdg),
             Some("/env".into())
         );
         assert_eq!(
-            resolve_home(Some(""), env(&[("HOME", "/h")]), OsKind::Xdg),
+            resolve_home(Some(""), env(&[("HOME", "/h")]), None, OsKind::Xdg),
             Some("/h/.config/nexa-link".into())
         );
+    }
+
+    /// 포터블 폴더는 명시한 것(--home · NLINK_HOME)에는 지고, 사용자 폴더는 이긴다.
+    #[test]
+    fn portable_folder_sits_between_explicit_and_default() {
+        let port = || Some(PathBuf::from("/usb/nexa-link-data"));
+        let e = [("NLINK_HOME", "/env"), ("HOME", "/h")];
+        assert_eq!(
+            resolve_home(Some("/flag"), env(&e), port(), OsKind::Xdg),
+            Some("/flag".into())
+        );
+        assert_eq!(
+            resolve_home(None, env(&e), port(), OsKind::Xdg),
+            Some("/env".into())
+        );
+        for os in [OsKind::Windows, OsKind::MacOs, OsKind::Xdg] {
+            // 사용자 폴더를 찾을 수 없는 환경(HOME 없음)에서도 포터블 폴더면 된다.
+            assert_eq!(resolve_home(None, env(&[]), port(), os), port());
+            assert_eq!(
+                resolve_home(None, env(&[("HOME", "/h"), ("APPDATA", "/r")]), port(), os),
+                port()
+            );
+        }
+    }
+
+    /// 표지 폴더는 실행 파일이 있는 폴더에서만 찾고, 폴더일 때만 쓴다.
+    #[test]
+    fn portable_home_is_the_folder_beside_the_program() {
+        let exe = Path::new("/usb/tools/nexa-link");
+        let want = Path::new("/usb/tools").join(PORTABLE_DIR);
+        assert_eq!(portable_home(exe, |p| p == want).as_ref(), Some(&want));
+        assert_eq!(portable_home(exe, |_| false), None);
+        // 부모가 없는 경로(뿌리)는 옆 폴더도 없다.
+        assert_eq!(portable_home(Path::new("/"), |_| true), None);
     }
 
     #[test]
@@ -212,15 +264,15 @@ mod tests {
             ("XDG_CONFIG_HOME", "/xdg"),
         ];
         assert_eq!(
-            resolve_home(None, env(&e), OsKind::Windows),
+            resolve_home(None, env(&e), None, OsKind::Windows),
             Some(Path::new("/roaming").join("nexa-link"))
         );
         assert_eq!(
-            resolve_home(None, env(&e), OsKind::MacOs),
+            resolve_home(None, env(&e), None, OsKind::MacOs),
             Some("/h/Library/Application Support/nexa-link".into())
         );
         assert_eq!(
-            resolve_home(None, env(&e), OsKind::Xdg),
+            resolve_home(None, env(&e), None, OsKind::Xdg),
             Some("/xdg/nexa-link".into())
         );
     }
@@ -228,7 +280,10 @@ mod tests {
     #[test]
     fn nowhere_to_put_it_is_none() {
         for os in [OsKind::Windows, OsKind::MacOs, OsKind::Xdg] {
-            assert_eq!(resolve_home(None, env(&[("NLINK_HOME", "")]), os), None);
+            assert_eq!(
+                resolve_home(None, env(&[("NLINK_HOME", "")]), None, os),
+                None
+            );
         }
     }
 

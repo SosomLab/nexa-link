@@ -55,6 +55,7 @@ jobs:
           PKG="$(sed -n 's/^★ PACKAGE OK //p' package.log)"
           test -n "$PKG"
           NLINK_CI_SYSTEM=1 NLINK_PKG="$PKG" bash scripts/system-service-linux.sh
+          bash packaging/portable/build-portable.sh
       - name: package (macos pkg)
         if: runner.os == 'macOS'
         run: |
@@ -63,6 +64,7 @@ jobs:
           PKG="$(sed -n 's/^★ PACKAGE OK //p' package.log)"
           test -n "$PKG"
           NLINK_CI_SYSTEM=1 NLINK_PKG="$PKG" bash scripts/system-service-macos.sh
+          bash packaging/portable/build-portable.sh
       - name: package (windows zip)
         if: runner.os == 'Windows'
         shell: bash
@@ -72,6 +74,7 @@ jobs:
           PKG="$(sed -n 's/^★ PACKAGE OK //p' package.log)"
           test -n "$PKG"
           NLINK_CI_SYSTEM=1 NLINK_PKG="$PKG" bash scripts/system-service-windows.sh
+          bash packaging/portable/build-portable.sh
       - name: upload packages
         uses: actions/upload-artifact@v4
         with:
@@ -80,5 +83,6 @@ jobs:
             target/packaging/*.deb
             target/packaging/*.pkg
             target/packaging/*.zip
+            target/packaging/*.tar.gz
           if-no-files-found: error
           retention-days: 14

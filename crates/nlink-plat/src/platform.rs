@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::home::OsKind;
 
@@ -26,6 +26,25 @@ pub fn create_private_dir(dir: &Path) -> io::Result<()> {
         builder.mode(0o700);
     }
     builder.create(dir)
+}
+
+/// 이 프로그램 파일의 실제 경로 — 포터블 폴더(실행 파일 옆)를 찾는 기준.
+///
+/// 유닉스는 연결을 푼다: PATH에 건 연결이 놓인 폴더(남이 쓸 수 있는 자리일 수 있다)가 아니라 실행 파일이
+/// 있는 폴더를 보게. 풀지 못하면 받은 경로를 그대로 쓴다 — 조용히 포터블을 포기하면 빌려 쓰는 PC에
+/// 새 신원이 생긴다.
+#[cfg(unix)]
+pub fn program_path() -> io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    Ok(fs::canonicalize(&exe).unwrap_or(exe))
+}
+
+/// Windows는 풀지 않는다: 경로 풀기가 볼륨 이름을 OS에 물어 일부 가상 · RAM 디스크에서 실패할 수 있고
+/// (그러면 포터블이 조용히 꺼진다), 결과가 `\\?\` 꼴이라 안내에 그대로 찍힌다. 연결을 만드는 데 보통
+/// 관리자 권한이 필요해 잃는 보호는 작다.
+#[cfg(not(unix))]
+pub fn program_path() -> io::Result<PathBuf> {
+    std::env::current_exe()
 }
 
 /// 방금 연 파일을 **그것이 든 폴더의 주인**에게 넘긴다.

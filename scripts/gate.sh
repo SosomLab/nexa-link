@@ -29,9 +29,9 @@ relay_test() {
 # 이 OS의 설치본을 만든다(도구가 없으면 SKIP). 설치는 하지 않는다 — 실제 설치 검증은 CI 러너의 몫.
 package_host() {
   case "$(uname -s)" in
-    Darwin) bash packaging/macos/build-pkg.sh ;;
-    Linux) bash packaging/linux/build-deb.sh ;;
-    MINGW*|MSYS*) bash packaging/windows/build-zip.sh ;;
+    Darwin) bash packaging/macos/build-pkg.sh && bash packaging/portable/build-portable.sh ;;
+    Linux) bash packaging/linux/build-deb.sh && bash packaging/portable/build-portable.sh ;;
+    MINGW*|MSYS*) bash packaging/windows/build-zip.sh && bash packaging/portable/build-portable.sh ;;
     *) return 99 ;;
   esac
 }
