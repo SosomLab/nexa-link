@@ -13,7 +13,7 @@ use nlink_agent::tunnel::{
 use nlink_core::acl::AccessList;
 use nlink_core::control;
 use nlink_core::id::PeerId;
-use nlink_core::policy::{EndReason, Route};
+use nlink_core::policy::{EndReason, PathState, Route};
 use nlink_core::service::Service;
 use nlink_core::transport::{Connection, PeerAddr, Transport};
 use nlink_iroh::{BindOptions, IrohTransport};
@@ -236,6 +236,38 @@ async fn endpoint(home_dir: &Path, settings: &Settings) -> Result<IrohTransport,
     IrohTransport::bind(secret, opts)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// 직접 경로를 못 만들었을 때 원인 후보를 `cause:` 줄로 알린다(DR-19 · docs/01 §4-5의 0단 — 감지 · 설명).
+fn explain_no_path(
+    transport: &IrohTransport,
+    settings: &Settings,
+    target: &PeerAddr,
+    path: PathState,
+) {
+    use nlink_core::diag::{diagnose, NetFacts, RelayLink};
+    let relay = (!settings.relay.is_empty()).then(|| {
+        RelayLink::best(transport.relays().iter().map(|r| match r.state {
+            nlink_iroh::RelayState::Connecting => RelayLink::Connecting,
+            nlink_iroh::RelayState::Connected => RelayLink::Connected,
+            nlink_iroh::RelayState::Denied(_) => RelayLink::Refused,
+            nlink_iroh::RelayState::Failed(_) => RelayLink::Failing,
+        }))
+        .unwrap_or(RelayLink::Connecting)
+    });
+    let facts = NetFacts {
+        path,
+        relay,
+        peer_addrs_known: !target.direct.is_empty(),
+        local_routable: transport
+            .local_addr()
+            .direct
+            .iter()
+            .any(|a| !a.ip().is_loopback()),
+    };
+    for line in hint::cause_lines(&diagnose(&facts)) {
+        eprintln!("cause: {line}");
+    }
 }
 
 fn describe(end: &TunnelEnd) -> String {
@@ -729,10 +761,13 @@ pub(crate) fn connect(
             relay: settings.relay.first().cloned(),
             direct: addrs,
         };
-        let conn = transport
-            .connect(&target)
-            .await
-            .map_err(|e| e.to_string())?;
+        let conn = match transport.connect(&target).await {
+            Ok(conn) => conn,
+            Err(e) => {
+                explain_no_path(&transport, &settings, &target, PathState::None);
+                return Err(e.to_string());
+            }
+        };
         // TCP: 서비스가 TCP를 쓰면 리스너를 연다.
         let mut listeners = Listeners::default();
         let mut udp_port = first;
@@ -792,6 +827,9 @@ pub(crate) fn connect(
             loop {
                 let end =
                     forward(Arc::clone(&conn), Arc::clone(&listeners), Arc::clone(&cfg)).await;
+                if matches!(end, TunnelEnd::Path(_)) {
+                    explain_no_path(&transport, &settings, &target, conn.path_state());
+                }
                 conn.close("stopped");
                 if max_wait == 0 || !end.is_retryable() {
                     return Err::<(), _>(describe(&end));

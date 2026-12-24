@@ -303,6 +303,34 @@ fn connect_without_default_port_needs_port_flag() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("--port"));
 }
 
+/// 직접 경로를 못 만들면 원인 후보를 알린다(DR-19 · docs/01 §4-5의 0단). 릴레이도 상대 주소도 없으면
+/// 망을 건드리기 전에 끝나므로 빠르다.
+#[test]
+fn connect_failure_says_why() {
+    let home = TempHome::new("why");
+    let peer = agent_id(&TempHome::new("why-peer"));
+    let out = Command::new(BIN)
+        .args([
+            "connect",
+            &peer,
+            "ssh",
+            "--port",
+            "0",
+            "--home",
+            home.path(),
+        ])
+        .env_remove("NLINK_HOME")
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("cause: there is no way to find the peer"),
+        "{err}"
+    );
+    assert!(err.contains("'net.relay'"), "{err}");
+}
+
 fn run_config(home: &TempHome, extra: &[&str]) -> std::process::Output {
     let mut args = vec!["config", "--home", home.path()];
     args.extend_from_slice(extra);

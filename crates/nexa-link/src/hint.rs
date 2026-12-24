@@ -127,6 +127,24 @@ pub(crate) fn relay_line(url: &str, state: &nlink_iroh::RelayState) -> Option<(b
 }
 
 /// `status`의 출력 — 줄마다 `이름 값…`(다른 프로그램도 읽을 수 있게 고정).
+/// 직접 경로를 못 만든 원인 후보를 사람이 읽을 줄로(DR-19 · docs/01 §4-5의 0단). 한 줄 = 원인 + 해 볼 것.
+pub(crate) fn cause_lines(causes: &[nlink_core::diag::Cause]) -> Vec<&'static str> {
+    use nlink_core::diag::Cause;
+    causes
+        .iter()
+        .map(|cause| match cause {
+            Cause::Offline => "this device has no network address besides loopback (not connected, or 'net.bind' is loopback-only)",
+            Cause::NoWayToFindPeer => "there is no way to find the peer: no relay is set and no peer address was given (set 'net.relay' on both devices, or pass the peer's address)",
+            Cause::RelayRefused => "the relay refused this device (check 'net.relay_token')",
+            Cause::RelayUnreachable => "the relay cannot be reached from this network (it may be down, or this network blocks it; check 'net.relay')",
+            Cause::RelayNotReady => "the relay was still connecting when the attempt ended (try again; 'path.direct_wait_secs' sets how long to wait)",
+            Cause::PeerNotFound => "the relay is connected but the peer is not there (is 'nexa-link expose' running on the peer, with the same 'net.relay'?)",
+            Cause::PeerAddrsUnreachable => "the peer did not answer at the address given (it may be off, the address may have changed, or UDP is blocked on the way)",
+            Cause::PunchFailed => "the peer was found through the relay but no direct path could be opened: UDP is blocked on one side, or both sides are behind NATs that cannot be traversed (try a fixed 'net.bind' port with a port forward on the peer's router)",
+        })
+        .collect()
+}
+
 pub(crate) fn status_text(status: &nlink_core::control::Status) -> String {
     use nlink_core::wire::Kind;
     let mut out = format!(

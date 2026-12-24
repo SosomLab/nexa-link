@@ -9,6 +9,7 @@
 pub mod acl;
 pub mod class;
 pub mod control;
+pub mod diag;
 pub mod id;
 pub mod idle;
 pub mod policy;

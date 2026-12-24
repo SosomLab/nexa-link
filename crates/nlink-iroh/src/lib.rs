@@ -148,7 +148,33 @@ pub struct RelayReport {
     pub state: RelayState,
 }
 
+fn relay_report(status: &iroh::endpoint::RelayStatus) -> RelayReport {
+    RelayReport {
+        url: status.url().to_string(),
+        state: if status.is_connected() {
+            RelayState::Connected
+        } else if let Some(reason) = status.auth_denied_reason() {
+            RelayState::Denied(reason.to_owned())
+        } else if let Some(error) = status.last_error() {
+            RelayState::Failed(error.to_string())
+        } else {
+            RelayState::Connecting
+        },
+    }
+}
+
 impl IrohTransport {
+    /// 릴레이 연결 상태를 지금 한 번 읽는다(진단용 · 지켜보려면 [`Self::watch_relays`]).
+    #[must_use]
+    pub fn relays(&self) -> Vec<RelayReport> {
+        self.ep
+            .home_relay_status()
+            .get()
+            .iter()
+            .map(relay_report)
+            .collect()
+    }
+
     /// 릴레이 연결 상태를 지켜본다 — 지금 상태로 한 번, 그 뒤로는 바뀔 때마다 `on_change`를 부른다
     /// (주기적으로 깨어나지 않는다). 돌려준 future를 버리면 멈춘다. 릴레이를 쓰지 않으면 빈 목록으로
     /// 한 번 부르고 기다리기만 한다.
@@ -163,21 +189,7 @@ impl IrohTransport {
         async move {
             let mut value = watcher.get();
             loop {
-                let reports: Vec<RelayReport> = value
-                    .iter()
-                    .map(|status| RelayReport {
-                        url: status.url().to_string(),
-                        state: if status.is_connected() {
-                            RelayState::Connected
-                        } else if let Some(reason) = status.auth_denied_reason() {
-                            RelayState::Denied(reason.to_owned())
-                        } else if let Some(error) = status.last_error() {
-                            RelayState::Failed(error.to_string())
-                        } else {
-                            RelayState::Connecting
-                        },
-                    })
-                    .collect();
+                let reports: Vec<RelayReport> = value.iter().map(relay_report).collect();
                 on_change(&reports);
                 match watcher.updated().await {
                     Ok(next) => value = next,
@@ -292,10 +304,13 @@ impl IrohTransport {
                     .map_err(|_| other("invalid bind address"))?;
             }
         }
-        let ep = builder
-            .bind()
-            .await
-            .map_err(|_| other("endpoint bind failed"))?;
+        let ep = builder.bind().await.map_err(|e| {
+            // 까닭을 남긴다(주소가 이미 쓰이는지 · 권한인지 — 진단의 첫 단서 · docs/01 §4-5).
+            TransportError::new(
+                TransportErrorKind::Other,
+                format!("endpoint bind failed: {e}"),
+            )
+        })?;
         Ok(Self {
             ep,
             datagram_send_buffer: opts.datagram_send_buffer,
