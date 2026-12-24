@@ -410,13 +410,21 @@ pub(crate) fn autostart(common: &Common) -> Result<(), String> {
         .ok_or("this program's path is not valid UTF-8")?;
     // 자동 시작은 어느 폴더에서 뜰지 모른다 — 상대 경로를 절대 경로로 바꿔 적는다.
     let mut args = Vec::new();
+    if common.system {
+        // 시스템 서비스: 홈 = 기기 공용 폴더(서비스에는 사용자 환경이 없다 · --home과 함께 쓸 수 없다).
+        args.push("--system".to_owned());
+    }
     // 홈이 환경 변수(NLINK_HOME)로 정해져 있어도 적는다 — 자동 시작에는 이 셸의 환경이 없어서,
     // 빼먹으면 기본 폴더에서 새 신원으로 뜬다(기기 ID가 달라진다).
-    let home = common.home.clone().or_else(|| {
-        std::env::var("NLINK_HOME")
-            .ok()
-            .filter(|dir| !dir.is_empty())
-    });
+    let home = common
+        .home
+        .clone()
+        .or_else(|| {
+            std::env::var("NLINK_HOME")
+                .ok()
+                .filter(|dir| !dir.is_empty())
+        })
+        .filter(|_| !common.system);
     if let Some(home) = &home {
         let abs = std::path::absolute(home).map_err(|e| format!("--home {home}: {e}"))?;
         let abs = abs.to_str().ok_or("--home path is not valid UTF-8")?;
@@ -428,10 +436,12 @@ pub(crate) fn autostart(common: &Common) -> Result<(), String> {
     for relay in &common.relay {
         args.extend(["--relay".to_owned(), relay.clone()]);
     }
-    print!(
-        "{}",
+    let text = if common.system {
+        crate::autostart::system_definition(crate::platform::OS_KIND, exe, &args)
+    } else {
         crate::autostart::definition(crate::platform::OS_KIND, exe, &args)
-    );
+    };
+    print!("{text}");
     Ok(())
 }
 

@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# 시스템 서비스 실기 검증(Linux · systemd) — `autostart --system`이 낸 정의를 **실제로 등록**해
+# 부팅 서비스로 띄우고, 권한 없는 계정 · 샌드박스 안에서 터널이 도는지 끝까지 확인한다.
+#
+# ★ 일회용 CI 러너에서만 돌린다. sudo로 /usr/local/bin · /etc/systemd/system · /var/lib 를 고친다
+#   (개인 PC에서 돌리지 않는다 — docs/15 §1: 프로젝트 밖 자원). 그래서 NLINK_CI_SYSTEM=1 이 없으면 거절한다.
+#
+# 판정 줄: `★ SYSTEM-SERVICE OK` / `★ SYSTEM-SERVICE 실패: <단계>`. 끝나면 등록한 것을 모두 치운다.
+set -u
+
+if [ "${NLINK_CI_SYSTEM:-}" != "1" ]; then
+  echo "refusing: this installs a system service with sudo; run it only on a disposable CI runner (NLINK_CI_SYSTEM=1)"
+  exit 2
+fi
+if [ "$(uname -s)" != "Linux" ] || ! command -v systemctl >/dev/null 2>&1; then
+  echo "SKIP: needs Linux with systemd"
+  exit 0
+fi
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${ROOT}" || exit 1
+UNIT=/etc/systemd/system/nexa-link.service
+BIN=/usr/local/bin/nexa-link
+STATE=/var/lib/nexa-link
+WORK="$(mktemp -d -t nlink-sys-XXXXXX)"
+CONNECT_PID=""
+ECHO_PID=""
+
+cleanup() {
+  [ -n "${CONNECT_PID}" ] && kill "${CONNECT_PID}" 2>/dev/null
+  [ -n "${ECHO_PID}" ] && kill "${ECHO_PID}" 2>/dev/null
+  sudo systemctl disable --now nexa-link >/dev/null 2>&1
+  sudo rm -f "${UNIT}" "${BIN}"
+  sudo systemctl daemon-reload
+  sudo rm -rf "${STATE}" /var/lib/private/nexa-link
+  rm -rf "${WORK}"
+}
+
+fail() {
+  echo "--- systemctl status"
+  sudo systemctl status nexa-link --no-pager -l 2>&1 | tail -20
+  echo "--- journal"
+  sudo journalctl -u nexa-link --no-pager 2>&1 | tail -30
+  echo "--- connect log"
+  cat "${WORK}/connect.log" 2>/dev/null | tail -10
+  cleanup
+  echo "★ SYSTEM-SERVICE 실패: $*"
+  exit 1
+}
+
+# wait_for <초> <명령...> — 명령이 성공할 때까지 0.2초 간격으로 기다린다.
+wait_for() {
+  local tries=$(( $1 * 5 )); shift
+  while [ "${tries}" -gt 0 ]; do
+    "$@" >/dev/null 2>&1 && return 0
+    sleep 0.2
+    tries=$((tries - 1))
+  done
+  return 1
+}
+
+cargo build -q -p nexa-link || { echo "★ SYSTEM-SERVICE 실패: build"; exit 1; }
+sudo install -m 755 target/debug/nexa-link "${BIN}" || fail install
+
+# 1) 정의를 그대로 등록한다(프로그램이 낸 글을 고치지 않는다).
+"${BIN}" autostart --system --bind 127.0.0.1:0 | sudo tee "${UNIT}" >/dev/null || fail "write unit"
+grep -q '^# WARNING' "${UNIT}" && fail "unit warns about the program path"
+echo "--- systemd-analyze verify (참고 — 다른 유닛의 경고가 섞일 수 있어 판정에 쓰지 않는다)"
+sudo systemd-analyze verify "${UNIT}" 2>&1 | grep -i "nexa-link" | head -10
+sudo systemctl daemon-reload
+sudo systemctl enable --now nexa-link >/dev/null 2>&1 || fail "enable --now"
+
+# 2) 떠서 제어 통로에 답한다(관리자 → 서비스 계정의 소켓).
+wait_for 15 sudo "${BIN}" --system status || fail "status never answered"
+STATUS="$(sudo "${BIN}" --system status)"
+echo "${STATUS}" | grep -q '^id ' || fail "status has no id line"
+SERVICE_ID="$(echo "${STATUS}" | sed -n 's/^id //p')"
+
+# 3) root가 아닌 계정으로 돈다 · 홈은 본인만(0700).
+PID="$(systemctl show -p MainPID --value nexa-link)"
+RUN_UID="$(ps -o uid= -p "${PID}" | tr -d ' ')"
+[ -n "${RUN_UID}" ] && [ "${RUN_UID}" != "0" ] || fail "service runs as uid '${RUN_UID}' (expected an unprivileged account)"
+[ "$(sudo stat -L -c %a "${STATE}")" = "700" ] || fail "state folder mode is $(sudo stat -L -c %a "${STATE}")"
+[ "$(sudo stat -L -c %u "${STATE}")" = "${RUN_UID}" ] || fail "state folder is not owned by the service account"
+
+# 4) 관리자가 허용을 더하면 파일이 서비스 계정의 것이 된다(root 소유 0600이면 서비스가 못 읽는다).
+python3 -c '
+import socket, sys, threading
+srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", 0)); srv.listen(8)
+print(srv.getsockname()[1], flush=True)
+def serve(c):
+    while True:
+        d = c.recv(4096)
+        if not d: break
+        c.sendall(d)
+while True:
+    c, _ = srv.accept()
+    threading.Thread(target=serve, args=(c,), daemon=True).start()
+' > "${WORK}/echo.port" &
+ECHO_PID=$!
+wait_for 5 test -s "${WORK}/echo.port" || fail "echo server"
+ECHO_PORT="$(cat "${WORK}/echo.port")"
+CLIENT_ID="$("${BIN}" id --home "${WORK}/client")" || fail "client id"
+sudo "${BIN}" --system allow "${CLIENT_ID}" "tcp:${ECHO_PORT}" >/dev/null || fail "allow"
+[ "$(sudo stat -c %u "${STATE}/allow.conf")" = "${RUN_UID}" ] || fail "allow.conf is owned by uid $(sudo stat -c %u "${STATE}/allow.conf"), not the service account"
+sudo "${BIN}" --system allowed | grep -q "${CLIENT_ID}" || fail "allowed does not list the client"
+
+# 5) 샌드박스 안의 서비스로 실제 터널이 열린다(일반 사용자 쪽 connect → 서비스 → echo).
+ADDR="$(sudo journalctl -u nexa-link --no-pager -o cat | sed -n 's/^listen //p' | tail -1)"
+[ -n "${ADDR}" ] || fail "no listen line in the journal"
+"${BIN}" connect "${SERVICE_ID}" "tcp:${ECHO_PORT}" --port 0 --addr "${ADDR}" \
+  --home "${WORK}/client" --bind 127.0.0.1:0 > "${WORK}/connect.log" 2>&1 &
+CONNECT_PID=$!
+wait_for 20 grep -q '^forward ' "${WORK}/connect.log" || fail "connect never forwarded"
+LOCAL="$(sed -n 's/^forward \([^ ]*\).*/\1/p' "${WORK}/connect.log" | head -1)"
+python3 -c '
+import socket, sys
+host, port = sys.argv[1].rsplit(":", 1)
+s = socket.create_connection((host, int(port)), timeout=10)
+s.settimeout(10); s.sendall(b"ping-through-the-service")
+got = b""
+while len(got) < 24:
+    d = s.recv(64)
+    if not d: break
+    got += d
+sys.exit(0 if got == b"ping-through-the-service" else 1)
+' "${LOCAL}" || fail "round trip through the service"
+sudo "${BIN}" --system status | grep -q '^sessions ' || fail "status lost its sessions line"
+kill "${CONNECT_PID}" 2>/dev/null; CONNECT_PID=""
+
+# 6) 죽으면 다시 뜬다(Restart=on-failure).
+sudo kill -9 "${PID}"
+restarted() { local p; p="$(systemctl show -p MainPID --value nexa-link)"; [ "${p}" != "0" ] && [ "${p}" != "${PID}" ] && sudo "${BIN}" --system status; }
+wait_for 20 restarted || fail "not restarted after being killed"
+[ "$(sudo "${BIN}" --system status | sed -n 's/^id //p')" = "${SERVICE_ID}" ] || fail "device ID changed across a restart"
+
+# 7) `stop`으로 내리면 다시 뜨지 않는다.
+[ "$(sudo "${BIN}" --system stop)" = "stopped" ] || fail "stop"
+sleep 8
+[ "$(systemctl is-active nexa-link)" != "active" ] || fail "restarted after 'nexa-link stop'"
+
+cleanup
+echo "★ SYSTEM-SERVICE OK"

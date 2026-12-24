@@ -18,6 +18,112 @@ pub fn definition(os: OsKind, exe: &str, args: &[String]) -> String {
     }
 }
 
+/// `exe expose --system <args...>`를 **부팅할 때**(로그인 전부터) 띄우는 시스템 서비스 정의와 등록 안내.
+/// `args`에는 `--system`이 이미 들어 있어야 한다(홈 = 기기 공용 폴더).
+pub fn system_definition(os: OsKind, exe: &str, args: &[String]) -> String {
+    match os {
+        OsKind::MacOs => launch_daemon(exe, args),
+        OsKind::Xdg => systemd_system(exe, args),
+        OsKind::Windows => schtasks_system(exe, args),
+    }
+}
+
+/// 시스템 서비스의 launchd 라벨(사용자 정의와 겹치지 않게 따로 둔다).
+pub const SYSTEM_LABEL: &str = "com.sosomlab.nexa-link.system";
+
+fn launch_daemon(exe: &str, args: &[String]) -> String {
+    let mut items = format!(
+        "        <string>{}</string>\n        <string>expose</string>\n",
+        xml(exe)
+    );
+    for arg in args {
+        items.push_str(&format!("        <string>{}</string>\n", xml(arg)));
+    }
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+<!--\n  System service (LaunchDaemon): starts at boot, before anyone logs in. Needs an administrator.\n\
+  Save as:  /Library/LaunchDaemons/{SYSTEM_LABEL}.plist   (owner root:wheel, mode 644)\n\
+  Start:    sudo launchctl bootstrap system /Library/LaunchDaemons/{SYSTEM_LABEL}.plist\n\
+  Stop:     sudo launchctl bootout system/{SYSTEM_LABEL}\n\
+  Manage:   run nexa-link with sudo and the option named system (written with two leading dashes),\n\
+            for example with allow, allowed, revoke, status, stop, id\n\
+  Settings: /Library/Application Support/nexa-link   (device-wide; not your user folder)\n\
+  Runs as root (a dedicated low-privilege account is not set up yet). Restarts if it fails, not after 'nexa-link stop'.\n\
+  The program must stay at the path below; put it where only administrators can replace it.\n\
+  If the macOS application firewall is on, allow the program for incoming connections in System Settings.\n-->\n\
+<plist version=\"1.0\">\n<dict>\n    <key>Label</key>\n    <string>{SYSTEM_LABEL}</string>\n    <key>ProgramArguments</key>\n    <array>\n{items}    </array>\n    <key>RunAtLoad</key>\n    <true/>\n    <key>KeepAlive</key>\n    <dict>\n        <key>SuccessfulExit</key>\n        <false/>\n    </dict>\n    <key>ProcessType</key>\n    <string>Background</string>\n</dict>\n</plist>\n"
+    )
+}
+
+/// systemd가 서비스에서 가리는 자리(`ProtectHome=yes`) 아래의 프로그램인가 — 그러면 서비스가 뜨지 못한다.
+fn hidden_from_system_service(exe: &str) -> bool {
+    ["/home/", "/root/", "/run/user/"]
+        .iter()
+        .any(|p| exe.starts_with(p))
+}
+
+fn systemd_system(exe: &str, args: &[String]) -> String {
+    let mut command = format!("{} expose", systemd_word(exe));
+    for arg in args {
+        command.push(' ');
+        command.push_str(&systemd_word(arg));
+    }
+    let warning = if hidden_from_system_service(exe) {
+        "# WARNING: this program is inside a home folder, which the service cannot see (ProtectHome=yes).\n\
+#          Copy it to /usr/local/bin first and run 'autostart --system' from there.\n"
+    } else {
+        ""
+    };
+    format!(
+        "# System service: starts at boot, before anyone logs in. Needs root.\n\
+# Save as:  /etc/systemd/system/nexa-link.service\n\
+# Start:    sudo systemctl daemon-reload && sudo systemctl enable --now nexa-link\n\
+# Stop:     sudo systemctl disable --now nexa-link\n\
+# Manage:   sudo nexa-link --system allow ...   (also: allowed, revoke, status, stop, id)\n\
+# Settings: /var/lib/nexa-link   (device-wide; not your user folder)\n\
+# Runs as an unprivileged account that systemd makes for it (DynamicUser), with the file system read-only\n\
+# except its own settings folder. Restarts if it fails, not after 'nexa-link stop'.\n\
+{warning}\
+[Unit]\nDescription=Nexa Link (expose, system service)\nAfter=network-online.target\nWants=network-online.target\n\n\
+[Service]\nExecStart={command}\nRestart=on-failure\nRestartSec=5\n\
+DynamicUser=yes\nStateDirectory=nexa-link\nStateDirectoryMode=0700\n\
+NoNewPrivileges=yes\nCapabilityBoundingSet=\nProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\nPrivateDevices=yes\n\
+ProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectControlGroups=yes\n\
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK\nRestrictNamespaces=yes\nLockPersonality=yes\n\
+MemoryDenyWriteExecute=yes\nSystemCallArchitectures=native\n\n\
+[Install]\nWantedBy=multi-user.target\n"
+    )
+}
+
+fn schtasks_system(exe: &str, args: &[String]) -> String {
+    let mut words = vec![windows_word(exe), Some("expose".to_owned())];
+    words.extend(args.iter().map(|a| windows_word(a)));
+    let (Some(words), Some(program)) = (
+        words.into_iter().collect::<Option<Vec<_>>>(),
+        windows_word(exe),
+    ) else {
+        return "REM A path or option contains a character that cannot be written safely in a scheduled task command (one of \" & | < > ^ %), or ends with a backslash. Use a path without them.\r\n".to_owned();
+    };
+    let command = words.join(" ").replace('"', "\\\"");
+    format!(
+        "REM System service (boot-time task): starts when Windows starts, before anyone logs on.\r\n\
+REM Run these in an elevated Command Prompt (cmd.exe as administrator, not PowerShell):\r\n\
+schtasks /Create /TN \"Nexa Link (system)\" /SC ONSTART /RU SYSTEM /RL HIGHEST /F /TR \"{command}\"\r\n\
+netsh advfirewall firewall add rule name=\"Nexa Link\" dir=in action=allow protocol=UDP program={program}\r\n\
+REM Start now:  schtasks /Run /TN \"Nexa Link (system)\"\r\n\
+REM Remove:     schtasks /Delete /TN \"Nexa Link (system)\" /F\r\n\
+REM             netsh advfirewall firewall delete rule name=\"Nexa Link\"\r\n\
+REM Manage (elevated):  nexa-link --system allow ...   (also: allowed, revoke, id)\r\n\
+REM Settings: %ProgramData%\\nexa-link   (device-wide; not your user folder)\r\n\
+REM Note: runs as SYSTEM (a low-privilege account is not set up yet); 'status' and 'stop' are not available on Windows yet\r\n\
+REM       (stop it with:  schtasks /End /TN \"Nexa Link (system)\").\r\n\
+REM Note: this is a Task Scheduler task, not a Windows service; it is not restarted if it fails.\r\n\
+REM       Not verified on a real PC yet: check the task's Conditions and Settings tabs (battery, 3-day stop).\r\n\
+REM The program must stay at this path; keep it where only administrators can replace it.\r\n"
+    )
+}
+
 /// XML 글자 자리에 들어갈 문자열로 바꾼다.
 fn xml(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -112,6 +218,77 @@ REM       check the Conditions and Settings tabs of the task (not verified on a 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sys(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn system_unit_runs_unprivileged_and_sandboxed_from_the_device_wide_folder() {
+        let text = system_definition(
+            OsKind::Xdg,
+            "/usr/local/bin/nexa-link",
+            &sys(&["--system", "--relay", "https://relay.example"]),
+        );
+        assert!(text.contains(
+            "ExecStart=\"/usr/local/bin/nexa-link\" expose \"--system\" \"--relay\" \"https://relay.example\"\n"
+        ));
+        for line in [
+            "DynamicUser=yes",
+            "StateDirectory=nexa-link",
+            "StateDirectoryMode=0700",
+            "NoNewPrivileges=yes",
+            "CapabilityBoundingSet=\n",
+            "ProtectSystem=strict",
+            "Restart=on-failure",
+            "WantedBy=multi-user.target",
+        ] {
+            assert!(text.contains(line), "{line}\n{text}");
+        }
+        assert!(!text.contains("WARNING"));
+        // 홈 폴더 안의 프로그램은 서비스가 보지 못한다 — 경고를 낸다.
+        for exe in ["/home/u/bin/nexa-link", "/root/nexa-link"] {
+            assert!(system_definition(OsKind::Xdg, exe, &sys(&["--system"])).contains("WARNING"));
+        }
+    }
+
+    #[test]
+    fn launch_daemon_uses_its_own_label_and_escapes_xml() {
+        let text = system_definition(
+            OsKind::MacOs,
+            "/usr/local/bin/nexa <link>",
+            &sys(&["--system"]),
+        );
+        assert!(text.contains(&format!("<string>{SYSTEM_LABEL}</string>")));
+        assert_ne!(SYSTEM_LABEL, LABEL);
+        assert!(text.contains("<string>/usr/local/bin/nexa &lt;link&gt;</string>"));
+        assert!(text.contains("<string>--system</string>"));
+        assert!(text.contains("/Library/LaunchDaemons/"));
+        assert!(text.contains("<key>SuccessfulExit</key>\n        <false/>"));
+        // 주석 안에는 `--`가 연달아 나올 수 없다(XML 규칙) — 안내 줄의 옵션 표기에 주의.
+        let comment = &text[text.find("<!--").expect("open") + 4..text.find("-->").expect("close")];
+        assert!(!comment.contains("--"), "{comment}");
+    }
+
+    #[test]
+    fn windows_system_task_starts_at_boot_as_system_and_refuses_unsafe_paths() {
+        let text = system_definition(
+            OsKind::Windows,
+            "C:\\Program Files\\Nexa Link\\nexa-link.exe",
+            &sys(&["--system"]),
+        );
+        assert!(text.contains("/SC ONSTART /RU SYSTEM"));
+        assert!(text.contains(
+            "/TR \"\\\"C:\\Program Files\\Nexa Link\\nexa-link.exe\\\" expose \\\"--system\\\"\"\r\n"
+        ));
+        assert!(text.contains("program=\"C:\\Program Files\\Nexa Link\\nexa-link.exe\"\r\n"));
+        let bad = system_definition(
+            OsKind::Windows,
+            "C:\\a&b\\nexa-link.exe",
+            &sys(&["--system"]),
+        );
+        assert!(bad.starts_with("REM ") && !bad.contains("schtasks"));
+    }
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| (*s).to_owned()).collect()

@@ -54,6 +54,23 @@ pub fn resolve_home(
     Some(base.join(APP_DIR))
 }
 
+/// 기기 공용 설정 폴더 — 시스템 서비스로 도는 에이전트의 홈(로그인한 사용자가 없어도 있는 자리).
+///
+/// - Windows: `%ProgramData%\nexa-link`
+/// - macOS: `/Library/Application Support/nexa-link`
+/// - Linux: `/var/lib/nexa-link`(신원 · 허용 목록은 프로그램이 쓰는 상태라 `/etc`가 아니다 · systemd의
+///   `StateDirectory=nexa-link`가 가리키는 자리와 같다)
+pub fn system_home(env: impl Fn(&str) -> Option<String>, os: OsKind) -> Option<PathBuf> {
+    match os {
+        OsKind::Windows => {
+            let base = env("PROGRAMDATA").filter(|v| !v.is_empty())?;
+            Some(PathBuf::from(base).join(APP_DIR))
+        }
+        OsKind::MacOs => Some(PathBuf::from("/Library/Application Support").join(APP_DIR)),
+        OsKind::Xdg => Some(PathBuf::from("/var/lib").join(APP_DIR)),
+    }
+}
+
 fn to_hex(bytes: &[u8; 32]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -129,6 +146,32 @@ pub fn save_acl(home: &Path, acl: &AccessList) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_home_is_a_fixed_device_wide_folder_per_os() {
+        let none = |_: &str| None;
+        assert_eq!(
+            system_home(none, OsKind::Xdg),
+            Some(PathBuf::from("/var/lib/nexa-link"))
+        );
+        assert_eq!(
+            system_home(none, OsKind::MacOs),
+            Some(PathBuf::from("/Library/Application Support/nexa-link"))
+        );
+        // Windows는 %ProgramData%가 있어야 한다(없으면 추측하지 않는다).
+        assert_eq!(system_home(none, OsKind::Windows), None);
+        let pd = |name: &str| (name == "PROGRAMDATA").then(|| "C:\\ProgramData".to_owned());
+        assert_eq!(
+            system_home(pd, OsKind::Windows),
+            Some(PathBuf::from("C:\\ProgramData").join("nexa-link"))
+        );
+        // 사용자 환경(HOME · NLINK_HOME)은 보지 않는다.
+        let user = |name: &str| matches!(name, "HOME" | "NLINK_HOME").then(|| "/u".to_owned());
+        assert_eq!(
+            system_home(user, OsKind::Xdg),
+            Some(PathBuf::from("/var/lib/nexa-link"))
+        );
+    }
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |name| {

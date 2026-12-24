@@ -28,6 +28,34 @@ pub fn create_private_dir(dir: &Path) -> io::Result<()> {
     builder.create(dir)
 }
 
+/// 방금 만든 파일을 **그것이 든 폴더의 주인**에게 넘긴다.
+///
+/// 시스템 서비스의 홈은 서비스 계정의 것인데, 관리자(root)가 `allow` 같은 명령으로 그 안에 파일을
+/// 만들면 root 소유 · 0600이라 서비스가 읽지 못한다(허용했는데 거절되거나, 서비스가 뜨지 못한다).
+/// 폴더 주인과 파일 주인이 다를 때만 넘긴다 — 평소(자기 폴더)에는 아무 일도 하지 않는다.
+/// 넘길 권한이 없으면(관리자가 아님) 그대로 둔다: 그 경우는 이 함수가 생기기 전과 같다.
+#[cfg(unix)]
+pub fn hand_to_folder_owner(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(());
+    };
+    let (folder, file) = (fs::metadata(folder)?, fs::symlink_metadata(path)?);
+    if (folder.uid(), folder.gid()) == (file.uid(), file.gid()) {
+        return Ok(());
+    }
+    match std::os::unix::fs::lchown(path, Some(folder.uid()), Some(folder.gid())) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(()),
+        other => other,
+    }
+}
+
+/// Windows는 폴더의 권한을 새 파일이 물려받는다 — 넘길 것이 없다.
+#[cfg(not(unix))]
+pub fn hand_to_folder_owner(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 /// 본인만 읽고 쓸 수 있는 새 파일을 만든다. 이미 있으면 실패한다(덮어쓰지 않는다).
 pub fn create_private_file(path: &Path) -> io::Result<fs::File> {
     let mut opts = fs::OpenOptions::new();
@@ -37,7 +65,9 @@ pub fn create_private_file(path: &Path) -> io::Result<fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    opts.open(path)
+    let file = opts.open(path)?;
+    hand_to_folder_owner(path)?;
+    Ok(file)
 }
 
 /// 본인만 읽고 쓸 수 있는 파일을 덧붙이기 모드로 연다. 없으면 만든다.
@@ -49,7 +79,9 @@ pub fn append_private_file(path: &Path) -> io::Result<fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    opts.open(path)
+    let file = opts.open(path)?;
+    hand_to_folder_owner(path)?;
+    Ok(file)
 }
 
 /// 제어 통로의 소켓 파일 이름(홈 폴더 안 · 홈은 본인만 들어갈 수 있다).
@@ -83,6 +115,8 @@ pub fn agent_lock(home: &Path) -> io::Result<AgentLock> {
         .truncate(false)
         .write(true)
         .open(home.join(AGENT_LOCK_FILE))?;
+    // 관리자의 `stop`이 먼저 만든 잠금 파일을 서비스가 열지 못하는 일이 없게.
+    hand_to_folder_owner(&home.join(AGENT_LOCK_FILE))?;
     match file.try_lock() {
         Ok(()) => Ok(AgentLock { _file: file }),
         Err(fs::TryLockError::WouldBlock) => Err(io::Error::new(
@@ -231,5 +265,35 @@ pub async fn shutdown_signal() {
         if tokio::signal::ctrl_c().await.is_err() {
             std::future::pending::<()>().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 자기 폴더 안에서는 넘길 것이 없다 — 파일이 그대로 만들어지고 오류도 없다.
+    #[test]
+    fn files_in_ones_own_folder_are_left_alone() {
+        let dir = std::env::temp_dir().join(format!("nlink-plat-own-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        create_private_dir(&dir).expect("dir");
+        let path = dir.join("f");
+        drop(create_private_file(&path).expect("file"));
+        hand_to_folder_owner(&path).expect("hand over");
+        drop(append_private_file(&dir.join("g")).expect("append"));
+        drop(agent_lock(&dir).expect("lock"));
+        // 폴더 없는 이름(부모가 빈 경로)은 건드리지 않는다.
+        hand_to_folder_owner(Path::new("lonely")).expect("no parent");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let (d, f) = (
+                fs::metadata(&dir).expect("d"),
+                fs::metadata(&path).expect("f"),
+            );
+            assert_eq!((d.uid(), f.mode() & 0o777), (f.uid(), 0o600));
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

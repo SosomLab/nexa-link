@@ -166,7 +166,16 @@ core의 순수 판정 함수가 `(정책, 경로 상태, 경과 시간)`에서 *
 - **명령줄 · UI ↔ 서비스** = 로컬 제어 통로(유닉스 소켓 / Windows 이름 있는 파이프 · 같은 사용자 또는 관리자만). 요청/응답 형식은 core에 두고 판을 매긴다 — UI는 이 통로만 안다(DR-8). **12-24 첫 조각**: 형식 = `nlink_core::control`(줄 단위 글 · 판 1 · 요청 `nlctl 1 status`) · 통로 = 홈 폴더의 유닉스 소켓 `control.sock`(0600 · macOS · Linux) · 명령 `nexa-link status`(답에 `version <프로그램 버전>` 줄 — 설치본을 갱신할 때 옛 에이전트가 떠 있는지 본다 · 모르는 줄은 건너뛴다는 규칙으로 판 1 그대로). **둘째 조각**(12-24): 요청 `nlctl 1 stop` → 답 `ok 1` · `end`(내용 없는 승낙) · 명령 `nexa-link stop`(승낙 뒤 에이전트 잠금이 풀릴 때까지 기다려 `stopped`). **한 홈에 에이전트 하나**: `expose`는 끝점을 만들기 전에 홈의 `agent.lock`을 잡는다(OS 파일 잠금 · 3-OS · 강제 종료돼도 풀림) — 못 잡으면 뜨지 않는다. Windows 이름 있는 파이프와 나머지 쓰기 요청(허용 · 회수 · 스트림 빌리기)은 아직 없다.
 - **표준 입출력 프록시**(`ssh`의 `ProxyCommand`): 떠 있는 서비스에 제어 통로로 붙어 스트림을 빌린다(매번 새 끝점을 만들면 홀펀칭을 기다려야 한다). 서비스가 없으면 혼자 끝점을 띄우는 느린 길로 내려간다.
 - 서비스가 없는 **전경 실행**(`nexa-link expose` / `connect`)도 지원한다 — 개발 · 시험 · 임시 사용.
-- 설정 폴더: `NLINK_HOME` → 사용자 설정 폴더(`nexa-link`). 서비스는 사용자 홈이 없으므로 **기기 공용 폴더**를 쓴다(형제 저장소에 선례가 없어 M5에서 정한다).
+- 설정 폴더: `NLINK_HOME` → 사용자 설정 폴더(`nexa-link`). 서비스는 사용자 홈이 없으므로 **기기 공용 폴더**를 쓴다 — **12-24 확정**: Linux `/var/lib/nexa-link`(신원 · 허용 목록은 프로그램이 쓰는 상태라 `/etc`가 아니다 · systemd `StateDirectory`와 같은 자리) · macOS `/Library/Application Support/nexa-link` · Windows `%ProgramData%\nexa-link`. 공통 옵션 `--system`이 이 폴더를 고른다(`--home`과 함께 못 쓰고, 명시한 `--system`은 `NLINK_HOME`을 이긴다).
+- **시스템 서비스 등록(12-24 첫 조각)** = `nexa-link autostart --system`이 OS별 정의를 **출력**한다(등록은 관리자 · 설치본(T-40)이 이 글을 쓴다 — 프로그램은 시스템 자원을 고치지 않는다):
+
+  | OS | 정의 | 도는 계정 | 실기 확인 |
+  | --- | --- | --- | --- |
+  | Linux | systemd 시스템 유닛 — `DynamicUser=yes` · `StateDirectory=nexa-link`(0700) · `ProtectSystem=strict` · `CapabilityBoundingSet=`(능력 없음) · `RestrictAddressFamilies` 등 | systemd가 만들어 주는 권한 없는 계정 | ✅ CI 러너에 실제 등록(`scripts/system-service-linux.sh`) |
+  | macOS | LaunchDaemon plist(라벨 `com.sosomlab.nexa-link.system`) | root — 전용 계정은 설치본 단계에서 | 문법만(`plutil -lint`) |
+  | Windows | 부팅 때 도는 작업 `schtasks /SC ONSTART /RU SYSTEM` + 방화벽 인바운드 UDP 규칙(`netsh`) | SYSTEM — 진짜 Windows 서비스(SCM)는 `unsafe` OS 호출이 필요해 보류 | 미확인 |
+
+  관리자가 쓴 파일의 소유 문제: 서비스 홈은 서비스 계정의 것인데 `sudo nexa-link --system allow`가 만든 파일은 root 소유 · 0600이라 서비스가 못 읽는다 → 새 파일을 **그것이 든 폴더의 주인에게 넘긴다**(`platform::hand_to_folder_owner` · 자기 폴더에서는 아무 일도 안 함).
 
 ## 7. 보안 모델
 

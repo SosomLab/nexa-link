@@ -818,6 +818,36 @@ fn autostart_writes_down_a_home_that_came_from_the_environment() {
     assert!(text.contains(abs.to_str().expect("utf-8")), "{text}");
 }
 
+/// `autostart --system`: 시스템 서비스 정의 — 홈은 기기 공용 폴더(`--system`)이고, 이 셸의 `NLINK_HOME`은
+/// 정의에 들어가지 않는다. `--home`과는 함께 쓸 수 없다.
+#[test]
+fn autostart_system_prints_a_boot_time_definition_for_the_device_wide_folder() {
+    let out = Command::new(BIN)
+        .args(["autostart", "--system", "--relay", "https://relay.example"])
+        .env("NLINK_HOME", "env-home")
+        .output()
+        .expect("run");
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).expect("utf-8");
+    assert!(text.contains("--system"), "{text}");
+    assert!(text.contains("https://relay.example"), "{text}");
+    assert!(!text.contains("env-home"), "{text}");
+    let marker = if cfg!(windows) {
+        "/SC ONSTART"
+    } else if cfg!(target_os = "macos") {
+        "/Library/LaunchDaemons/"
+    } else {
+        "DynamicUser=yes"
+    };
+    assert!(text.contains(marker), "{text}");
+
+    let both = Command::new(BIN)
+        .args(["autostart", "--system", "--home", "x"])
+        .output()
+        .expect("run");
+    assert_eq!(both.status.code(), Some(2));
+}
+
 fn run_ok(args: &[&str]) -> String {
     let out = Command::new(BIN)
         .args(args)

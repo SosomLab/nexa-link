@@ -110,8 +110,9 @@ If a default local port is busy, `connect` moves to the next free one and says s
 | `stop` | Ask the running `expose` of this home to shut down cleanly. Prints `stopped` once it is gone, so the same home can be started again right away (macOS and Linux for now). An `expose` started from the `autostart` definition is restarted only when it fails, not after `stop`. Only one `expose` runs per home; a second one is refused until the first ends. |
 | `relay-id [<peer-id>]` | Print a device ID in the form a relay server's allow list takes (this device when omitted). |
 | `autostart` | Print how to start `expose` when you log in on this OS (LaunchAgent, systemd user unit, or `schtasks` line). Installs nothing. |
+| `autostart --system` | Print a **system service** definition that starts `expose` at boot, before anyone logs in (needed on a PC you reach by RDP): LaunchDaemon, systemd system unit (unprivileged, sandboxed), or a boot-time `schtasks` task with a firewall rule. Installs nothing; an administrator registers it. The service uses the device-wide settings folder, managed with `--system` (for example `sudo nexa-link --system allow <peer-id> rdp`). Verified by a real installation on Linux only so far. |
 
-Common options: `--home <dir>` (settings folder; default `NLINK_HOME`, then the per-user settings folder), `--bind <ip:port>` (local UDP address of the tunnel endpoint, repeatable), `--relay <url>` (rendezvous relay, repeatable; never carries session data), `-V` / `--version`.
+Common options: `--home <dir>` (settings folder; default `NLINK_HOME`, then the per-user settings folder), `--system` (use the device-wide settings folder of the system service instead: `/var/lib/nexa-link`, `/Library/Application Support/nexa-link`, or `%ProgramData%\nexa-link`; run as administrator; not together with `--home`), `--bind <ip:port>` (local UDP address of the tunnel endpoint, repeatable), `--relay <url>` (rendezvous relay, repeatable; never carries session data), `-V` / `--version`.
 
 ## Protection baseline
 

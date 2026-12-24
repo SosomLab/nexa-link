@@ -11,8 +11,14 @@ use std::process::ExitCode;
 use cli::Command;
 use nlink_plat::{autostart, home, platform};
 
-fn home_dir(flag: Option<&str>) -> Result<PathBuf, String> {
-    home::resolve_home(flag, |name| std::env::var(name).ok(), platform::OS_KIND).ok_or_else(|| {
+fn home_dir(common: &cli::Common) -> Result<PathBuf, String> {
+    let env = |name: &str| std::env::var(name).ok();
+    if common.system {
+        // 명시한 --system은 NLINK_HOME을 이긴다(관리자 셸에 남은 환경 변수로 엉뚱한 폴더를 고치지 않게).
+        return home::system_home(env, platform::OS_KIND)
+            .ok_or_else(|| "cannot find the device-wide settings folder (ProgramData)".to_owned());
+    }
+    home::resolve_home(common.home.as_deref(), env, platform::OS_KIND).ok_or_else(|| {
         "cannot find a settings folder; pass --home <dir> or set NLINK_HOME".to_owned()
     })
 }
@@ -39,36 +45,29 @@ fn main() -> ExitCode {
         }
         Command::Autostart(common) => run::autostart(&common),
         Command::Verify { common, peer } => {
-            home_dir(common.home.as_deref()).and_then(|dir| run::verify(&dir, peer))
+            home_dir(&common).and_then(|dir| run::verify(&dir, peer))
         }
-        Command::Status(common) => {
-            home_dir(common.home.as_deref()).and_then(|dir| run::status(&dir))
-        }
-        Command::Stop(common) => home_dir(common.home.as_deref()).and_then(|dir| run::stop(&dir)),
+        Command::Status(common) => home_dir(&common).and_then(|dir| run::status(&dir)),
+        Command::Stop(common) => home_dir(&common).and_then(|dir| run::stop(&dir)),
         Command::RelayId { common, peer } => match peer {
             Some(peer) => run::relay_id(peer),
-            None => home_dir(common.home.as_deref())
+            None => home_dir(&common)
                 .and_then(|dir| run::id_of(&dir))
                 .and_then(run::relay_id),
         },
-        Command::Config(common) => {
-            home_dir(common.home.as_deref()).and_then(|dir| run::config(&dir, &common))
-        }
+        Command::Config(common) => home_dir(&common).and_then(|dir| run::config(&dir, &common)),
         Command::Allow {
             common,
             peer,
             services,
             for_secs,
-        } => home_dir(common.home.as_deref())
-            .and_then(|dir| run::allow(&dir, peer, &services, for_secs)),
+        } => home_dir(&common).and_then(|dir| run::allow(&dir, peer, &services, for_secs)),
         Command::Revoke {
             common,
             peer,
             services,
-        } => home_dir(common.home.as_deref()).and_then(|dir| run::revoke(&dir, peer, &services)),
-        Command::Allowed(common) => {
-            home_dir(common.home.as_deref()).and_then(|dir| run::allowed(&dir))
-        }
+        } => home_dir(&common).and_then(|dir| run::revoke(&dir, peer, &services)),
+        Command::Allowed(common) => home_dir(&common).and_then(|dir| run::allowed(&dir)),
         Command::SshConfig {
             common,
             peer,
@@ -76,9 +75,9 @@ fn main() -> ExitCode {
             name,
             addrs,
         } => run::ssh_config(&common, peer, service, name.as_deref(), &addrs),
-        Command::Id(common) => home_dir(common.home.as_deref()).and_then(|dir| run::id(&dir)),
+        Command::Id(common) => home_dir(&common).and_then(|dir| run::id(&dir)),
         Command::Expose { common, allow } => {
-            home_dir(common.home.as_deref()).and_then(|dir| run::expose(&dir, &common, allow))
+            home_dir(&common).and_then(|dir| run::expose(&dir, &common, allow))
         }
         Command::Connect {
             common,
@@ -87,7 +86,7 @@ fn main() -> ExitCode {
             port,
             addrs,
             rdp_file,
-        } => home_dir(common.home.as_deref()).and_then(|dir| {
+        } => home_dir(&common).and_then(|dir| {
             run::connect(
                 &dir,
                 &common,
@@ -103,8 +102,7 @@ fn main() -> ExitCode {
             peer,
             service,
             addrs,
-        } => home_dir(common.home.as_deref())
-            .and_then(|dir| run::proxy(&dir, &common, peer, service, addrs)),
+        } => home_dir(&common).and_then(|dir| run::proxy(&dir, &common, peer, service, addrs)),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

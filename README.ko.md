@@ -110,8 +110,9 @@ PC 두 대: **A**에 서비스(예: SSH 서버)가 있고 **B**가 A에 접속�
 | `stop` | 이 홈으로 떠 있는 `expose`를 정상 종료시킵니다. 사라진 뒤에 `stopped`를 찍으므로 곧바로 같은 홈으로 다시 띄울 수 있습니다(지금은 macOS · Linux). `autostart` 정의로 띄운 `expose`는 실패했을 때만 다시 뜨고 `stop` 뒤에는 다시 뜨지 않습니다. 한 홈에는 `expose`가 하나만 뜹니다 — 둘째는 먼저 뜬 것이 끝날 때까지 거절됩니다. |
 | `relay-id [<peer-id>]` | 기기 ID를 릴레이 서버의 허용 목록이 받는 표기로 출력합니다(생략하면 이 기기). |
 | `autostart` | 로그인할 때 `expose`를 띄우는 이 OS의 정의(LaunchAgent · systemd 사용자 유닛 · `schtasks` 줄)를 출력합니다. 아무것도 설치하지 않습니다. |
+| `autostart --system` | 부팅할 때(로그인 전부터) `expose`를 띄우는 **시스템 서비스** 정의를 출력합니다 — RDP로 들어갈 PC에 필요합니다. LaunchDaemon · systemd 시스템 유닛(권한 없는 계정 · 샌드박스) · 부팅 때 도는 `schtasks` 작업과 방화벽 규칙. 아무것도 설치하지 않으며 등록은 관리자가 합니다. 서비스는 기기 공용 설정 폴더를 쓰고 `--system`으로 관리합니다(예: `sudo nexa-link --system allow <기기 ID> rdp`). 실제 등록으로 확인한 것은 아직 Linux뿐입니다. |
 
-공통 옵션: `--home <dir>`(설정 폴더 · 기본 = `NLINK_HOME`, 없으면 사용자별 설정 폴더) · `--bind <ip:port>`(터널 끝점의 로컬 UDP 주소 · 여러 번) · `--relay <url>`(랑데부 릴레이 · 여러 번 · 세션 데이터는 나르지 않음) · `-V` / `--version`.
+공통 옵션: `--home <dir>`(설정 폴더 · 기본 = `NLINK_HOME`, 없으면 사용자별 설정 폴더) · `--system`(시스템 서비스의 기기 공용 설정 폴더를 씀 — `/var/lib/nexa-link` · `/Library/Application Support/nexa-link` · `%ProgramData%\nexa-link` · 관리자 권한으로 · `--home`과 함께 못 씀) · `--bind <ip:port>`(터널 끝점의 로컬 UDP 주소 · 여러 번) · `--relay <url>`(랑데부 릴레이 · 여러 번 · 세션 데이터는 나르지 않음) · `-V` / `--version`.
 
 ## 보호의 기본선
 

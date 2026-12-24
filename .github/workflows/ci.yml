@@ -29,3 +29,7 @@ jobs:
         run: cargo test --workspace
       - name: smoke
         run: cargo run -q -p nexa-link -- --smoke
+      # 시스템 서비스 실기: 일회용 러너에 실제로 등록해 띄운다(sudo · 끝나면 치운다). 개인 PC에서는 돌리지 않는다.
+      - name: system service (linux)
+        if: runner.os == 'Linux'
+        run: NLINK_CI_SYSTEM=1 bash scripts/system-service-linux.sh

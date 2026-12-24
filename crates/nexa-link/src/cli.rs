@@ -31,13 +31,15 @@ Usage:
       (asks the running 'expose' of this home to shut down cleanly; prints 'stopped' once it is gone)
   nexa-link relay-id [<peer-id>]
       (prints a device ID in the form a relay server's allow list takes; this device when omitted)
-  nexa-link autostart
+  nexa-link autostart [--system]
 
       (prints how to start 'expose' when you log in on this OS; it does not install anything)
 
 Common options:
   --home <dir>       settings folder (default: NLINK_HOME, then the per-user settings folder)
                      holds identity.key and settings.conf (see 'nexa-link config' for keys)
+  --system           use the device-wide settings folder of the system service instead
+                     (run as administrator/root; not together with --home)
   --bind <ip:port>   local UDP address for the tunnel endpoint (repeatable)
   --relay <url>      rendezvous relay used to find the peer (repeatable; never carries session data)
   -V, --version      print version
@@ -49,6 +51,8 @@ Services: rdp, vnc, ssh, tcp:<port>, udp:<port>  (rdp and vnc also carry their U
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Common {
     pub(crate) home: Option<String>,
+    /// 기기 공용 설정 폴더를 쓴다(시스템 서비스의 홈).
+    pub(crate) system: bool,
     pub(crate) bind: Vec<SocketAddr>,
     pub(crate) relay: Vec<String>,
 }
@@ -160,6 +164,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
             "-V" | "--version" => return Ok(Command::Version),
             "--smoke" => return Ok(Command::Smoke),
             "--home" => common.home = Some(value(arg, &mut it)?.to_owned()),
+            "--system" => common.system = true,
             "--bind" => {
                 let v = value(arg, &mut it)?;
                 common.bind.push(
@@ -208,6 +213,9 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
             Ok(())
         }
     };
+    if common.system && common.home.is_some() {
+        return Err("--system and --home cannot be used together".to_owned());
+    }
     if for_secs.is_some() && words.first() != Some(&"allow") {
         return Err("--for is an option of 'allow' only".to_owned());
     }
@@ -598,6 +606,20 @@ mod tests {
         assert!(parse(&["ssh-config"]).is_err());
         assert!(parse(&["id", "--name", "x"]).is_err());
     }
+    #[test]
+    fn system_flag_selects_the_device_wide_folder_and_excludes_home() {
+        let want = Common {
+            system: true,
+            ..Common::default()
+        };
+        assert_eq!(
+            parse(&["allowed", "--system"]),
+            Ok(Command::Allowed(want.clone()))
+        );
+        assert_eq!(parse(&["--system", "id"]), Ok(Command::Id(want)));
+        assert!(parse(&["id", "--system", "--home", "/x"]).is_err());
+    }
+
     #[test]
     fn autostart_takes_only_common_options() {
         assert!(matches!(
