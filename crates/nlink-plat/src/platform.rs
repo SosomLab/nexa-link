@@ -28,23 +28,27 @@ pub fn create_private_dir(dir: &Path) -> io::Result<()> {
     builder.create(dir)
 }
 
-/// 방금 만든 파일을 **그것이 든 폴더의 주인**에게 넘긴다.
+/// 방금 연 파일을 **그것이 든 폴더의 주인**에게 넘긴다.
 ///
 /// 시스템 서비스의 홈은 서비스 계정의 것인데, 관리자(root)가 `allow` 같은 명령으로 그 안에 파일을
 /// 만들면 root 소유 · 0600이라 서비스가 읽지 못한다(허용했는데 거절되거나, 서비스가 뜨지 못한다).
 /// 폴더 주인과 파일 주인이 다를 때만 넘긴다 — 평소(자기 폴더)에는 아무 일도 하지 않는다.
-/// 넘길 권한이 없으면(관리자가 아님) 그대로 둔다: 그 경우는 이 함수가 생기기 전과 같다.
+/// 넘길 권한이 없으면(관리자가 아님) 그대로 둔다.
+///
+/// 경로가 아니라 **연 파일**로 넘긴다: 그 폴더의 주인(서비스 계정)은 파일을 만든 직후에 같은 이름을
+/// 딴 파일의 하드 링크로 바꿔 놓을 수 있다 — 경로로 넘기면 root가 그 딴 파일의 소유권을 넘겨준다.
+/// 같은 까닭으로 다른 이름이 더 붙은 파일(링크 수 ≠ 1)은 넘기지 않는다.
 #[cfg(unix)]
-pub fn hand_to_folder_owner(path: &Path) -> io::Result<()> {
+fn hand_to_folder_owner(file: &fs::File, path: &Path) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
         return Ok(());
     };
-    let (folder, file) = (fs::metadata(folder)?, fs::symlink_metadata(path)?);
-    if (folder.uid(), folder.gid()) == (file.uid(), file.gid()) {
+    let (folder, meta) = (fs::metadata(folder)?, file.metadata()?);
+    if (folder.uid(), folder.gid()) == (meta.uid(), meta.gid()) || meta.nlink() != 1 {
         return Ok(());
     }
-    match std::os::unix::fs::lchown(path, Some(folder.uid()), Some(folder.gid())) {
+    match std::os::unix::fs::fchown(file, Some(folder.uid()), Some(folder.gid())) {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(()),
         other => other,
     }
@@ -52,7 +56,7 @@ pub fn hand_to_folder_owner(path: &Path) -> io::Result<()> {
 
 /// Windows는 폴더의 권한을 새 파일이 물려받는다 — 넘길 것이 없다.
 #[cfg(not(unix))]
-pub fn hand_to_folder_owner(_path: &Path) -> io::Result<()> {
+fn hand_to_folder_owner(_file: &fs::File, _path: &Path) -> io::Result<()> {
     Ok(())
 }
 
@@ -152,22 +156,34 @@ pub fn create_private_file(path: &Path) -> io::Result<fs::File> {
         opts.mode(0o600);
     }
     let file = opts.open(path)?;
-    hand_to_folder_owner(path)?;
+    hand_to_folder_owner(&file, path)?;
     Ok(file)
 }
 
 /// 본인만 읽고 쓸 수 있는 파일을 덧붙이기 모드로 연다. 없으면 만든다.
+///
+/// 소유권은 **이번에 새로 만들었을 때만** 폴더 주인에게 넘긴다. 이미 있는 파일은 연결 파일일 수 있고
+/// (기록 파일 자리를 `/var/log` 쪽으로 걸어 두는 것은 정상 쓰임이다) 그때 연 파일은 연결이 가리키는
+/// 파일이다 — 넘기면 그 파일을 통째로 내주게 된다. 우리가 만든 파일은 만들 때 이미 넘어가 있다.
 pub fn append_private_file(path: &Path) -> io::Result<fs::File> {
-    let mut opts = fs::OpenOptions::new();
-    opts.append(true).create(true);
+    let mut fresh = fs::OpenOptions::new();
+    fresh.append(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        fresh.mode(0o600);
     }
-    let file = opts.open(path)?;
-    hand_to_folder_owner(path)?;
-    Ok(file)
+    match fresh.open(path) {
+        Ok(file) => {
+            hand_to_folder_owner(&file, path)?;
+            Ok(file)
+        }
+        // 이미 있다(끊긴 연결도 여기로 온다) — 만들지 않고 열기만 한다: 가리키는 곳에 새 파일을 만들지 않는다.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            fs::OpenOptions::new().append(true).open(path)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// 제어 통로의 소켓 파일 이름(홈 폴더 안 · 홈은 본인만 들어갈 수 있다).
@@ -267,15 +283,7 @@ fn open_lock_file(path: &Path, mode: u32) -> io::Result<fs::File> {
         return Err(refused("has another name (hard link)"));
     }
     // 관리자가 먼저 만든 잠금 파일을 서비스 계정이 열지 못하는 일이 없게 — 폴더 주인에게 넘긴다.
-    if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        let folder = fs::metadata(folder)?;
-        if (folder.uid(), folder.gid()) != (meta.uid(), meta.gid()) {
-            match std::os::unix::fs::fchown(&file, Some(folder.uid()), Some(folder.gid())) {
-                Err(e) if e.kind() != io::ErrorKind::PermissionDenied => return Err(e),
-                _ => {}
-            }
-        }
-    }
+    hand_to_folder_owner(&file, path)?;
     Ok(file)
 }
 
@@ -710,6 +718,52 @@ mod guard_tests {
     }
 }
 
+#[cfg(all(test, unix))]
+mod append_tests {
+    use super::append_private_file;
+    use std::io::Write;
+
+    /// 이미 있는 파일은 그대로 덧붙이고(연결이면 가리키는 파일에), 끊긴 연결이 가리키는 곳에는 만들지 않는다.
+    #[test]
+    fn appending_follows_an_existing_link_but_never_creates_through_one() {
+        let dir = std::env::temp_dir().join(format!("nlink-append-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        // 새 파일: 만들어지고 본인만 읽는다.
+        let log = dir.join("audit.log");
+        append_private_file(&log)
+            .expect("new")
+            .write_all(b"one\n")
+            .expect("write");
+        append_private_file(&log)
+            .expect("again")
+            .write_all(b"two\n")
+            .expect("write");
+        assert_eq!(std::fs::read_to_string(&log).expect("read"), "one\ntwo\n");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&log).expect("meta").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // 정상 쓰임: 다른 자리의 파일로 걸어 둔 연결 — 그 파일에 덧붙는다.
+        std::fs::write(dir.join("real.log"), "kept\n").expect("write");
+        std::os::unix::fs::symlink(dir.join("real.log"), dir.join("linked.log")).expect("symlink");
+        append_private_file(&dir.join("linked.log"))
+            .expect("linked")
+            .write_all(b"more\n")
+            .expect("write");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("real.log")).expect("read"),
+            "kept\nmore\n"
+        );
+        // 끊긴 연결: 가리키는 곳에 새 파일을 만들지 않는다.
+        std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("dangling.log")).expect("symlink");
+        assert!(append_private_file(&dir.join("dangling.log")).is_err());
+        assert!(!dir.join("nowhere").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[cfg(test)]
 mod edit_lock_tests {
     use super::edit_lock;
@@ -827,12 +881,14 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         create_private_dir(&dir).expect("dir");
         let path = dir.join("f");
-        drop(create_private_file(&path).expect("file"));
-        hand_to_folder_owner(&path).expect("hand over");
+        let made = create_private_file(&path).expect("file");
+        hand_to_folder_owner(&made, &path).expect("hand over");
+        drop(made);
         drop(append_private_file(&dir.join("g")).expect("append"));
         drop(agent_lock(&dir).expect("lock"));
         // 폴더 없는 이름(부모가 빈 경로)은 건드리지 않는다.
-        hand_to_folder_owner(Path::new("lonely")).expect("no parent");
+        let again = fs::File::open(&path).expect("open");
+        hand_to_folder_owner(&again, Path::new("lonely")).expect("no parent");
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
