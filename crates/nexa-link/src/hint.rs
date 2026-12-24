@@ -51,17 +51,28 @@ pub(crate) fn rdp_file_is_ours(existing: &str) -> bool {
     }
 }
 
-/// 명령 줄 한 칸으로 안전한 글자만이면 그대로, 아니면 큰따옴표로 감싼다(ssh는 `ProxyCommand`를 셸로 돌린다).
-fn shell_word(text: &str) -> String {
+/// `ProxyCommand`의 한 칸. 두 겹을 지난다: ssh가 먼저 `%` 토큰을 풀고(`%h` · `%p` …) 그 결과를 셸로 돌린다.
+///
+/// - `%`는 언제나 `%%`로 쓴다 — 그대로 두면 경로 안의 `%h`가 호스트 이름으로 바뀐다.
+/// - 안전한 글자만이면 그대로, 아니면 큰따옴표로 감싼다. 다만 큰따옴표 안에서도 셸이 푸는 글자(`$` ·
+///   백틱 · `!`)가 있으면 **작은따옴표**로 감싼다(아무것도 풀지 않는다) — 붙여 넣은 줄이 경로에 든 글자로
+///   다른 명령을 돌리지 못하게 한다.
+/// - **Windows에서는 작은따옴표를 쓰지 않는다**: 거기서는 명령 프롬프트가 돌리는데 작은따옴표는 인용이
+///   아니라서, 감싼 줄 알았던 `&`가 명령 구분이 된다. 큰따옴표 안에서는 `&`가 막히고 `$` · 백틱은 애초에
+///   풀리지 않는다. (Windows의 ssh가 `ProxyCommand`를 실제로 어떻게 돌리는지는 실기로 확인하지 않았다.)
+fn shell_word(text: &str, os: OsKind) -> String {
     let plain = !text.is_empty()
         && text
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "/._-:=+,@%".contains(c));
-    if plain {
+    let word = if plain {
         text.to_owned()
+    } else if os != OsKind::Windows && text.contains(['$', '`', '!']) {
+        format!("'{}'", text.replace('\'', "'\\''"))
     } else {
         format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
-    }
+    };
+    word.replace('%', "%%")
 }
 
 /// ssh 별칭으로 쓸 수 있는 이름인지(공백 · 와일드카드 · 부정 표시가 없어야 한다).
@@ -81,11 +92,12 @@ pub(crate) fn ssh_config(
     peer: &PeerId,
     service: Service,
     extra_args: &[String],
+    os: OsKind,
 ) -> String {
-    let mut command = format!("{} proxy {peer} {service}", shell_word(exe));
+    let mut command = format!("{} proxy {peer} {service}", shell_word(exe, os));
     for arg in extra_args {
         command.push(' ');
-        command.push_str(&shell_word(arg));
+        command.push_str(&shell_word(arg, os));
     }
     format!("Host {alias}\n    ProxyCommand {command}\n    HostKeyAlias nexa-link-{peer}\n")
 }
@@ -210,6 +222,41 @@ pub(crate) fn with_expiry_note(line: &str, now: u64) -> String {
 }
 
 #[cfg(test)]
+mod quoting_tests {
+    use super::{shell_word, OsKind};
+
+    #[test]
+    fn proxy_command_words_survive_ssh_tokens_and_the_shell() {
+        assert_eq!(
+            shell_word("/usr/local/bin/nexa-link", OsKind::Xdg),
+            "/usr/local/bin/nexa-link"
+        );
+        assert_eq!(
+            shell_word("/opt/my tools/nexa-link", OsKind::Xdg),
+            "\"/opt/my tools/nexa-link\""
+        );
+        // ssh가 푸는 % 토큰은 따옴표와 상관없이 두 번 쓴다.
+        assert_eq!(
+            shell_word("/opt/%h/nexa-link", OsKind::Xdg),
+            "/opt/%%h/nexa-link"
+        );
+        assert_eq!(shell_word("/opt/a b/%p", OsKind::Xdg), "\"/opt/a b/%%p\"");
+        // 큰따옴표 안에서도 셸이 푸는 글자는 작은따옴표로 — 명령 치환이 돌지 않는다.
+        assert_eq!(shell_word("/opt/$(id)/x", OsKind::Xdg), "'/opt/$(id)/x'");
+        assert_eq!(shell_word("/opt/`id`/x", OsKind::Xdg), "'/opt/`id`/x'");
+        assert_eq!(
+            shell_word("/opt/$HOME's/x", OsKind::Xdg),
+            "'/opt/$HOME'\\''s/x'"
+        );
+        // Windows에서는 작은따옴표가 인용이 아니다 — 큰따옴표를 지킨다(& 가 명령 구분이 되지 않게).
+        assert_eq!(
+            shell_word("C:\\a$ & calc\\x.exe", OsKind::Windows),
+            "\"C:\\\\a$ & calc\\\\x.exe\""
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -266,6 +313,7 @@ mod tests {
             &peer,
             Service::Ssh,
             &[],
+            OsKind::Xdg,
         );
         assert_eq!(
             block,
@@ -288,6 +336,7 @@ mod tests {
             &peer,
             Service::Port(2222),
             &extra,
+            OsKind::Xdg,
         );
         assert!(
             block.contains(

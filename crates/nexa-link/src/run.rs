@@ -623,7 +623,10 @@ pub(crate) fn ssh_config(
     for relay in &common.relay {
         extra.extend(["--relay".to_owned(), relay.clone()]);
     }
-    print!("{}", hint::ssh_config(alias, exe, &peer, service, &extra));
+    print!(
+        "{}",
+        hint::ssh_config(alias, exe, &peer, service, &extra, platform::OS_KIND)
+    );
     Ok(())
 }
 
