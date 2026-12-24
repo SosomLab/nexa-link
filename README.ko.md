@@ -36,7 +36,7 @@ cargo build --release -p nexa-link
 ./target/release/nexa-link --version
 ```
 
-인자 없이 `nexa-link`를 실행하면 사용법이 나옵니다.
+인자 없이 `nexa-link`를 실행하면 사용법이 나옵니다. 이렇게 만든 실행 파일에는 빌드한 PC의 경로(계정 이름 포함)가 들어 있습니다 — 남에게 줄 파일은 `bash scripts/release-build.sh`나 아래의 패키지 스크립트로 만드세요(경로를 지웁니다).
 
 ### 설치본
 

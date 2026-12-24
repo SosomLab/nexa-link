@@ -48,7 +48,7 @@ wait_for() { local n=$(( $1 * 10 )); shift; while [ "${n}" -gt 0 ]; do "$@" >/de
 if [ -n "${NLINK_MEASURE_BIN:-}" ]; then
   BIN="${NLINK_MEASURE_BIN}"; [ -x "${BIN}" ] || fail "NLINK_MEASURE_BIN is not executable: ${BIN}"
 else
-  cargo build -q --release -p nexa-link || fail "release build"
+  bash scripts/release-build.sh -q || fail "release build"
   BIN="$(pwd)/target/release/nexa-link"
 fi
 unset NLINK_HOME

@@ -42,7 +42,7 @@ advisories_check() {
   cargo deny check advisories
 }
 release_size() {
-  cargo build --release -p nexa-link || return 1
+  bash scripts/release-build.sh || return 1
   local f="target/release/nexa-link"
   [ -f "${f}" ] || f="target/release/nexa-link.exe"
   printf 'size %s %s bytes\n' "${f}" "$(wc -c < "${f}" | tr -d ' ')"

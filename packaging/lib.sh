@@ -24,7 +24,8 @@ pkg_version() {
 pkg_build_release() {
   local exe="nexa-link"
   case "$(uname -s)" in MINGW*|MSYS*) exe="nexa-link.exe" ;; esac
-  ( cd "${PKG_ROOT}" && cargo build -q --release -p nexa-link ) >&2 || return 1
+  # 릴리스 빌드는 한 스크립트로(빌드한 PC의 경로를 실행 파일에 남기지 않는 플래그가 거기 있다).
+  bash "${PKG_ROOT}/scripts/release-build.sh" -q >&2 || return 1
   printf '%s\n' "${PKG_ROOT}/target/release/${exe}"
 }
 

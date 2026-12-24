@@ -36,7 +36,7 @@ cargo build --release -p nexa-link
 ./target/release/nexa-link --version
 ```
 
-Run `nexa-link` with no arguments to print the usage.
+Run `nexa-link` with no arguments to print the usage. A binary built this way has the build machine's paths (including your account name) inside it; to make one you will hand to someone else, use `bash scripts/release-build.sh` or the packaging scripts below, which strip them.
 
 ### Packages
 
