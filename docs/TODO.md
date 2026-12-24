@@ -76,6 +76,10 @@
 | T-40 | P1 | 대 | T-33 | M7 패키징(설치본) · 릴리스 파이프라인(태그 · 공개 릴리스는 별도 승인) | ☐ |
 | T-41 | P2 | 대 | — | M8 UI(nexa-ui 트레이) · 관리 서버 · 자체 화면 기능(확정 대기 — [10 §2](10-decision-record.md)) — 별도 계획 | ☐ |
 | T-42 | P1 | 중 | — | 게이트의 틈 — 실행 파일 크레이트의 Windows 분기를 로컬에서 못 본다: OS 결합 층(`platform` · `autostart` · 홈 경로)을 `iroh` 없는 크레이트로 떼어 교차 clippy 대상에 넣기 | ✅ 12-24 `nlink-plat` 분리 · `CROSS_PKGS`에 추가([journal §39](journal/2026-12-24.md)) |
+| T-43 | P1 | 중 | — | 네트워크 제한 대응 **0단 감지 · 설명**([01 §4-5](01-architecture.md) · DR-19): 어댑터의 묶기 오류 까닭 보존 → core에 관측값(`NetFacts`) + 판정 순수 함수(MC/DC 시험) → `nexa-link doctor` · `connect` 실패 때 원인 한 줄 + 켤 키 이름. iroh `net_report()`는 불안정 기능 뒤 — 예외 여부는 결정 대기([10 §2](10-decision-record.md)) · 그 전에는 안정 API(릴레이 상태 · 주소 · 경로)만으로 | ☐ |
+| T-44 | P2 | 중 | T-43 | 같은 사다리 **1단 서버를 안 거치는 수단**: `net.external_addr`(소) · `net.port_mapping`(기본 끔 · 크기 · 메모리 실측 포함) · `net.relay_quic_port` · `path.punch_rounds` — 수단 하나 = 커밋 하나 | ☐ |
+| T-45 | P2 | 대 | T-37 · T-44 | 같은 사다리 **3단 HTTPS · 프록시 위**(`net.proxy` · `net.relay_ca`) — 2단(`limited` = T-37) 없이는 데이터가 못 흐르므로 그 뒤 · **4단 QoS 적응**(`quic.max_send_bytes_per_sec` · `net.max_mtu` + netem에 MTU · 차단 흉내 · `net.metered`)은 항목별로 앞당길 수 있다 | ☐ |
+| T-46 | P1 | 중 | — | GUI의 전제를 CLI로 먼저(DR-18): 제어 통로의 쓰기 요청(`allow` · `revoke`가 도는 에이전트에 즉시 반영) · Windows 제어 통로 — 그 뒤 `nexa-ui` 기반 GUI wrapper(T-41 · 창 = `winit` + `softbuffer` · 트레이 코드를 어디에 둘지는 결정 대기) | ☐ |
 
 ## 실측
 
