@@ -70,8 +70,11 @@ struct TempHome(PathBuf);
 
 impl TempHome {
     fn new(name: &str) -> Self {
+        // 시험은 한 프로세스에서 나란히 돈다 — 이름이 겹쳐도 서로의 폴더를 지우지 않게 번호를 붙인다.
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("e2e-{}-{name}", std::process::id()));
+            .join(format!("e2e-{}-{n}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         Self(dir)
     }
