@@ -114,6 +114,8 @@ fn identity(home_dir: &Path) -> Result<[u8; 32], String> {
 /// 설정 파일을 읽고(없으면 기본값) 명령줄 옵션을 덮어쓴다. 명령줄이 파일을 이긴다.
 fn settings(home_dir: &Path, common: &Common) -> Result<Settings, String> {
     let path = home_dir.join(home::SETTINGS_FILE);
+    // 남이 쓸 수 있는 설정 파일은 릴레이 · 기록 파일 자리 같은 것을 남이 정하게 둔다 — 쓰지 않는다.
+    platform::check_guarded(&path, platform::Guard::UserMade).map_err(|e| e.to_string())?;
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),

@@ -153,13 +153,25 @@ sys.exit(0 if got == b"ping-through-the-service" else 1)
 sudo "${BIN}" --system status | grep -q '^sessions ' || fail "status lost its sessions line"
 kill "${CONNECT_PID}" 2>/dev/null; CONNECT_PID=""
 
-# 6) 죽으면 다시 뜬다(Restart=on-failure).
+# 6) 관리자(root)가 손으로 쓴 설정 파일이 있어도 다시 뜬다. ID 매핑으로 붙은 폴더 안에서는 root의 파일이
+#    "다른 번호의 주인"으로 보일 수 있다 — 권한 검사가 그것을 남의 파일로 보고 기동을 막으면 여기서 걸린다.
+printf 'acl.recheck_secs=7\n' | sudo tee "${STATE}/settings.conf" >/dev/null || fail "write settings.conf"
+sudo chmod 644 "${STATE}/settings.conf" || fail "chmod settings.conf"
+echo "settings.conf on-disk owner=$(sudo stat -c '%u:%g %a' "${STATE}/settings.conf")"
+OLD_PID="${PID}"
+sudo systemctl restart nexa-link || fail "restart with a settings file written by root"
+wait_for 15 sudo "${BIN}" --system status || fail "no answer after a restart with a settings file written by root"
+PID="$(systemctl show -p MainPID --value nexa-link)"
+[ "${PID}" != "0" ] && [ "${PID}" != "${OLD_PID}" ] || fail "the service was not restarted (pid ${PID})"
+[ "$(sudo "${BIN}" --system status | sed -n 's/^id //p')" = "${SERVICE_ID}" ] || fail "device ID changed after the settings file was added"
+
+# 7) 죽으면 다시 뜬다(Restart=on-failure).
 sudo kill -9 "${PID}"
 restarted() { local p; p="$(systemctl show -p MainPID --value nexa-link)"; [ "${p}" != "0" ] && [ "${p}" != "${PID}" ] && sudo "${BIN}" --system status; }
 wait_for 20 restarted || fail "not restarted after being killed"
 [ "$(sudo "${BIN}" --system status | sed -n 's/^id //p')" = "${SERVICE_ID}" ] || fail "device ID changed across a restart"
 
-# 7) `stop`으로 내리면 다시 뜨지 않는다.
+# 8) `stop`으로 내리면 다시 뜨지 않는다.
 [ "$(sudo "${BIN}" --system stop)" = "stopped" ] || fail "stop"
 sleep 8
 [ "$(systemctl is-active nexa-link)" != "active" ] || fail "restarted after 'nexa-link stop'"

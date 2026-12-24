@@ -56,6 +56,92 @@ pub fn hand_to_folder_owner(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// 홈 폴더의 파일을 얼마나 엄하게 볼 것인가.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Guard {
+    /// 이 프로그램이 0600으로 만드는 비밀(신원 키): 남이 읽을 수도 쓸 수도 없어야 한다.
+    Secret,
+    /// 이 프로그램이 0600으로 만들지만 비밀은 아닌 것(허용 목록): 남이 쓸 수 없어야 한다.
+    Ours,
+    /// 사용자가 손으로 만드는 것(설정 파일): 모르는 남(other)이 쓸 수 없어야 한다 — 그룹 쓰기는
+    /// 사용자별 그룹을 쓰는 배포판에서 흔한 기본값이라 막지 않는다.
+    UserMade,
+}
+
+/// 권한 비트만으로 보는 판정(순수 계산). 문제가 있으면 그 까닭.
+///
+/// `file` · `folder` = 권한 비트 · `same_owner` = 파일의 주인이 폴더의 주인이거나 root인가.
+/// 폴더를 남이 쓸 수 있으면(끈적 비트 없이) 파일 권한이 아무리 좁아도 파일을 통째로 바꿔치울 수 있다.
+#[must_use]
+pub fn guard_problem(
+    guard: Guard,
+    file: u32,
+    folder: u32,
+    same_owner: bool,
+) -> Option<&'static str> {
+    let writable = match guard {
+        Guard::Secret | Guard::Ours => 0o022,
+        Guard::UserMade => 0o002,
+    };
+    if folder & 0o022 != 0 && folder & 0o1000 == 0 {
+        Some("its folder is writable by other users")
+    } else if !same_owner {
+        Some("it belongs to another user")
+    } else if file & writable != 0 {
+        Some("it is writable by other users")
+    } else if guard == Guard::Secret && file & 0o044 != 0 {
+        Some("it is readable by other users")
+    } else {
+        None
+    }
+}
+
+/// 홈 폴더의 파일을 믿어도 되는가 — 믿을 수 없으면 `PermissionDenied`(까닭과 고치는 법을 담아).
+/// 파일이 아직 없어도 폴더는 본다 — 남이 쓸 수 있는 폴더에 새로 만들지 않게. 폴더도 없으면 통과
+/// (부르는 쪽이 본인만 쓰는 폴더로 만든다).
+///
+/// 한계: 연결 파일이면 파일은 가리키는 곳을, 폴더는 연결이 놓인 곳을 본다(가리키는 쪽 폴더는 보지 않는다).
+/// 손으로 만드는 파일(`UserMade`)은 주인을 보지 않는다: 시스템 서비스의 설정 파일은 관리자(root)가
+/// 쓰는데, systemd가 서비스의 폴더를 ID 매핑으로 붙이면 서비스 안에서 root가 다른 번호로 보인다.
+#[cfg(unix)]
+pub fn check_guarded(path: &Path, guard: Guard) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(());
+    };
+    let folder = match fs::metadata(folder) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    // 파일이 없으면 폴더만 본다(파일 쪽은 문제없는 값으로 둔다).
+    let (mode, same_owner) = match fs::metadata(path) {
+        Ok(file) => (
+            file.mode(),
+            guard == Guard::UserMade || file.uid() == folder.uid() || file.uid() == 0,
+        ),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (0, true),
+        Err(e) => return Err(e),
+    };
+    match guard_problem(guard, mode, folder.mode(), same_owner) {
+        None => Ok(()),
+        Some(problem) => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{} is not safe to use: {problem} (make it yours alone: chmod 600 on the file, chmod 700 on its folder)",
+                path.display()
+            ),
+        )),
+    }
+}
+
+/// Windows는 권한을 비트가 아니라 목록(DACL)으로 정한다 — 읽으려면 OS 호출이 필요해 아직 보지 않는다
+/// (기기 공용 폴더는 등록 명령이 검사한다 · `autostart --system`).
+#[cfg(not(unix))]
+pub fn check_guarded(_path: &Path, _guard: Guard) -> io::Result<()> {
+    Ok(())
+}
+
 /// 본인만 읽고 쓸 수 있는 새 파일을 만든다. 이미 있으면 실패한다(덮어쓰지 않는다).
 pub fn create_private_file(path: &Path) -> io::Result<fs::File> {
     let mut opts = fs::OpenOptions::new();
@@ -512,6 +598,40 @@ pub async fn shutdown_signal() {
         if tokio::signal::ctrl_c().await.is_err() {
             std::future::pending::<()>().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::{guard_problem, Guard};
+
+    #[test]
+    fn guard_problem_mcdc() {
+        // 기준: 0600 파일 · 0700 폴더 · 같은 주인 → 문제 없음(세 수준 모두).
+        for guard in [Guard::Secret, Guard::Ours, Guard::UserMade] {
+            assert_eq!(guard_problem(guard, 0o100_600, 0o40_700, true), None);
+        }
+        // 폴더만 뒤집는다: 남이 쓸 수 있으면 문제 — 끈적 비트가 있으면(/tmp 같은 곳) 아니다.
+        assert!(guard_problem(Guard::Ours, 0o600, 0o777, true).is_some());
+        assert!(guard_problem(Guard::Ours, 0o600, 0o770, true).is_some());
+        assert_eq!(guard_problem(Guard::Ours, 0o600, 0o1777, true), None);
+        // 주인만 뒤집는다.
+        assert_eq!(
+            guard_problem(Guard::Ours, 0o600, 0o700, false),
+            Some("it belongs to another user")
+        );
+        // 쓰기 비트만 뒤집는다 — 손으로 만드는 파일은 그룹 쓰기를 봐주고 other 쓰기는 막는다.
+        assert!(guard_problem(Guard::Ours, 0o620, 0o700, true).is_some());
+        assert!(guard_problem(Guard::Secret, 0o602, 0o700, true).is_some());
+        assert_eq!(guard_problem(Guard::UserMade, 0o664, 0o700, true), None);
+        assert!(guard_problem(Guard::UserMade, 0o666, 0o700, true).is_some());
+        // 읽기 비트만 뒤집는다 — 비밀만 막는다.
+        assert_eq!(
+            guard_problem(Guard::Secret, 0o640, 0o700, true),
+            Some("it is readable by other users")
+        );
+        assert_eq!(guard_problem(Guard::Ours, 0o644, 0o700, true), None);
+        assert_eq!(guard_problem(Guard::UserMade, 0o644, 0o700, true), None);
     }
 }
 

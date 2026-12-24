@@ -162,7 +162,15 @@ fn refused_bytes(local: &str, payload: &[u8]) -> usize {
     let mut back = Vec::new();
     match app.read_to_end(&mut back) {
         Ok(_) => back.len(),
-        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => back.len(),
+        // Windows는 같은 일을 "연결이 중단됨"(10053)으로 알리기도 한다 — 끊긴 것이지 멈춘 것이 아니다.
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+            ) =>
+        {
+            back.len()
+        }
         Err(e) => panic!("refused connection must close, not hang: {e}"),
     }
 }
@@ -567,6 +575,51 @@ fn allow_and_revoke_work_without_a_running_agent() {
     let out = run_ok(&["revoke", &peer, "--home", home.path()]);
     assert!(out.starts_with("revoked "), "{out}");
     assert!(!run_ok(&["allowed", "--home", home.path()]).contains(&peer));
+}
+
+/// 남이 읽을 수 있는 신원 키 · 남이 쓸 수 있는 허용 목록 · 설정 파일은 쓰지 않는다(까닭과 고치는 법을 말한다).
+#[cfg(unix)]
+#[test]
+fn files_other_users_could_touch_are_refused() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let home = TempHome::new("pm");
+    let id = agent_id(&home);
+    let dir = std::path::Path::new(home.path());
+    let chmod = |name: &str, mode: u32| {
+        std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(mode))
+            .expect("chmod");
+    };
+    // 신원 키: 남이 읽을 수 있으면 거절 → 되돌리면 같은 ID.
+    chmod("identity.key", 0o644);
+    let err = run_err(&["id", "--home", home.path()]);
+    assert!(
+        err.contains("readable by other users") && err.contains("chmod 600"),
+        "{err}"
+    );
+    chmod("identity.key", 0o600);
+    assert_eq!(agent_id(&home), id);
+    // 허용 목록: 남이 쓸 수 있으면 읽지 않는다.
+    let peer = agent_id(&TempHome::new("pm-peer"));
+    run_ok(&["allow", &peer, "ssh", "--home", home.path()]);
+    chmod("allow.conf", 0o666);
+    let err = run_err(&["allowed", "--home", home.path()]);
+    assert!(err.contains("writable by other users"), "{err}");
+    chmod("allow.conf", 0o600);
+    assert!(run_ok(&["allowed", "--home", home.path()]).contains(&peer));
+    // 설정 파일: 손으로 만든 0644는 받고, 모르는 남이 쓸 수 있으면 거절.
+    std::fs::write(dir.join("settings.conf"), "acl.recheck_secs=7\n").expect("write settings");
+    chmod("settings.conf", 0o644);
+    assert!(run_ok(&["config", "--home", home.path()]).contains("acl.recheck_secs=7"));
+    chmod("settings.conf", 0o666);
+    let err = run_err(&["config", "--home", home.path()]);
+    assert!(err.contains("writable by other users"), "{err}");
+    // 남이 쓸 수 있는 폴더에는 신원을 새로 만들지도 않는다(파일이 아직 없어도 폴더를 본다).
+    let open = format!("{}/open", home.path());
+    std::fs::create_dir(&open).expect("mkdir");
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).expect("chmod");
+    let err = run_err(&["id", "--home", &open]);
+    assert!(err.contains("folder is writable by other users"), "{err}");
+    assert!(!std::path::Path::new(&open).join("identity.key").exists());
 }
 
 /// 한 번도 쓰지 않은 홈(폴더가 아직 없다)에서 `allow`부터 해도 된다 — 수정 잠금이 폴더보다 먼저
@@ -1020,6 +1073,18 @@ fn autostart_system_prints_a_boot_time_definition_for_the_device_wide_folder() {
         .output()
         .expect("run");
     assert_eq!(both.status.code(), Some(2));
+}
+
+/// 실패해야 하는 명령을 돌리고 표준 오류를 돌려준다.
+#[cfg(unix)]
+fn run_err(args: &[&str]) -> String {
+    let out = Command::new(BIN)
+        .args(args)
+        .env_remove("NLINK_HOME")
+        .output()
+        .expect("run");
+    assert!(!out.status.success(), "{args:?} should have failed");
+    String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
 fn run_ok(args: &[&str]) -> String {

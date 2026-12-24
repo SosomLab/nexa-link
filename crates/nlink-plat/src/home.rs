@@ -94,6 +94,8 @@ pub fn load_or_create_identity(
     generate: impl FnOnce() -> [u8; 32],
 ) -> io::Result<[u8; 32]> {
     let path = home.join(IDENTITY_FILE);
+    // 남이 읽었을 수 있는 키 · 남이 바꿔 놓았을 수 있는 키로는 뜨지 않는다.
+    platform::check_guarded(&path, platform::Guard::Secret)?;
     match fs::File::open(&path) {
         Ok(mut file) => {
             let mut text = String::new();
@@ -118,6 +120,9 @@ pub fn load_or_create_identity(
 /// 허용 목록 파일을 읽는다. 없으면 빈 목록(아무도 붙지 못한다).
 /// 한 줄이라도 틀리면 통째로 거부한다 — 반쯤 읽힌 허용 목록으로 서비스를 열지 않는다.
 pub fn load_acl(home: &Path) -> io::Result<AccessList> {
+    // 남이 쓸 수 있는 허용 목록은 "누가 붙어도 되는가"를 남이 정하게 둔다 — 읽지 않는다
+    // (부르는 쪽은 읽지 못한 목록을 "아무도 허용 안 됨"으로 다룬다).
+    platform::check_guarded(&home.join(ALLOW_FILE), platform::Guard::Ours)?;
     match fs::read_to_string(home.join(ALLOW_FILE)) {
         Ok(text) => AccessList::parse(&text)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string())),
