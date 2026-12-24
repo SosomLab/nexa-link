@@ -79,7 +79,7 @@
 | T-43 | P1 | 중 | — | 네트워크 제한 대응 **0단 감지 · 설명**([01 §4-5](01-architecture.md) · DR-19): 어댑터의 묶기 오류 까닭 보존 → core에 관측값(`NetFacts`) + 판정 순수 함수(MC/DC 시험) → `nexa-link doctor` · `connect` 실패 때 원인 한 줄 + 켤 키 이름. iroh `net_report()`는 불안정 기능 뒤 — 예외 여부는 결정 대기([10 §2](10-decision-record.md)) · 그 전에는 안정 API(릴레이 상태 · 주소 · 경로)만으로 | 🚧 12-24 첫 조각 — `nlink_core::diag`(관측값 4개 → 원인 8가지 · 순수 함수) · `connect`가 실패하면 `cause:` 줄로 원인 + 해 볼 설정 키 · 묶기 오류 까닭 보존. `nexa-link doctor`(이쪽 망 점검 · 문제면 1로 끝남). 남은 것 = `proxy`/`expose` 쪽 안내 · UDP 차단과 NAT 유형 가르기(진단 보고 필요) · 한 PC에서 "릴레이만 되는 망" 시험 |
 | T-44 | P2 | 중 | T-43 | 같은 사다리 **1단 서버를 안 거치는 수단**: `net.external_addr`(소) · `net.port_mapping`(기본 끔 · 크기 · 메모리 실측 포함) · `net.relay_quic_port` · `path.punch_rounds` — 수단 하나 = 커밋 하나 | ☐ |
 | T-45 | P2 | 대 | T-37 · T-44 | 같은 사다리 **3단 HTTPS · 프록시 위**(`net.proxy` · `net.relay_ca`) — 2단(`limited` = T-37) 없이는 데이터가 못 흐르므로 그 뒤 · **4단 QoS 적응**(`quic.max_send_bytes_per_sec` · `net.max_mtu` + netem에 MTU · 차단 흉내 · `net.metered`)은 항목별로 앞당길 수 있다 | ☐ |
-| T-46 | P1 | 중 | — | GUI의 전제를 CLI로 먼저(DR-18): 제어 통로의 쓰기 요청 — **✅ 12-24** `allow` · `revoke` · `allowed` 요청(판 1에 추가 · [journal §55](journal/2026-12-24.md)) · 남은 것 = Windows 제어 통로 — 그 뒤 `nexa-ui` 기반 GUI wrapper(T-41 · 창 = `winit` + `softbuffer` · 트레이 코드를 어디에 둘지는 결정 대기) | ☐ |
+| T-46 | P1 | 중 | — | GUI의 전제를 CLI로 먼저(DR-18): 제어 통로의 쓰기 요청 — **✅ 12-24** `allow` · `revoke` · `allowed` 요청(판 1에 추가 · [journal §55](journal/2026-12-24.md)) · **✅ 12-24** Windows 제어 통로(이름 있는 파이프 · DR-20 · [journal §56](journal/2026-12-24.md)) · 남은 것 = GUI wrapper 자체(T-41) — 그 뒤 `nexa-ui` 기반 GUI wrapper(T-41 · 창 = `winit` + `softbuffer` · 트레이 코드를 어디에 둘지는 결정 대기) | ☐ |
 
 ## 실측
 

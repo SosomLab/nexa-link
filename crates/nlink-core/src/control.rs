@@ -429,6 +429,13 @@ pub fn encode_failure(why: &str) -> String {
     format!("err {clean}\n")
 }
 
+/// 답이 끝까지 왔는가 — `end` 줄로 끝났거나 오류 한 줄이다. 닫힘으로 끝을 알 수 없는 통로(Windows의
+/// 파이프)에서 읽기를 멈출 때를 정한다.
+#[must_use]
+pub fn is_complete(reply: &str) -> bool {
+    reply.ends_with("\nend\n") || (reply.starts_with("err ") && reply.ends_with('\n'))
+}
+
 /// 답의 머리(`ok <판>`)와 꼬리(`end`)를 확인하고 사이의 줄들을 돌려준다.
 fn body(text: &str) -> Result<Vec<&str>, ControlError> {
     if text.chars().any(|c| c.is_control() && c != '\n') {
@@ -668,6 +675,19 @@ mod tests {
             Changes::parse("ok 1\nchanged ssh\u{1b}\nend\n"),
             Err(ControlError::Malformed)
         );
+
+        // 답이 끝까지 왔는지: 모든 답 글이 그렇고, 중간에 끊긴 것은 아니다.
+        for whole in [
+            encode_ack(),
+            Changes::default().encode(),
+            encode_rules("allow a ssh\n"),
+            encode_failure("no"),
+            encode_error(&ControlError::UnknownRequest),
+        ] {
+            assert!(is_complete(&whole), "{whole}");
+            assert!(!is_complete(&whole[..whole.len() - 1]), "{whole}");
+        }
+        assert!(!is_complete("") && !is_complete("ok 1\n") && !is_complete("end\n"));
 
         let text = "allow a ssh\nallow b rdp until=9\n";
         let answer = encode_rules(text);

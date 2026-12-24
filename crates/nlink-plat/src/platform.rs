@@ -88,15 +88,27 @@ pub fn append_private_file(path: &Path) -> io::Result<fs::File> {
 #[cfg(unix)]
 const CONTROL_SOCKET: &str = "control.sock";
 
+/// 제어 통로의 파이프 이름을 적어 두는 파일(Windows · 홈 폴더 안). 이름은 뜰 때마다 새로 짓는다.
+#[cfg(windows)]
+const CONTROL_PIPE_FILE: &str = "control.pipe";
+/// 파이프 이름의 앞부분.
+#[cfg(windows)]
+const CONTROL_PIPE_PREFIX: &str = r"\\.\pipe\nexa-link-";
+/// 통로의 파이프가 모두 쓰이는 중일 때 붙기를 다시 해 보는 횟수 · 간격.
+#[cfg(windows)]
+const CONTROL_BUSY_TRIES: u32 = 20;
+#[cfg(windows)]
+const CONTROL_BUSY_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// 제어 통로 요청 하나를 기다리는 시간(서버) · 답을 기다리는 시간(클라이언트).
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const CONTROL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// 제어 통로가 한꺼번에 받아 주는 연결 수. 넘는 연결은 답 없이 닫는다.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const CONTROL_MAX_CLIENTS: usize = 16;
 /// 받기(accept)가 실패했을 때(파일 핸들 고갈 등) 다시 받기 전에 쉬는 시간.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const CONTROL_ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_millis(200);
 
 const AGENT_LOCK_FILE: &str = "agent.lock";
@@ -204,7 +216,100 @@ pub fn control_serve(
     Ok(())
 }
 
-#[cfg(not(unix))]
+/// 파이프 이름에 붙일 예측할 수 없는 글(16진 32자). 표준 라이브러리의 해시 씨앗은 OS 난수에서 온다.
+#[cfg(windows)]
+fn random_hex() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    (0..2_u64)
+        .map(|i| {
+            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+            hasher.write_u64(i);
+            format!("{:016x}", hasher.finish())
+        })
+        .collect()
+}
+
+/// 우리가 지은 파이프 이름인가(이름 파일이 다른 것을 가리키게 고쳐졌을 때 따라가지 않는다).
+#[cfg(windows)]
+fn is_our_pipe_name(name: &str) -> bool {
+    name.strip_prefix(CONTROL_PIPE_PREFIX)
+        .is_some_and(|rest| rest.len() == 32 && rest.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Windows의 제어 통로 — 이름 있는 파이프. 유닉스 소켓(0600)과 같은 보호를 이렇게 맞춘다:
+/// - 파이프의 접근 권한 = 만든 계정 · 시스템 · 관리자만(`winpipe` — 기본 권한은 모든 사용자에게 읽기를 준다).
+/// - 이름은 뜰 때마다 새로 짓는 예측할 수 없는 글이고 홈 폴더(본인만 들어간다)의 파일에 적는다 — 남이 같은
+///   이름을 먼저 만들어 가짜 통로를 세울 수 없다. 첫 파이프는 "그 이름의 첫 것"이어야만 만들어진다.
+/// - 다른 PC에서는 붙지 못한다.
+#[cfg(windows)]
+pub fn control_serve(
+    _held: &AgentLock,
+    home: &Path,
+    max_request: usize,
+    answer: impl Fn(&str) -> String + Send + Sync + 'static,
+) -> io::Result<()> {
+    use std::io::Write;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let name = format!("{CONTROL_PIPE_PREFIX}{}", random_hex());
+    let security = crate::winpipe::PipeSecurity::owner_only()?;
+    let mut listening = security.create(&name, true, CONTROL_MAX_CLIENTS)?;
+    // 이름을 알린다. 앞선 에이전트가 남긴 파일은 지우고 새로 만든다(잠금을 쥐었으니 그 에이전트는 없다).
+    let note = home.join(CONTROL_PIPE_FILE);
+    let _ = fs::remove_file(&note);
+    create_private_file(&note)?.write_all(name.as_bytes())?;
+    let answer = std::sync::Arc::new(answer);
+    tokio::spawn(async move {
+        loop {
+            if listening.connect().await.is_err() {
+                tokio::time::sleep(CONTROL_ACCEPT_BACKOFF).await;
+                if let Ok(fresh) = security.create(&name, false, CONTROL_MAX_CLIENTS) {
+                    listening = fresh;
+                }
+                continue;
+            }
+            // 붙은 것은 넘겨주고 다음 연결을 받을 파이프를 연다. 자리가 다 찼으면(동시 연결 상한) 날 때까지
+            // 기다린다 — 그동안 새로 붙으려는 쪽은 "바쁨"을 받고 다시 해 본다.
+            let next = loop {
+                match security.create(&name, false, CONTROL_MAX_CLIENTS) {
+                    Ok(next) => break next,
+                    Err(_) => tokio::time::sleep(CONTROL_ACCEPT_BACKOFF).await,
+                }
+            };
+            let mut stream = std::mem::replace(&mut listening, next);
+            let answer = std::sync::Arc::clone(&answer);
+            tokio::spawn(async move {
+                let read = async {
+                    let mut line = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while line.len() < max_request {
+                        match stream.read(&mut byte).await {
+                            Ok(1) if byte[0] != b'\n' => line.push(byte[0]),
+                            Ok(1) => return Some(line),
+                            _ => return None,
+                        }
+                    }
+                    None
+                };
+                let Ok(Some(line)) = tokio::time::timeout(CONTROL_TIMEOUT, read).await else {
+                    return;
+                };
+                let reply = answer(&String::from_utf8_lossy(&line));
+                let _ = tokio::time::timeout(CONTROL_TIMEOUT, async {
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                    let _ = stream.flush().await;
+                    // 파이프는 이쪽이 먼저 닫으면 상대가 아직 읽지 않은 답을 잃을 수 있다 — 상대가 다 읽고
+                    // 닫을 때까지 기다렸다가 닫는다(상대는 답의 끝 줄을 보고 닫는다).
+                    let mut rest = [0u8; 1];
+                    let _ = stream.read(&mut rest).await;
+                })
+                .await;
+            });
+        }
+    });
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn control_serve(
     _held: &AgentLock,
     _home: &Path,
@@ -218,7 +323,9 @@ pub fn control_serve(
 pub fn control_cleanup(home: &Path) {
     #[cfg(unix)]
     let _ = fs::remove_file(home.join(CONTROL_SOCKET));
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let _ = fs::remove_file(home.join(CONTROL_PIPE_FILE));
+    #[cfg(not(any(unix, windows)))]
     let _ = home;
 }
 
@@ -236,7 +343,71 @@ pub fn control_ask(home: &Path, request: &str) -> io::Result<String> {
     Ok(reply)
 }
 
-#[cfg(not(unix))]
+/// Windows에서 묻기. 가짜 통로에 말려들지 않게 셋을 확인한다: 이름 파일이 우리가 지은 이름을 담고 있고 ·
+/// 에이전트가 실제로 살아 있고(잠금) · 붙을 때 상대가 이쪽 권한으로 행세하지 못하게 한다.
+#[cfg(windows)]
+pub fn control_ask(home: &Path, request: &str) -> io::Result<String> {
+    use std::io::{Read, Write};
+    use std::os::windows::fs::OpenOptionsExt;
+    /// `SECURITY_IDENTIFICATION` — 파이프의 서버가 이쪽이 누구인지 알 수는 있어도 이쪽 권한으로 일할 수는 없다.
+    const IDENTIFY_ONLY: u32 = 0x0001_0000;
+    /// `ERROR_PIPE_BUSY` — 통로의 자리가 모두 쓰이는 중이다.
+    const PIPE_BUSY: i32 = 231;
+    let name = fs::read_to_string(home.join(CONTROL_PIPE_FILE))?;
+    if !is_our_pipe_name(&name) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the control pipe note in this home is not one this program wrote",
+        ));
+    }
+    // 에이전트가 죽으며 남긴 이름 파일이면 그 이름을 남이 다시 만들 수 있다 — 잠금이 잡히면 에이전트는 없다.
+    match agent_lock(home) {
+        Ok(_free) => return Err(io::ErrorKind::NotFound.into()),
+        Err(e) if e.kind() != io::ErrorKind::AddrInUse => return Err(e),
+        Err(_) => {}
+    }
+    let mut tries = 0;
+    let mut pipe = loop {
+        let opened = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .security_qos_flags(IDENTIFY_ONLY)
+            .open(&name);
+        match opened {
+            Ok(pipe) => break pipe,
+            Err(e) if e.raw_os_error() == Some(PIPE_BUSY) && tries < CONTROL_BUSY_TRIES => {
+                tries += 1;
+                std::thread::sleep(CONTROL_BUSY_WAIT);
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    // 파이프 읽기에는 시간 제한을 걸 길이 없다 — 따로 읽게 하고 정해진 시간만 기다린다.
+    let request = request.to_owned();
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let asked = (|| {
+            pipe.write_all(request.as_bytes())?;
+            let mut reply = Vec::new();
+            let mut chunk = [0u8; 4096];
+            // 답의 끝 줄을 보면 그만 읽는다(서버는 이쪽이 닫을 때까지 기다린다). 끊기면 받은 데까지.
+            while reply.len() < (1 << 20)
+                && !nlink_core::control::is_complete(&String::from_utf8_lossy(&reply))
+            {
+                match pipe.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => reply.extend_from_slice(&chunk[..n]),
+                }
+            }
+            Ok::<_, io::Error>(String::from_utf8_lossy(&reply).into_owned())
+        })();
+        let _ = done.send(asked);
+    });
+    wait.recv_timeout(CONTROL_TIMEOUT * 2)
+        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn control_ask(_home: &Path, _request: &str) -> io::Result<String> {
     Err(io::ErrorKind::Unsupported.into())
 }
@@ -294,6 +465,55 @@ mod tests {
             );
             assert_eq!((d.uid(), f.mode() & 0o777), (f.uid(), 0o600));
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Windows 제어 통로 — 파이프로 묻고 답을 받는다 · 에이전트가 없으면(잠금이 풀려 있으면) 남은 이름
+    /// 파일을 믿지 않는다 · 우리가 짓지 않은 이름은 따라가지 않는다.
+    #[cfg(windows)]
+    #[test]
+    fn windows_control_pipe_answers_only_while_the_agent_lives() {
+        let dir = std::env::temp_dir().join(format!("nlink-plat-pipe-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        create_private_dir(&dir).expect("dir");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let lock = agent_lock(&dir).expect("lock");
+        let asked = runtime.block_on(async {
+            control_serve(&lock, &dir, 64, |line| format!("ok 1\necho {line}\nend\n"))
+                .expect("serve");
+            let home = dir.clone();
+            let mut replies = Vec::new();
+            // 여러 번 물어도 된다(연결마다 새 파이프가 열린다).
+            for word in ["one", "two"] {
+                let home = home.clone();
+                let reply =
+                    tokio::task::spawn_blocking(move || control_ask(&home, &format!("{word}\n")))
+                        .await
+                        .expect("join");
+                replies.push(reply.expect("ask"));
+            }
+            replies
+        });
+        assert_eq!(asked, ["ok 1\necho one\nend\n", "ok 1\necho two\nend\n"]);
+        let name = fs::read_to_string(dir.join(CONTROL_PIPE_FILE)).expect("note");
+        assert!(is_our_pipe_name(&name), "{name}");
+        assert!(!is_our_pipe_name(r"\\.\pipe\someone-else"));
+        assert!(!is_our_pipe_name(&format!("{CONTROL_PIPE_PREFIX}short")));
+
+        // 에이전트가 끝났다(잠금이 풀렸다) — 이름 파일이 남아 있어도 묻지 않는다.
+        drop(runtime);
+        drop(lock);
+        let gone = control_ask(&dir, "x\n").expect_err("no agent");
+        assert_eq!(gone.kind(), io::ErrorKind::NotFound);
+        // 이름 파일이 다른 것을 가리키면 따라가지 않는다.
+        fs::write(dir.join(CONTROL_PIPE_FILE), r"\\.\pipe\someone-else").expect("write");
+        let odd = control_ask(&dir, "x\n").expect_err("foreign name");
+        assert_eq!(odd.kind(), io::ErrorKind::InvalidData);
+        control_cleanup(&dir);
+        assert!(!dir.join(CONTROL_PIPE_FILE).exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -592,7 +592,7 @@ fn expose_starts_again_after_the_previous_one_was_killed() {
 }
 
 /// `stop`: 떠 있는 `expose`가 종료 코드 0으로 끝나고 통로 흔적을 치운다 — 끝난 뒤의 `stop` · `status`는 오류.
-#[cfg(unix)]
+/// 제어 통로는 유닉스 소켓(macOS · Linux)과 이름 있는 파이프(Windows) 둘 다 이 시험을 지난다.
 #[test]
 fn stop_shuts_the_running_expose_down_cleanly() {
     let home = TempHome::new("st");
@@ -612,6 +612,7 @@ fn stop_shuts_the_running_expose_down_cleanly() {
         second.stdout.is_empty(),
         "second expose printed an id/ready line"
     );
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         let sock = std::path::Path::new(home.path()).join("control.sock");
@@ -635,9 +636,12 @@ fn stop_shuts_the_running_expose_down_cleanly() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert_eq!(code, Some(0));
-    assert!(!std::path::Path::new(home.path())
-        .join("control.sock")
-        .exists());
+    let trace = if cfg!(windows) {
+        "control.pipe"
+    } else {
+        "control.sock"
+    };
+    assert!(!std::path::Path::new(home.path()).join(trace).exists());
 
     for cmd in ["stop", "status"] {
         let again = Command::new(BIN)
@@ -651,7 +655,6 @@ fn stop_shuts_the_running_expose_down_cleanly() {
 }
 
 /// `status`: 떠 있는 `expose`가 열린 세션을 알려 준다 — 열려 있는 동안만 보이고, 에이전트가 없으면 오류.
-#[cfg(unix)]
 #[test]
 fn status_lists_open_sessions_of_the_running_expose() {
     use std::io::{Read as _, Write as _};

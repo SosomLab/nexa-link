@@ -114,6 +114,11 @@ wait_for 20 test -s "${STATE}/identity.key" || fail "the task never created its 
 tasklist /V /FO CSV /FI "IMAGENAME eq nexa-link.exe" | grep -qi "NT AUTHORITY\\\\SYSTEM" || fail "the agent does not run as SYSTEM"
 SERVICE_ID="$("${BIN}" --system id)" || fail "admin cannot read the service id"
 
+# 3-1) 제어 통로(이름 있는 파이프 · 권한 = 만든 계정 · SYSTEM · 관리자): 관리자가 SYSTEM으로 도는 서비스에 묻는다.
+wait_for 15 "${BIN}" --system status || fail "status never answered over the control pipe: $("${BIN}" --system status 2>&1 | head -2)"
+[ "$("${BIN}" --system status | tr -d '\r' | sed -n 's/^id //p')" = "$(echo "${SERVICE_ID}" | tr -d '\r')" ] || fail "status reports another device id"
+[ -f "${STATE}/control.pipe" ] || fail "the service left no control pipe note"
+
 # 4) 한 홈에 에이전트 하나: 같은 공용 폴더로 하나 더 띄우면 거절된다(잠금이 계정을 넘어 걸린다).
 "${BIN}" --system expose --bind 127.0.0.1:0 > "${DIR}/second.log" 2>&1
 grep -q "already running" "${DIR}/second.log" || fail "a second agent on the device-wide folder was not refused: $(head -2 "${DIR}/second.log")"

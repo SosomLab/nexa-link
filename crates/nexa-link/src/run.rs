@@ -699,7 +699,19 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
     // 한 홈에 에이전트 하나 — 같은 신원으로 끝점이 둘 뜨면 서로의 경로를 밀어내고, 둘째는 `status` ·
     // `stop`에도 보이지 않는다. 끝점을 만들기 전에 잠금부터 잡는다(홈 폴더는 신원을 읽으며 생긴다).
     identity(home_dir)?;
-    let lock = platform::agent_lock(home_dir).map_err(|e| match e.kind() {
+    // 잠금은 `stop` · `status`가 "에이전트가 살아 있는가"를 볼 때 잠깐 쥐었다 놓기도 한다 — 그 틈에 걸려
+    // 헛되이 거절되지 않게 몇 번 다시 잡아 본다(진짜로 떠 있는 에이전트는 놓지 않으므로 결과는 같다).
+    let mut tries = 0;
+    let lock = loop {
+        match platform::agent_lock(home_dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && tries < LOCK_TRIES => {
+                tries += 1;
+                std::thread::sleep(LOCK_RETRY);
+            }
+            other => break other,
+        }
+    };
+    let lock = lock.map_err(|e| match e.kind() {
         std::io::ErrorKind::AddrInUse => format!(
             "another 'nexa-link expose' is already running with this home ({}); stop it first ('nexa-link stop')",
             home_dir.display()
@@ -836,6 +848,9 @@ const STOP_GRACE: std::time::Duration = std::time::Duration::from_millis(50);
 /// `stop`이 승낙을 받은 뒤 에이전트가 실제로 사라지기를 기다리는 한도 · 다시 물어보는 간격.
 /// 에이전트는 끝점을 닫고(상대에게 알림) 나서야 끝나므로 넉넉히 둔다.
 const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+/// 에이전트 잠금을 다시 잡아 보는 횟수 · 간격(`expose`를 띄울 때).
+const LOCK_TRIES: u32 = 3;
+const LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(50);
 const STOP_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// 떠 있는 `expose`에게 요청 하나를 보내고 답 글을 받는다(오류는 명령 이름을 붙여 사람이 읽을 글로).
