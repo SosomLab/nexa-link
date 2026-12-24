@@ -96,6 +96,32 @@ MemoryDenyWriteExecute=yes\nSystemCallArchitectures=native\n\n\
     )
 }
 
+/// 기기 공용 설정 폴더를 안전하게 만드는 PowerShell 한 줄(명령 프롬프트의 큰따옴표 안에 들어가므로
+/// 큰따옴표와 `%`를 쓰지 않는다).
+///
+/// `%ProgramData%` 아래에는 일반 사용자도 폴더를 만들 수 있다 — 설치 전에 누가 같은 이름의 폴더(또는
+/// 다른 곳을 가리키는 연결 폴더)를 만들어 두면 그 사람이 소유자로 남아 신원 키 · 허용 목록을 읽고 고칠 수
+/// 있다. 그래서 ① 이미 있는 폴더는 **관리자/SYSTEM이 소유하고 · 물려받은 권한이 없고 · 두 계정 말고는
+/// 권한이 없고 · 연결 폴더가 아닐 때만** 믿고, 아니면 옆으로 치운다(내용을 쓰지 않는다) ② 새 폴더는
+/// 권한을 붙여서 한 번에 만든다(만든 뒤 좁히면 그 사이에 파일을 심을 수 있다) ③ 끝에 다시 확인해서
+/// 아니면 실패로 끝낸다 — 실패하면 작업을 등록하지 않는다.
+const WINDOWS_SAFE_FOLDER: &str = "$ErrorActionPreference='Stop'; \
+$d=Join-Path $env:ProgramData 'nexa-link'; $t='S-1-5-18','S-1-5-32-544'; \
+$n=[Security.Principal.SecurityIdentifier]; \
+function Safe { $i=Get-Item -LiteralPath $d -Force; if($i.Attributes -band 1024){return $false}; \
+$a=$i.GetAccessControl(); if(-not $a.AreAccessRulesProtected){return $false}; \
+if($t -notcontains $a.GetOwner($n).Value){return $false}; \
+foreach($r in $a.GetAccessRules($true,$false,$n)){if($t -notcontains $r.IdentityReference.Value){return $false}}; \
+return $true }; \
+if(Get-Item -LiteralPath $d -Force -ErrorAction SilentlyContinue){ if(-not (Safe)){ \
+$o='nexa-link.untrusted-'+(Get-Date -Format yyyyMMddHHmmss); Rename-Item -LiteralPath $d -NewName $o; \
+Write-Host ('The existing settings folder was not safe (made by someone other than an administrator, or open to other users). It was set aside as '+$o+' and a new one was made.') } }; \
+if(-not (Get-Item -LiteralPath $d -Force -ErrorAction SilentlyContinue)){ \
+$s=New-Object Security.AccessControl.DirectorySecurity; \
+$s.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'); \
+[void][IO.Directory]::CreateDirectory($d,$s) }; \
+if(-not (Safe)){ throw 'the settings folder is not safe' }";
+
 fn schtasks_system(exe: &str, args: &[String]) -> String {
     let mut words = vec![windows_word(exe), Some("expose".to_owned())];
     words.extend(args.iter().map(|a| windows_word(a)));
@@ -109,20 +135,21 @@ fn schtasks_system(exe: &str, args: &[String]) -> String {
     format!(
         "REM System service (boot-time task): starts when Windows starts, before anyone logs on.\r\n\
 REM Run these in an elevated Command Prompt (cmd.exe as administrator, not PowerShell):\r\n\
-REM 1) the device-wide settings folder, readable by SYSTEM and Administrators only (it holds the device key;\r\n\
-REM    folders under ProgramData are readable by every local user unless this is done):\r\n\
-if not exist \"%ProgramData%\\nexa-link\" mkdir \"%ProgramData%\\nexa-link\"\r\n\
-icacls \"%ProgramData%\\nexa-link\" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F\r\n\
-REM 2) the boot-time task and the firewall rule:\r\n\
-schtasks /Create /TN \"Nexa Link (system)\" /SC ONSTART /RU SYSTEM /RL HIGHEST /F /TR \"{command}\"\r\n\
-netsh advfirewall firewall add rule name=\"Nexa Link\" dir=in action=allow protocol=UDP program={program}\r\n\
+REM 1) the device-wide settings folder, for SYSTEM and Administrators only (it holds the device key).\r\n\
+REM    Any user can create folders under ProgramData, so a folder that is already there is used only\r\n\
+REM    if an administrator made it and nobody else can open it; otherwise it is set aside, not used:\r\n\
+set \"NLINK_FOLDER_OK=\"\r\n\
+powershell -NoProfile -NonInteractive -Command \"{WINDOWS_SAFE_FOLDER}\" && set \"NLINK_FOLDER_OK=1\"\r\n\
+if not defined NLINK_FOLDER_OK echo The settings folder could not be made safe; nothing was registered.\r\n\
+REM 2) the boot-time task and the firewall rule (skipped if step 1 failed):\r\n\
+if defined NLINK_FOLDER_OK schtasks /Create /TN \"Nexa Link (system)\" /SC ONSTART /RU SYSTEM /RL HIGHEST /F /TR \"{command}\"\r\n\
+if defined NLINK_FOLDER_OK netsh advfirewall firewall add rule name=\"Nexa Link\" dir=in action=allow protocol=UDP program={program}\r\n\
 REM Start now:  schtasks /Run /TN \"Nexa Link (system)\"\r\n\
 REM Remove:     schtasks /Delete /TN \"Nexa Link (system)\" /F\r\n\
 REM             netsh advfirewall firewall delete rule name=\"Nexa Link\"\r\n\
-REM Manage (elevated):  nexa-link --system allow ...   (also: allowed, revoke, id)\r\n\
+REM Manage (elevated):  nexa-link --system allow ...   (also: allowed, revoke, id, status, stop)\r\n\
 REM Settings: %ProgramData%\\nexa-link   (device-wide; not your user folder)\r\n\
-REM Note: runs as SYSTEM (a low-privilege account is not set up yet); 'status' and 'stop' are not available on Windows yet\r\n\
-REM       (stop it with:  schtasks /End /TN \"Nexa Link (system)\").\r\n\
+REM Note: runs as SYSTEM (a low-privilege account is not set up yet).\r\n\
 REM Note: this is a Task Scheduler task, not a Windows service; it is not restarted if it fails.\r\n\
 REM       Not verified on a real PC yet: check the task's Conditions and Settings tabs (battery, 3-day stop).\r\n\
 REM The program must stay at this path; keep it where only administrators can replace it.\r\n"
@@ -283,12 +310,18 @@ mod tests {
             &sys(&["--system"]),
         );
         assert!(text.contains("/SC ONSTART /RU SYSTEM"));
-        // 신원 키가 든 폴더를 SYSTEM · 관리자만 읽게 좁히는 줄이 작업 등록보다 앞에 있다.
-        let (acl, task) = (
-            text.find("icacls \"%ProgramData%\\nexa-link\" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F\r\n"),
-            text.find("schtasks /Create"),
+        // 신원 키가 든 폴더를 안전하게 만드는 줄이 작업 등록보다 앞에 있고, 등록은 그 성공에 걸려 있다.
+        let (folder, task) = (
+            text.find("\" && set \"NLINK_FOLDER_OK=1\"\r\n"),
+            text.find("\r\nif defined NLINK_FOLDER_OK schtasks /Create"),
         );
-        assert!(acl.is_some() && acl < task, "{text}");
+        assert!(folder.is_some() && folder < task, "{text}");
+        assert!(text.contains("set \"NLINK_FOLDER_OK=\"\r\npowershell -NoProfile"));
+        // 폴더는 권한을 붙여 한 번에 만든다(SYSTEM · 관리자만 · 물려받지 않음 · 소유자 = 관리자 그룹).
+        assert!(text.contains("'O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'"));
+        // 명령 프롬프트의 큰따옴표 안에 들어가는 글이라 큰따옴표 · % · 줄바꿈이 없어야 한다.
+        assert!(!WINDOWS_SAFE_FOLDER.contains(['"', '%', '\r', '\n', '^', '!']));
+        assert!(!text.contains("not available on Windows"));
         assert!(text.contains(
             "/TR \"\\\"C:\\Program Files\\Nexa Link\\nexa-link.exe\\\" expose \\\"--system\\\"\"\r\n"
         ));

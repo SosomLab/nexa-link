@@ -81,22 +81,37 @@ wait_for() {
 
 mkdir -p "${DIR}" || fail workdir
 if [ -n "${PKG}" ]; then
-  # 1) 설치본: zip을 풀어 install.cmd를 실행한다 — 등록과 기동은 설치본의 몫이다. 설치본은 듣는 주소를
-  #    정하지 않으므로(작업의 출력은 읽을 수 없다) 설정 파일로 미리 정해 둔다.
-  mkdir -p "${STATE}" && printf 'net.bind=%s\n' "${ADDR}" > "${STATE}/settings.conf" || fail "seed settings"
+  # 1) 설치본: zip을 풀어 install.cmd를 실행한다 — 등록과 기동은 설치본의 몫이다.
+  #    설치 전에 누가 공용 폴더를 먼저 만들어 둔 상황을 흉내 낸다(권한을 좁히지 않은 폴더 + 심어 둔 파일):
+  #    설치본은 그 폴더를 쓰지 않고 옆으로 치워야 한다.
+  mkdir -p "${STATE}" && echo planted > "${STATE}/planted" || fail "plant a folder"
   powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "${PKG}")' -DestinationPath '$(cygpath -w "${DIR}/unzipped")'" || fail unzip
   INSTALL_CMD="$(ls "${DIR}"/unzipped/*/install.cmd | head -1)"
   [ -n "${INSTALL_CMD}" ] || fail "no install.cmd in the zip"
   cmd /c "$(cygpath -w "${INSTALL_CMD}")" || fail "install.cmd"
   [ -f "${BIN}" ] || fail "the program was not installed to Program Files"
+  [ ! -e "${STATE}/planted" ] || fail "the installer used a settings folder it did not make"
+  ls -d "$(cygpath -u "${PD}")"/nexa-link.untrusted-* >/dev/null 2>&1 || fail "the planted folder was not set aside"
+  rm -rf "$(cygpath -u "${PD}")"/nexa-link.untrusted-*
+  [ ! -e "${INSTALLED}/register.cmd" ] || fail "the registration script was left behind"
+  # 설치본은 듣는 주소를 정하지 않으므로(작업의 출력은 읽을 수 없다) 설정 파일로 정하고 다시 띄운다.
+  wait_for 20 test -s "${STATE}/identity.key" || fail "the installed task never created its identity"
+  schtasks /End /TN "${TASK}" >/dev/null 2>&1
+  taskkill /F /IM nexa-link.exe >/dev/null 2>&1
+  sleep 1
+  printf 'net.bind=%s\n' "${ADDR}" > "${STATE}/settings.conf" || fail "write settings"
+  schtasks /Run /TN "${TASK}" >/dev/null || fail "restart the task"
 else
   cargo build -q -p nexa-link || { echo "★ SYSTEM-SERVICE 실패: build"; exit 1; }
   cp target/debug/nexa-link.exe "${BIN}" || fail install
 
   # 1) 프로그램이 낸 명령 줄을 고치지 않고 명령 프롬프트로 그대로 실행한다(폴더 권한 → 작업 → 방화벽).
   "${BIN}" autostart --system --bind "${ADDR}" > "${DIR}/install.cmd" || fail "print definition"
-  grep -q "^schtasks /Create" "${DIR}/install.cmd" || fail "no schtasks line (unsafe path?)"
+  grep -q "schtasks /Create" "${DIR}/install.cmd" || fail "no schtasks line (unsafe path?)"
   cmd /c "$(cygpath -w "${DIR}/install.cmd")" > "${DIR}/install.log" 2>&1
+  # 같은 명령을 한 번 더 돌린다 — 이번에는 폴더가 이미 있고 안전하므로 그대로 쓰여야 한다(치우지 않는다).
+  cmd /c "$(cygpath -w "${DIR}/install.cmd")" >> "${DIR}/install.log" 2>&1
+  ls -d "$(cygpath -u "${PD}")"/nexa-link.untrusted-* >/dev/null 2>&1 && fail "a folder this program made was set aside"
   cat "${DIR}/install.log" | grep -viE "^$|^C:.*>REM|^REM" | cut -c1-200 | head -20
 fi
 schtasks /Query /TN "${TASK}" >/dev/null 2>&1 || fail "task was not created"
