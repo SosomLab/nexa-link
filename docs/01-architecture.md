@@ -250,7 +250,7 @@ next    set path.policy = limited on both devices to allow a rate-limited relay
   | OS | 정의 | 도는 계정 | 실기 확인 |
   | --- | --- | --- | --- |
   | Linux | systemd 시스템 유닛 — `DynamicUser=yes` · `StateDirectory=nexa-link`(0700) · `ProtectSystem=strict` · `CapabilityBoundingSet=`(능력 없음) · `RestrictAddressFamilies` 등 | systemd가 만들어 주는 권한 없는 계정 | ✅ CI 러너에 실제 등록(`scripts/system-service-linux.sh`) |
-  | macOS | LaunchDaemon plist(라벨 `com.sosomlab.nexa-link.system`) | root — 전용 계정은 설치본 단계에서 | ✅ CI 러너에 실제 등록(`scripts/system-service-macos.sh`) |
+  | macOS | LaunchDaemon plist(라벨 `com.sosomlab.nexa-link.system`) | 전용 역할 계정 `_nexalink`(설치본이 만든다 · DR-22) · 실행 파일은 root만 쓰는 `/opt/nexa-link` | ✅ CI 러너에 실제 등록 · pkg 설치(`scripts/system-service-macos.sh`) |
   | Windows | 부팅 때 도는 작업 `schtasks /SC ONSTART /RU SYSTEM` + 방화벽 인바운드 UDP 규칙(`netsh`) + 공용 폴더를 SYSTEM · 관리자만 쓰게 **권한을 붙여 한 번에 만드는** PowerShell 한 줄(이미 있는 폴더는 관리자가 만들고 남에게 열려 있지 않을 때만 쓰고 아니면 옆으로 치운다 · 실패하면 작업을 등록하지 않는다) | SYSTEM — 진짜 Windows 서비스(SCM)는 `unsafe` OS 호출이 필요해 보류 | ✅ CI 러너에 실제 등록(`scripts/system-service-windows.sh`) |
 
   관리자가 쓴 파일의 소유 문제: 서비스 홈은 서비스 계정의 것인데 `sudo nexa-link --system allow`가 만든 파일은 root 소유 · 0600이라 서비스가 못 읽는다 → 새 파일을 **그것이 든 폴더의 주인에게 넘긴다**(`platform::hand_to_folder_owner` · 자기 폴더에서는 아무 일도 안 함).

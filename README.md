@@ -147,7 +147,7 @@ Settings live in `settings.conf` in the settings folder (macOS `~/Library/Applic
 | `path.policy` | `direct-only` | Session data never goes through a relay. `limited` is reserved and not implemented. |
 | `net.relay` | empty | Rendezvous relays used to find peers. Must be `https://` addresses; plain `http://` is accepted only for a relay on this machine (`http://127.0.0.1:…`). |
 | `net.relay_token` | empty | Access token sent to the relays, for a relay that admits only token holders. Needs `https` relays. `config` never prints it. |
-| `audit.file` | empty | `expose` appends one line per connection event (UTC time, full device ID, service, result, bytes) to this file. A relative path is inside the home folder. |
+| `audit.file` | empty | `expose` appends one line per connection event (UTC time, full device ID, service, result, bytes) to this file. A relative path is inside the home folder. Do not run `expose` by hand as root on the system service's settings folder: the service account controls that folder, and root would write to whatever path it points to. |
 | `audit.max_bytes` | `1048576` | At this size the audit file is renamed to `<file>.1` and a new one starts. |
 | `mem.reclaim_idle_secs` | `5` | After traffic stops for this many seconds, memory the agent no longer uses is handed back to the OS (`0` = never). |
 | `quic.receive_window_bytes` | `4194304` | How many received-but-unread bytes one connection may hold across all its streams (`0` = no limit). Bounds the memory a device that only completed the handshake can pin. |
