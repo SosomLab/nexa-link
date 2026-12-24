@@ -5,7 +5,7 @@
 | OS | 스크립트 | 산출물 | 설치하면 |
 | --- | --- | --- | --- |
 | Linux | `linux/build-deb.sh`(+ `postinst` · `prerm` · `postrm`) | `nexa-link_<버전>_<arch>.deb` | `/usr/bin/nexa-link` · systemd 시스템 유닛 등록 + 기동 |
-| macOS | `macos/build-pkg.sh`(+ `scripts/preinstall` · `postinstall` · `uninstall.sh`) | `nexa-link-<버전>-macos-<arch>.pkg` | `/usr/local/bin/nexa-link` · LaunchDaemon 등록 + 기동 |
+| macOS | `macos/build-pkg.sh`(+ `scripts/preinstall` · `postinstall` · `account.sh` · `uninstall.sh`) | `nexa-link-<버전>-macos-<arch>.pkg` | `/opt/nexa-link/bin/nexa-link`(root만 쓰는 자리 · `/usr/local/bin`에는 명령줄용 연결만) · 역할 계정 `_nexalink` 생성 · LaunchDaemon 등록 + 기동(DR-22) |
 | Windows | `windows/build-zip.sh`(+ `install.cmd` · `uninstall.cmd`) | `nexa-link-<버전>-windows-<arch>.zip`(arm64는 CI 실험 작업 — 지원 대상 아님) | `%ProgramFiles%\Nexa Link` · 부팅 작업 + 방화벽 규칙 + 공용 폴더 권한 |
 
 규칙:

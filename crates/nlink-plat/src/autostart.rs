@@ -31,6 +31,11 @@ pub fn system_definition(os: OsKind, exe: &str, args: &[String]) -> String {
 /// 시스템 서비스의 launchd 라벨(사용자 정의와 겹치지 않게 따로 둔다).
 pub const SYSTEM_LABEL: &str = "com.sosomlab.nexa-link.system";
 
+/// macOS 시스템 서비스가 쓰는 역할 계정(DR-22). root로 돌리지 않는다 — 데몬에 틈이 있어도 그 계정이
+/// 가진 것(자기 홈의 신원 키 · 허용 목록)까지만 닿는다. 계정은 설치본이 만든다
+/// (`packaging/macos/scripts/account.sh`).
+pub const MACOS_SERVICE_USER: &str = "_nexalink";
+
 fn launch_daemon(exe: &str, args: &[String]) -> String {
     let mut items = format!(
         "        <string>{}</string>\n        <string>expose</string>\n",
@@ -43,16 +48,21 @@ fn launch_daemon(exe: &str, args: &[String]) -> String {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
 <!--\n  System service (LaunchDaemon): starts at boot, before anyone logs in. Needs an administrator.\n\
+  The installer package does all of this; by hand:\n\
+  Account:  the service runs as the role account {MACOS_SERVICE_USER} (not root). Create it once and give it\n\
+            the settings folder (owner {MACOS_SERVICE_USER}, mode 700); the script account.sh in the source\n\
+            tree under packaging/macos/scripts does the first part when run with sudo and the word create.\n\
   Save as:  /Library/LaunchDaemons/{SYSTEM_LABEL}.plist   (owner root:wheel, mode 644)\n\
   Start:    sudo launchctl bootstrap system /Library/LaunchDaemons/{SYSTEM_LABEL}.plist\n\
   Stop:     sudo launchctl bootout system/{SYSTEM_LABEL}\n\
   Manage:   run nexa-link with sudo and the option named system (written with two leading dashes),\n\
             for example with allow, allowed, revoke, status, stop, id\n\
   Settings: /Library/Application Support/nexa-link   (device-wide; not your user folder)\n\
-  Runs as root (a dedicated low-privilege account is not set up yet). Restarts if it fails, not after 'nexa-link stop'.\n\
-  The program must stay at the path below; put it where only administrators can replace it.\n\
+  Restarts if it fails, not after 'nexa-link stop'.\n\
+  The program must stay at the path below; put it where only root can replace it. Not /usr/local/bin:\n\
+  on a Mac with Homebrew an ordinary user owns that folder and could swap the program.\n\
   If the macOS application firewall is on, allow the program for incoming connections in System Settings.\n-->\n\
-<plist version=\"1.0\">\n<dict>\n    <key>Label</key>\n    <string>{SYSTEM_LABEL}</string>\n    <key>ProgramArguments</key>\n    <array>\n{items}    </array>\n    <key>RunAtLoad</key>\n    <true/>\n    <key>KeepAlive</key>\n    <dict>\n        <key>SuccessfulExit</key>\n        <false/>\n    </dict>\n    <key>ProcessType</key>\n    <string>Background</string>\n</dict>\n</plist>\n"
+<plist version=\"1.0\">\n<dict>\n    <key>Label</key>\n    <string>{SYSTEM_LABEL}</string>\n    <key>UserName</key>\n    <string>{MACOS_SERVICE_USER}</string>\n    <key>GroupName</key>\n    <string>{MACOS_SERVICE_USER}</string>\n    <key>ProgramArguments</key>\n    <array>\n{items}    </array>\n    <key>RunAtLoad</key>\n    <true/>\n    <key>KeepAlive</key>\n    <dict>\n        <key>SuccessfulExit</key>\n        <false/>\n    </dict>\n    <key>ProcessType</key>\n    <string>Background</string>\n</dict>\n</plist>\n"
     )
 }
 
@@ -294,6 +304,10 @@ mod tests {
         assert!(text.contains(&format!("<string>{SYSTEM_LABEL}</string>")));
         assert_ne!(SYSTEM_LABEL, LABEL);
         assert!(text.contains("<string>/usr/local/bin/nexa &lt;link&gt;</string>"));
+        // root가 아니라 전용 역할 계정으로 돈다(DR-22).
+        assert!(text.contains("<key>UserName</key>\n    <string>_nexalink</string>"));
+        assert!(text.contains("<key>GroupName</key>\n    <string>_nexalink</string>"));
+        assert!(!text.contains("Runs as root"));
         assert!(text.contains("<string>--system</string>"));
         assert!(text.contains("/Library/LaunchDaemons/"));
         assert!(text.contains("<key>SuccessfulExit</key>\n        <false/>"));

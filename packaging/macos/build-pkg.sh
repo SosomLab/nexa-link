@@ -13,17 +13,20 @@ LABEL=com.sosomlab.nexa-link.system
 BIN="$(pkg_build_release)" || pkg_fail build
 STAGE="${PKG_OUT}/pkg-stage"
 rm -rf "${STAGE}"
-mkdir -p "${STAGE}/root/usr/local/bin" "${STAGE}/root/Library/LaunchDaemons" \
-  "${STAGE}/root/usr/local/share/${PKG_NAME}" "${STAGE}/scripts"
+# 설치 자리 = /opt/nexa-link (root만 쓴다). /usr/local/bin은 Homebrew를 쓰는 Mac에서 일반 사용자의 폴더라
+# 서비스가 도는 실행 파일을 두지 않는다 — 거기에는 명령줄용 연결만 건다(postinstall).
+DEST=/opt/nexa-link
+mkdir -p "${STAGE}/root${DEST}/bin" "${STAGE}/root/Library/LaunchDaemons" "${STAGE}/scripts"
 
-install -m 755 "${BIN}" "${STAGE}/root/usr/local/bin/nexa-link"
-"${BIN}" autostart --system --program /usr/local/bin/nexa-link > "${STAGE}/root/Library/LaunchDaemons/${LABEL}.plist" \
+install -m 755 "${BIN}" "${STAGE}/root${DEST}/bin/nexa-link"
+"${BIN}" autostart --system --program "${DEST}/bin/nexa-link" > "${STAGE}/root/Library/LaunchDaemons/${LABEL}.plist" \
   || pkg_fail "plist"
 plutil -lint "${STAGE}/root/Library/LaunchDaemons/${LABEL}.plist" >/dev/null || pkg_fail "plist lint"
 chmod 644 "${STAGE}/root/Library/LaunchDaemons/${LABEL}.plist"
-pkg_stage_docs "${STAGE}/root/usr/local/share/${PKG_NAME}"
-install -m 755 "${PKG_ROOT}/packaging/macos/uninstall.sh" "${STAGE}/root/usr/local/share/${PKG_NAME}/uninstall.sh"
-install -m 755 "${PKG_ROOT}/packaging/macos/scripts/preinstall" "${PKG_ROOT}/packaging/macos/scripts/postinstall" "${STAGE}/scripts/"
+pkg_stage_docs "${STAGE}/root${DEST}"
+install -m 755 "${PKG_ROOT}/packaging/macos/uninstall.sh" "${PKG_ROOT}/packaging/macos/scripts/account.sh" "${STAGE}/root${DEST}/"
+install -m 755 "${PKG_ROOT}/packaging/macos/scripts/preinstall" "${PKG_ROOT}/packaging/macos/scripts/postinstall" \
+  "${PKG_ROOT}/packaging/macos/scripts/account.sh" "${STAGE}/scripts/"
 
 # 확장 속성이 `._이름` 파일로 딸려 들어가지 않게 한다.
 xattr -cr "${STAGE}/root" 2>/dev/null

@@ -45,10 +45,10 @@ There is no public release yet; the packages are built from this repository (CI 
 | OS | Build | Install | Remove |
 | --- | --- | --- | --- |
 | Linux (Debian/Ubuntu) | `bash packaging/linux/build-deb.sh` | `sudo dpkg -i nexa-link_<version>_<arch>.deb` | `sudo dpkg --purge nexa-link` (`--remove` keeps the device identity) |
-| macOS | `bash packaging/macos/build-pkg.sh` | `sudo installer -pkg nexa-link-<version>-macos-<arch>.pkg -target /` | `sudo /usr/local/share/nexa-link/uninstall.sh [--purge]` |
+| macOS | `bash packaging/macos/build-pkg.sh` | `sudo installer -pkg nexa-link-<version>-macos-<arch>.pkg -target /` | `sudo /opt/nexa-link/uninstall.sh [--purge]` |
 | Windows | `bash packaging/windows/build-zip.sh` (Git Bash) | unzip, then run `install.cmd` as administrator | `"%ProgramFiles%\Nexa Link\uninstall.cmd" [/purge]` as administrator |
 
-Installing a package registers and starts the system service (see `autostart --system` below), so the PC can be reached before anyone logs in. Nobody can connect until you allow a device: `sudo nexa-link --system allow <peer-id> <service>`. The packages are not code-signed: macOS and Windows show a warning for them.
+Installing a package registers and starts the system service (see `autostart --system` below), so the PC can be reached before anyone logs in. Nobody can connect until you allow a device: `sudo nexa-link --system allow <peer-id> <service>`. The packages are not code-signed: macOS and Windows show a warning for them. On macOS run such administrator commands by full path, `sudo /opt/nexa-link/bin/nexa-link --system …`: the `nexa-link` on your PATH is a link in `/usr/local/bin`, a folder an ordinary user may own.
 
 ## Quick start
 

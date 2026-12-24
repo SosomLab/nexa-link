@@ -1,9 +1,25 @@
 #!/bin/sh
-# Registers and starts the system service (LaunchDaemon).
+# Registers and starts the system service (LaunchDaemon). It runs as a role account, not root.
 PLIST=/Library/LaunchDaemons/com.sosomlab.nexa-link.system.plist
+STATE="/Library/Application Support/nexa-link"
+/bin/sh "$(/usr/bin/dirname "$0")/account.sh" create || exit 1
+# The settings folder belongs to the service account alone. An earlier version ran as root and
+# left the folder to root: hand it over (identity and allow list stay, so this is the same device).
+# Hand the contents over only while the folder is still root's: once it is the service account's,
+# that account could plant links in it, and a recursive chown as root would follow them to other files.
+if [ -d "$STATE" ] && [ "$(/usr/bin/stat -f %Su "$STATE")" = "root" ]; then
+  /usr/sbin/chown -R _nexalink:_nexalink "$STATE" || exit 1
+fi
+/usr/bin/install -d -m 700 -o _nexalink -g _nexalink "$STATE" || exit 1
+# Files of an earlier version that lived under /usr/local.
+/bin/rm -rf /usr/local/share/nexa-link
 /usr/sbin/chown root:wheel "$PLIST"
 /bin/chmod 644 "$PLIST"
+# A convenience link for the command line. The service itself never runs through it: on a Mac with
+# Homebrew an ordinary user owns /usr/local/bin and could repoint the link.
+/bin/mkdir -p /usr/local/bin
+/bin/ln -sfh /opt/nexa-link/bin/nexa-link /usr/local/bin/nexa-link
 /bin/launchctl bootstrap system "$PLIST" || exit 1
 echo "nexa-link: the system service is running. Nobody can connect until you allow a device:"
-echo "  sudo nexa-link --system allow <peer-id> <service>"
+echo "  sudo /opt/nexa-link/bin/nexa-link --system allow <peer-id> <service>"
 exit 0

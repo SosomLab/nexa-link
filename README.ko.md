@@ -45,10 +45,10 @@ cargo build --release -p nexa-link
 | OS | 만들기 | 설치 | 제거 |
 | --- | --- | --- | --- |
 | Linux(Debian · Ubuntu) | `bash packaging/linux/build-deb.sh` | `sudo dpkg -i nexa-link_<버전>_<arch>.deb` | `sudo dpkg --purge nexa-link`(`--remove`는 기기 신원을 남깁니다) |
-| macOS | `bash packaging/macos/build-pkg.sh` | `sudo installer -pkg nexa-link-<버전>-macos-<arch>.pkg -target /` | `sudo /usr/local/share/nexa-link/uninstall.sh [--purge]` |
+| macOS | `bash packaging/macos/build-pkg.sh` | `sudo installer -pkg nexa-link-<버전>-macos-<arch>.pkg -target /` | `sudo /opt/nexa-link/uninstall.sh [--purge]` |
 | Windows | `bash packaging/windows/build-zip.sh`(Git Bash) | 압축을 풀고 `install.cmd`를 관리자로 실행 | 관리자로 `"%ProgramFiles%\Nexa Link\uninstall.cmd" [/purge]` |
 
-설치하면 시스템 서비스가 등록되고 바로 뜹니다(아래 `autostart --system` 참고) — 아무도 로그인하지 않은 PC에도 접속할 수 있습니다. 기기를 허용하기 전에는 아무도 붙지 못합니다: `sudo nexa-link --system allow <기기 ID> <서비스>`. 설치본은 코드 서명이 없어 macOS와 Windows가 경고를 띄웁니다.
+설치하면 시스템 서비스가 등록되고 바로 뜹니다(아래 `autostart --system` 참고) — 아무도 로그인하지 않은 PC에도 접속할 수 있습니다. 기기를 허용하기 전에는 아무도 붙지 못합니다: `sudo nexa-link --system allow <기기 ID> <서비스>`. 설치본은 코드 서명이 없어 macOS와 Windows가 경고를 띄웁니다. macOS에서는 이런 관리자 명령을 전체 경로(`sudo /opt/nexa-link/bin/nexa-link --system …`)로 실행하세요. PATH의 `nexa-link`는 `/usr/local/bin`의 연결인데, 그 폴더는 일반 사용자의 것일 수 있습니다.
 
 ## 빠른 사용
 

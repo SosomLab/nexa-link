@@ -22,7 +22,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT}" || exit 1
 LABEL=com.sosomlab.nexa-link.system
 PLIST="/Library/LaunchDaemons/${LABEL}.plist"
-BIN=/usr/local/bin/nexa-link
+# 실행 파일은 root만 쓰는 자리에 둔다(설치본과 같은 자리 · /usr/local/bin은 러너 사용자의 폴더일 수 있다).
+BIN=/opt/nexa-link/bin/nexa-link
+USER_NAME=_nexalink
 STATE="/Library/Application Support/nexa-link"
 # 서비스의 표준 출력은 어디에도 남지 않으므로(주소를 읽을 수 없다) 포트를 정해 둔다.
 ADDR=127.0.0.1:47123
@@ -36,12 +38,13 @@ PKG="${NLINK_PKG:-}"
 cleanup() {
   [ -n "${CONNECT_PID}" ] && kill "${CONNECT_PID}" 2>/dev/null
   [ -n "${ECHO_PID}" ] && kill "${ECHO_PID}" 2>/dev/null
-  if [ -n "${PKG}" ] && [ -x /usr/local/share/nexa-link/uninstall.sh ]; then
-    sudo /usr/local/share/nexa-link/uninstall.sh --purge >/dev/null 2>&1
+  if [ -n "${PKG}" ] && [ -x /opt/nexa-link/uninstall.sh ]; then
+    sudo /opt/nexa-link/uninstall.sh --purge >/dev/null 2>&1
   else
     sudo launchctl bootout "system/${LABEL}" >/dev/null 2>&1
-    sudo rm -f "${PLIST}" "${BIN}"
-    sudo rm -rf "${STATE}"
+    sudo rm -f "${PLIST}"
+    sudo rm -rf "${STATE}" /opt/nexa-link
+    sudo sh packaging/macos/scripts/account.sh delete
   fi
   rm -rf "${WORK}"
 }
@@ -79,8 +82,11 @@ if [ -n "${PKG}" ]; then
   [ "$(stat -f '%Su:%Sg %Lp' "${PLIST}")" = "root:wheel 644" ] || fail "plist is $(stat -f '%Su:%Sg %Lp' "${PLIST}")"
 else
   cargo build -q -p nexa-link || { echo "★ SYSTEM-SERVICE 실패: build"; exit 1; }
-  sudo mkdir -p /usr/local/bin
-  sudo install -m 755 target/debug/nexa-link "${BIN}" || fail install
+  sudo install -d -m 755 -o root -g wheel /opt/nexa-link /opt/nexa-link/bin || fail "program folder"
+  sudo install -m 755 -o root -g wheel target/debug/nexa-link "${BIN}" || fail install
+  # 안내 글대로: 역할 계정을 만들고 설정 폴더를 그 계정의 것으로 둔다.
+  sudo sh packaging/macos/scripts/account.sh create || fail "create the service account"
+  sudo install -d -m 700 -o "${USER_NAME}" -g "${USER_NAME}" "${STATE}" || fail "state folder"
 
   # 1) 정의를 그대로 등록한다(프로그램이 낸 글을 고치지 않는다 · 안내 글대로 root:wheel 644).
   "${BIN}" autostart --system --bind "${ADDR}" > "${WORK}/def.plist" || fail "print definition"
@@ -95,7 +101,15 @@ SERVICE_ID="$(sudo "${BIN}" --system status | sed -n 's/^id //p')"
 [ -n "${SERVICE_ID}" ] || fail "status has no id line"
 PID="$(service_pid)"
 [ -n "${PID}" ] || fail "launchd shows no pid"
-echo "service pid=${PID} user=$(ps -o user= -p "${PID}" | tr -d ' ') · state folder $(sudo stat -f '%Su:%Sg %Lp' "${STATE}")"
+RUNS_AS="$(ps -o user= -p "${PID}" | tr -d ' ')"
+echo "service pid=${PID} user=${RUNS_AS} · state folder $(sudo stat -f '%Su:%Sg %Lp' "${STATE}")"
+# root가 아니라 역할 계정으로 돌고(DR-22), 설정 폴더와 그 안의 신원 키도 그 계정의 것이다.
+[ "${RUNS_AS}" = "${USER_NAME}" ] || fail "the service runs as ${RUNS_AS}, not ${USER_NAME}"
+[ "$(sudo stat -f '%Su' "${STATE}")" = "${USER_NAME}" ] || fail "state folder owner is $(sudo stat -f '%Su' "${STATE}")"
+[ "$(sudo stat -f '%Su %Lp' "${STATE}/identity.key")" = "${USER_NAME} 600" ] || fail "identity key is $(sudo stat -f '%Su %Lp' "${STATE}/identity.key")"
+# 실행 파일과 그 폴더는 root의 것이고 남이 쓸 수 없다.
+[ "$(stat -f '%Su %Lp' "${BIN}")" = "root 755" ] || fail "program is $(stat -f '%Su %Lp' "${BIN}")"
+[ "$(stat -f '%Su %Lp' /opt/nexa-link/bin)" = "root 755" ] || fail "program folder is $(stat -f '%Su %Lp' /opt/nexa-link/bin)"
 [ "$(sudo stat -f '%Lp' "${STATE}")" = "700" ] || fail "state folder mode is $(sudo stat -f '%Lp' "${STATE}")"
 
 # 3) 관리자가 허용을 더하고, 일반 사용자 쪽 connect가 서비스를 거쳐 왕복한다.
@@ -151,9 +165,10 @@ sleep 15
 
 cleanup
 if [ -n "${PKG}" ]; then
-  for left in "${BIN}" "${PLIST}" /usr/local/share/nexa-link "${STATE}"; do
-    if sudo test -e "${left}"; then echo "★ SYSTEM-SERVICE 실패: left behind after uninstall: ${left}"; exit 1; fi
+  for left in "${BIN}" "${PLIST}" /opt/nexa-link /usr/local/bin/nexa-link "${STATE}"; do
+    if sudo test -e "${left}" || sudo test -L "${left}"; then echo "★ SYSTEM-SERVICE 실패: left behind after uninstall: ${left}"; exit 1; fi
   done
+  if id "${USER_NAME}" >/dev/null 2>&1; then echo "★ SYSTEM-SERVICE 실패: the service account is still there after --purge"; exit 1; fi
   if pkgutil --pkg-info com.sosomlab.nexa-link >/dev/null 2>&1; then echo "★ SYSTEM-SERVICE 실패: the package receipt is still there"; exit 1; fi
 fi
 echo "★ SYSTEM-SERVICE OK"
