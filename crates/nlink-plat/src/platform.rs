@@ -383,6 +383,7 @@ pub fn control_ask(home: &Path, request: &str) -> io::Result<String> {
         }
     };
     // 파이프 읽기에는 시간 제한을 걸 길이 없다 — 따로 읽게 하고 정해진 시간만 기다린다.
+    let request_line = request.to_owned();
     let request = request.to_owned();
     let (done, wait) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -403,8 +404,30 @@ pub fn control_ask(home: &Path, request: &str) -> io::Result<String> {
         })();
         let _ = done.send(asked);
     });
-    wait.recv_timeout(CONTROL_TIMEOUT * 2)
-        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+    let reply = wait
+        .recv_timeout(CONTROL_TIMEOUT * 2)
+        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+    // 앞의 생존 확인과 붙기 사이에 에이전트가 죽었으면, 그 이름을 남이 다시 만들어 답했을 수 있다 —
+    // 답을 받은 뒤에도 잠금이 잡혀 있어야(에이전트가 살아 있어야) 그 답을 믿는다. 끝내라는 요청만은
+    // 예외다: 제대로 답한 에이전트는 곧 끝나므로 잠금이 풀려 있는 것이 정상이다.
+    let stopping = matches!(
+        nlink_core::control::Request::parse(&request_line),
+        Ok(nlink_core::control::Request::Stop)
+    );
+    if !stopping {
+        // 앞의 생존 확인과 같은 기준 — 잠금이 "쥐어져 있다"고 확인될 때만 믿는다(확인하지 못하면 믿지 않는다).
+        match agent_lock(home) {
+            Ok(_free) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "the agent went away while it was being asked",
+                ))
+            }
+            Err(e) if e.kind() != io::ErrorKind::AddrInUse => return Err(e),
+            Err(_) => {}
+        }
+    }
+    Ok(reply)
 }
 
 #[cfg(not(any(unix, windows)))]
