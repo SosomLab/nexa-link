@@ -342,6 +342,26 @@ fn connect_failure_says_why() {
     assert!(err.contains("'net.relay'"), "{err}");
 }
 
+/// `proxy`(ssh의 ProxyCommand)도 같은 까닭을 알린다 — 표준 오류로만(표준 출력은 서비스 바이트의 통로다).
+#[test]
+fn proxy_failure_says_why_on_stderr_only() {
+    let home = TempHome::new("pwhy");
+    let peer = agent_id(&TempHome::new("pwhy-peer"));
+    let out = Command::new(BIN)
+        .args(["proxy", &peer, "ssh", "--home", home.path()])
+        .env_remove("NLINK_HOME")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("cause: there is no way to find the peer"),
+        "{err}"
+    );
+    assert!(out.stdout.is_empty(), "stdout carries service bytes only");
+}
+
 /// `doctor` — loopback에만 묶으면 고장으로 알리고 1로 끝난다(망을 건드리지 않는 경우라 빠르다).
 #[test]
 fn doctor_reports_this_side_of_the_network() {

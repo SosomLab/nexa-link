@@ -1123,10 +1123,14 @@ pub(crate) fn proxy(
             relay: settings.relay.first().cloned(),
             direct: addrs,
         };
-        let conn = transport
-            .connect(&target)
-            .await
-            .map_err(|e| e.to_string())?;
+        // 까닭은 표준 오류로만 낸다 — 표준 출력은 서비스의 바이트가 지나는 통로다(ssh가 읽는다).
+        let conn = match transport.connect(&target).await {
+            Ok(conn) => conn,
+            Err(e) => {
+                explain_no_path(&transport, &settings, &target, PathState::None);
+                return Err(e.to_string());
+            }
+        };
         let audit = Arc::new(ConsoleAudit {
             stdout_is_data: true,
             file: None,
@@ -1139,14 +1143,19 @@ pub(crate) fn proxy(
         };
         let conn = Arc::new(conn);
         let work = async {
-            match proxy_stream(
+            let ended = proxy_stream(
                 Arc::clone(&conn),
                 tokio::io::stdin(),
                 tokio::io::stdout(),
                 Arc::new(cfg),
             )
-            .await
-            {
+            .await;
+            // 경로 상태는 닫기 전에 읽는다 — 닫은 뒤에는 "경로 없음"으로 보여 까닭이 틀어진다.
+            if matches!(ended, Err(TunnelEnd::Path(_))) {
+                explain_no_path(&transport, &settings, &target, conn.path_state());
+            }
+            conn.close("proxy ended");
+            match ended {
                 Ok(o) if o.end == nlink_agent::relay::RelayEnd::Clean => Ok(()),
                 Ok(o) => Err(format!("tunnel stream ended: {:?}", o.end)),
                 Err(end) => Err(describe(&end)),

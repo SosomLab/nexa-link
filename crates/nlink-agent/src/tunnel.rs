@@ -788,6 +788,9 @@ async fn forward_stream<C: Connection>(tcp: TcpStream, conn: Arc<C>, cfg: Arc<Fo
 ///
 /// SSH의 `ProxyCommand`처럼, 부르는 프로그램이 이 프로세스의 표준 입출력을 연결로 쓰는 경우에 쓴다.
 /// 중계가 끝나면 결과를, 서비스가 열리지 않았거나 경로 정책이 끝냈으면 그 까닭을 돌려준다.
+///
+/// 연결은 닫지 않는다 — 부른 쪽이 닫는다. 경로 정책으로 끝났을 때 부른 쪽이 `path_state()`로
+/// 까닭을 가려 안내하는데, 여기서 먼저 닫으면 그 값이 "경로 없음"으로 바뀌어 안내가 틀어진다.
 pub async fn proxy<C, R, W>(
     conn: Arc<C>,
     local_rd: R,
@@ -827,7 +830,6 @@ where
         end = watch_path(conn.as_ref(), &cfg.tunnel, cfg.audit.as_ref()) => Err(end),
     };
     cfg.audit.stream_closed(&report);
-    conn.close("proxy ended");
     result
 }
 
@@ -1397,6 +1399,8 @@ mod tests {
         let end = proxy(Arc::clone(&conn), rd, wr, fwd_cfg(Service::Ssh)).await;
         assert_eq!(end, Err(TunnelEnd::Path(EndReason::NoDirectPath)));
         assert_eq!(conn.off_direct_bytes(), 0);
+        // 부른 쪽이 까닭을 가릴 수 있게, 끝난 뒤에도 경로 상태가 그대로 읽힌다(닫지 않았다).
+        assert_eq!(conn.path_state(), PathState::RelayOnly);
     }
 
     #[test]
