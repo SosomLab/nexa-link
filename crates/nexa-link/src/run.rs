@@ -33,12 +33,36 @@ struct ConsoleAudit {
     /// 표준 출력이 데이터 통로일 때(`proxy`)는 고정 줄도 표준 오류로 보낸다.
     stdout_is_data: bool,
     file: Option<audit_log::AuditFile>,
+    /// 화면에 내는 거절 줄 · 경로 줄의 속도 제한(제공 측만 — 허용되지 않은 기기도 이 줄들을 얼마든지
+    /// 만들 수 있다. 접속 측의 상대는 사용자가 고른 기기 하나라 걸지 않는다).
+    limits: Option<ConsoleLimits>,
+}
+
+#[derive(Debug)]
+struct ConsoleLimits {
+    refusals: audit_log::Limited,
+    paths: audit_log::Limited,
 }
 
 const CONSOLE: ConsoleAudit = ConsoleAudit {
     stdout_is_data: false,
     file: None,
+    limits: None,
 };
+
+impl ConsoleAudit {
+    /// 이 줄을 화면에 내도 되는가. 앞 창에서 넘친 것이 있으면 그 수를 먼저 한 줄로 알린다.
+    fn admit(&self, pick: fn(&ConsoleLimits) -> &audit_log::Limited) -> bool {
+        let Some(limits) = &self.limits else {
+            return true;
+        };
+        let (write, note) = pick(limits).admit(nlink_core::acl::unix_now());
+        if let Some(note) = note {
+            eprintln!("note: {note}");
+        }
+        write
+    }
+}
 
 impl Audit for ConsoleAudit {
     fn route_ready(&self, peer: PeerId, route: Route) {
@@ -46,18 +70,22 @@ impl Audit for ConsoleAudit {
             Route::Direct => "direct",
             Route::RelayLimited => "relay-limited",
         };
-        if self.stdout_is_data {
+        if !self.admit(|l| &l.paths) {
+            // 화면에는 내지 않는다 — 파일은 제 창으로 따로 센다.
+        } else if self.stdout_is_data {
             eprintln!("path {name} {}", peer.short());
         } else {
             println!("path {name} {}", peer.short());
         }
         if let Some(file) = &self.file {
-            file.append(&format!("path {name} peer={peer}"));
+            file.append_path(&format!("path {name} peer={peer}"));
         }
     }
 
     fn stream_closed(&self, r: &StreamReport) {
-        eprintln!("{}", audit_log::stream_line(r, &r.peer.short()));
+        if !audit_log::is_refusal(r) || self.admit(|l| &l.refusals) {
+            eprintln!("{}", audit_log::stream_line(r, &r.peer.short()));
+        }
         if let Some(file) = &self.file {
             let line = audit_log::stream_line(r, &r.peer.to_string());
             if audit_log::is_refusal(r) {
@@ -69,9 +97,11 @@ impl Audit for ConsoleAudit {
     }
 
     fn path_ended(&self, peer: PeerId, reason: EndReason) {
-        eprintln!("{}", audit_log::path_ended_line(&peer.short(), reason));
+        if self.admit(|l| &l.paths) {
+            eprintln!("{}", audit_log::path_ended_line(&peer.short(), reason));
+        }
         if let Some(file) = &self.file {
-            file.append(&audit_log::path_ended_line(&peer.to_string(), reason));
+            file.append_path(&audit_log::path_ended_line(&peer.to_string(), reason));
         }
     }
 }
@@ -824,6 +854,10 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
             audit: Arc::new(ConsoleAudit {
                 stdout_is_data: false,
                 file,
+                limits: Some(ConsoleLimits {
+                    refusals: audit_log::Limited::refusals(),
+                    paths: audit_log::Limited::paths(),
+                }),
             }),
         };
         let served = until_signal(async {
@@ -1069,6 +1103,7 @@ pub(crate) fn proxy(
         let audit = Arc::new(ConsoleAudit {
             stdout_is_data: true,
             file: None,
+            limits: None,
         });
         let cfg = ForwardConfig {
             service,

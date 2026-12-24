@@ -62,18 +62,67 @@ pub(crate) fn path_ended_line(peer: &str, reason: EndReason) -> String {
 /// 그대로 다 적으면 거절 줄이 파일을 돌려 앞선 접속 기록을 밀어낸다. 넘친 수는 다음 분에 한 줄로 남는다.
 pub(crate) const REFUSALS_PER_MINUTE: u32 = 20;
 
-/// 거절 줄의 속도 제한(분 단위 창 · 순수 계산).
+/// 경로 줄(`path …` · `path ended …`)을 1분에 이만큼까지만 남긴다. 경로 줄은 **허용 목록에 없는 기기도**
+/// 연결을 맺고 끊는 것만으로 만들 수 있다 — 거절 줄과 같은 까닭으로 묶되, 거절이 몰려도 경로 줄이
+/// 밀리지 않게 창을 따로 둔다. 세션 줄(`stream … reply=Ok`)은 어느 쪽에도 걸리지 않는다.
+pub(crate) const PATH_LINES_PER_MINUTE: u32 = 40;
+
+/// 줄의 속도 제한(분 단위 창 · 순수 계산).
 #[derive(Debug, Default)]
-pub(crate) struct RefusalLimit {
+pub(crate) struct LineLimit {
     minute: u64,
     written: u32,
     suppressed: u64,
 }
 
-impl RefusalLimit {
-    /// 지금(`now` 유닉스 초) 거절 줄 하나를 적어도 되는가. 창이 바뀌었고 앞 창에서 넘친 것이 있으면
-    /// 그 수를 함께 돌려준다(한 줄로 남기라는 뜻).
-    pub(crate) fn admit(&mut self, now: u64) -> (bool, Option<u64>) {
+/// 한 종류의 줄에 거는 속도 제한 — 상한 · 넘친 것을 알리는 글과 함께 묶은 것. 파일과 화면(표준 오류)이
+/// 각각 하나씩 가진다(화면만 켜 둔 실행에서도 터미널 · 서비스 로그가 넘치지 않게).
+#[derive(Debug)]
+pub(crate) struct Limited {
+    state: std::sync::Mutex<LineLimit>,
+    max: u32,
+    what: &'static str,
+}
+
+impl Limited {
+    pub(crate) const fn refusals() -> Self {
+        Self::new(REFUSALS_PER_MINUTE, "refusals")
+    }
+
+    pub(crate) const fn paths() -> Self {
+        Self::new(PATH_LINES_PER_MINUTE, "path lines")
+    }
+
+    const fn new(max: u32, what: &'static str) -> Self {
+        Self {
+            state: std::sync::Mutex::new(LineLimit {
+                minute: 0,
+                written: 0,
+                suppressed: 0,
+            }),
+            max,
+            what,
+        }
+    }
+
+    /// 지금 줄 하나를 적어도 되는가 + 앞 창에서 넘친 것이 있으면 그것을 알리는 줄.
+    pub(crate) fn admit(&self, now: u64) -> (bool, Option<String>) {
+        // 잠금이 깨졌어도(다른 스레드의 패닉) 기록은 이어 간다.
+        let (write, carried) = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .admit(now, self.max);
+        let note =
+            carried.map(|count| format!("{} suppressed count={count} (rate limit)", self.what));
+        (write, note)
+    }
+}
+
+impl LineLimit {
+    /// 지금(`now` 유닉스 초) 줄 하나를 적어도 되는가(1분에 `max`줄). 창이 바뀌었고 앞 창에서 넘친 것이
+    /// 있으면 그 수를 함께 돌려준다(한 줄로 남기라는 뜻).
+    pub(crate) fn admit(&mut self, now: u64, max: u32) -> (bool, Option<u64>) {
         let mut carried = None;
         if now / 60 != self.minute {
             self.minute = now / 60;
@@ -81,7 +130,7 @@ impl RefusalLimit {
             carried = (self.suppressed > 0).then_some(self.suppressed);
             self.suppressed = 0;
         }
-        if self.written < REFUSALS_PER_MINUTE {
+        if self.written < max {
             self.written += 1;
             (true, carried)
         } else {
@@ -104,7 +153,8 @@ pub(crate) struct AuditFile {
     max_bytes: u64,
     /// 쓰기에 실패한 상태 — 경고는 실패가 시작될 때 한 번만 낸다.
     failed: AtomicBool,
-    refusals: std::sync::Mutex<RefusalLimit>,
+    refusals: Limited,
+    paths: Limited,
 }
 
 impl AuditFile {
@@ -113,7 +163,8 @@ impl AuditFile {
             path,
             max_bytes,
             failed: AtomicBool::new(false),
-            refusals: std::sync::Mutex::new(RefusalLimit::default()),
+            refusals: Limited::refusals(),
+            paths: Limited::paths(),
         }
     }
 
@@ -123,17 +174,18 @@ impl AuditFile {
     }
 
     fn append_refusal_at(&self, now: u64, line: &str) {
-        // 잠금이 깨졌어도(다른 스레드의 패닉) 기록은 이어 간다.
-        let (write, carried) = self
-            .refusals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .admit(now);
-        if let Some(count) = carried {
-            self.append_at(
-                now,
-                &format!("refusals suppressed count={count} (rate limit)"),
-            );
+        self.append_limited_at(&self.refusals, now, line);
+    }
+
+    /// 경로 줄을 덧붙인다 — 1분에 [`PATH_LINES_PER_MINUTE`]줄까지.
+    pub(crate) fn append_path(&self, line: &str) {
+        self.append_limited_at(&self.paths, nlink_core::acl::unix_now(), line);
+    }
+
+    fn append_limited_at(&self, limit: &Limited, now: u64, line: &str) {
+        let (write, note) = limit.admit(now);
+        if let Some(note) = note {
+            self.append_at(now, &note);
         }
         if write {
             self.append_at(now, line);
@@ -270,6 +322,19 @@ mod tests {
         );
         assert!(text.contains("refusals suppressed count=30 "), "{text}");
         assert!(text.contains("peer=Y"), "sessions are never rate-limited");
+        // 경로 줄은 창이 따로다 — 거절이 몰린 분에도 적히고, 제 상한을 넘으면 세어 두었다가 알린다.
+        for _ in 0..PATH_LINES_PER_MINUTE + 5 {
+            flood.append_limited_at(&flood.paths, 600, "path direct peer=Z");
+        }
+        flood.append_limited_at(&flood.paths, 660, "path ended peer=Z reason=DirectLost");
+        let text = fs::read_to_string(dir.join("flood.log")).expect("read");
+        assert_eq!(
+            text.matches("path direct").count(),
+            PATH_LINES_PER_MINUTE as usize,
+            "{text}"
+        );
+        assert!(text.contains("path lines suppressed count=5 "), "{text}");
+        assert!(text.contains("path ended peer=Z"), "{text}");
         // 넘길 수 없으면(.1 자리에 폴더가 있다) 같은 파일에 이어 쓴다 — 줄을 잃지 않는다.
         fs::remove_file(dir.join("audit.log.1")).expect("remove rolled file");
         fs::create_dir(dir.join("audit.log.1")).expect("block the roll");
