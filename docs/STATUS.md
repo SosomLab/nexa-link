@@ -12,7 +12,7 @@
 - **망 흉내 실측**(왕복 50ms · 50 Mbps · `scripts/netem.sh`): 처리량 35 Mbps · 대량 전송 중 작은 왕복 초과분 +1.5ms(기본 BBR — CUBIC이면 46 Mbps · +38ms) · 손실에 민감하다: 0.1% 23 · 0.3% 9 · 1% 4~5 Mbps(원인 = 전송의 BBRv3 고정 문턱 · 설정으로 못 푼다 · A-18 미채택 · [journal §31](journal/2026-12-24.md)).
 - **가장 큰 미해결** = ① 실제 릴레이 서버(운영 주체 · 주소 · 공인 인증서)와 서로 다른 NAT 뒤 2대 실측(R-1~R-8) — 코드로 더 줄일 수 없는 불확실성이 여기 몰려 있다 ② **사용자 결정 대기** — 릴레이 구성에서 UDP를 살릴지(`udp.direct_guard` 기본 `strict` → `selected` · [10 §2](10-decision-record.md)) ③ 시스템 서비스의 재부팅 뒤 로그인 전 접속 확인(실제 PC 필요 · 등록과 기동은 3-OS CI로 확인) · Windows 제어 통로(T-34 — 이름 있는 파이프의 권한을 `unsafe` 없이 정할 수 없어 설계 결정 필요).
 - **구조**: `nlink-core` · `nlink-agent` · `nlink-iroh` · **`nlink-plat`**(12-24 분리 — OS 결합: 홈 폴더 · 권한 · 제어 통로 · 신호 · 자동 시작) · `nexa-link`(bin). **OS 분기는 `nlink-plat`에만 둔다** — 게이트가 Windows · Linux 대상으로 교차 분석하는 범위가 거기까지다([journal §38~§39](journal/2026-12-24.md)).
-- **설치본**(T-40 · 첫 조각): `.deb` · `.pkg` · zip + `install.cmd` — 설치하면 시스템 서비스가 등록 · 기동된다. Linux · Windows는 CI 러너에 실제 설치해 확인(`9a4e02a`) · macOS는 러너 대기로 아직 미확인 · 서명 없음.
+- **설치본**(T-40 · 첫 조각): `.deb` · `.pkg` · zip + `install.cmd` — 설치하면 시스템 서비스가 등록 · 기동된다. 3-OS 모두 CI 러너에 실제 설치해 확인(Linux · Windows `9a4e02a` · macOS `066cefa`) · 서명 없음.
 - **다음 후보**([TODO](TODO.md)): 네트워크 제한 대응 0단 — 감지 · 설명(T-43 · DR-19) → GUI의 전제를 CLI로(T-46 · DR-18) → 실제 PC에서 재부팅 뒤 접속 확인(R-2와 함께) → 제어 통로의 Windows 이름 있는 파이프(권한을 `unsafe` 없이 정할 수 없어 설계 결정 필요 — [journal §45](journal/2026-12-24.md)) → 손실 복구(실제 망 실측 뒤).
 - **확인 남음**: CI는 **작업별 결론**으로 본다(12-24 새벽 Windows가 네 커밋 동안 빨강이었다 — `1b6d1ae`에서 3-OS 초록 복구 · macOS 러너는 대기/취소가 잦다) · systemd 유닛 · `schtasks` 줄의 실제 등록(문법만 확인).
 - 확정 대기(기술 스택 · 자체 화면 프로토콜 · 예산 수치)는 [10 §2](10-decision-record.md) — 권장안으로 진행 중([15 §9](15-dev-methodology.md)). 권한 설정 제안본은 사용자 적용 대기.
