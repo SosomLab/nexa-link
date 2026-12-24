@@ -109,6 +109,11 @@ fn schtasks_system(exe: &str, args: &[String]) -> String {
     format!(
         "REM System service (boot-time task): starts when Windows starts, before anyone logs on.\r\n\
 REM Run these in an elevated Command Prompt (cmd.exe as administrator, not PowerShell):\r\n\
+REM 1) the device-wide settings folder, readable by SYSTEM and Administrators only (it holds the device key;\r\n\
+REM    folders under ProgramData are readable by every local user unless this is done):\r\n\
+if not exist \"%ProgramData%\\nexa-link\" mkdir \"%ProgramData%\\nexa-link\"\r\n\
+icacls \"%ProgramData%\\nexa-link\" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F\r\n\
+REM 2) the boot-time task and the firewall rule:\r\n\
 schtasks /Create /TN \"Nexa Link (system)\" /SC ONSTART /RU SYSTEM /RL HIGHEST /F /TR \"{command}\"\r\n\
 netsh advfirewall firewall add rule name=\"Nexa Link\" dir=in action=allow protocol=UDP program={program}\r\n\
 REM Start now:  schtasks /Run /TN \"Nexa Link (system)\"\r\n\
@@ -278,6 +283,12 @@ mod tests {
             &sys(&["--system"]),
         );
         assert!(text.contains("/SC ONSTART /RU SYSTEM"));
+        // 신원 키가 든 폴더를 SYSTEM · 관리자만 읽게 좁히는 줄이 작업 등록보다 앞에 있다.
+        let (acl, task) = (
+            text.find("icacls \"%ProgramData%\\nexa-link\" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F\r\n"),
+            text.find("schtasks /Create"),
+        );
+        assert!(acl.is_some() && acl < task, "{text}");
         assert!(text.contains(
             "/TR \"\\\"C:\\Program Files\\Nexa Link\\nexa-link.exe\\\" expose \\\"--system\\\"\"\r\n"
         ));

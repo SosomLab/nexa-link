@@ -33,3 +33,10 @@ jobs:
       - name: system service (linux)
         if: runner.os == 'Linux'
         run: NLINK_CI_SYSTEM=1 bash scripts/system-service-linux.sh
+      - name: system service (macos)
+        if: runner.os == 'macOS'
+        run: NLINK_CI_SYSTEM=1 bash scripts/system-service-macos.sh
+      - name: system service (windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: NLINK_CI_SYSTEM=1 bash scripts/system-service-windows.sh
