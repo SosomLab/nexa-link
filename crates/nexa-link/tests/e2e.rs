@@ -342,6 +342,29 @@ fn connect_failure_says_why() {
     assert!(err.contains("'net.relay'"), "{err}");
 }
 
+/// 방금 복사한 실행 파일을 돌린다 — "Text file busy"면 잠깐 쉬고 다시 한다.
+///
+/// 시험은 한 프로세스에서 나란히 돈다: 복사하느라 실행 파일을 쓰기로 열어 둔 순간 다른 시험이 자식을
+/// 띄우면, 그 자식이 exec 전까지 쓰기 fd를 물려받아 우리 exec가 ETXTBSY로 거절된다(Linux CI에서 가끔).
+/// 제품이 아니라 시험의 사정이라 여기서만 다시 한다. 다른 오류는 그대로 실패한다.
+trait OutputWhenNotBusy {
+    fn output_when_not_busy(&mut self) -> std::process::Output;
+}
+
+impl OutputWhenNotBusy for Command {
+    fn output_when_not_busy(&mut self) -> std::process::Output {
+        for _ in 0..40 {
+            match self.output() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                other => return other.expect("run the copied program"),
+            }
+        }
+        panic!("the copied program stayed busy for 2 seconds");
+    }
+}
+
 /// 포터블: 실행 파일 옆에 `nexa-link-data` 폴더가 있으면 신원이 거기에 생기고 사용자 폴더는 건드리지 않는다.
 /// 폴더가 없으면 전처럼 사용자 폴더를 쓴다(여기서는 가짜 사용자 폴더 — 실제 폴더를 건드리지 않는다).
 #[test]
@@ -359,8 +382,7 @@ fn a_data_folder_beside_the_program_makes_it_portable() {
             .env("HOME", &user)
             .env("APPDATA", &user)
             .env("XDG_CONFIG_HOME", user.join(".config"))
-            .output()
-            .expect("run id");
+            .output_when_not_busy();
         assert!(
             out.status.success(),
             "id failed: {}",
@@ -409,8 +431,7 @@ fn a_data_folder_beside_the_program_makes_it_portable() {
             .env_remove("NLINK_HOME")
             .env("HOME", &user)
             .env("XDG_CONFIG_HOME", user.join(".config"))
-            .output()
-            .expect("run id by link");
+            .output_when_not_busy();
         assert_eq!(String::from_utf8_lossy(&out.stdout), portable_id);
         assert_eq!(count_files(&links.join("nexa-link-data")), 0);
     }
