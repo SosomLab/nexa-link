@@ -146,7 +146,7 @@ core의 순수 판정 함수가 `(정책, 경로 상태, 경과 시간)`에서 *
 | 제한 | 감지 | 사용자에게 보이는 설명 | iroh가 이미 주는 것 | 우리가 만들 것(설정 키) | 단 |
 | --- | --- | --- | --- | --- | --- |
 | UDP 전면 차단 | 릴레이에는 붙었는데(TCP) 주소 발견 탐침(QAD · UDP)은 전부 실패 | "이 망은 UDP를 막는다. 직접 연결은 안 된다" + 켤 수 있는 키 | 진단 보고의 `udp_v4` · `udp_v6` · `has_udp()` · 릴레이는 WebSocket(TCP)이라 UDP 없이도 붙는다 | 진단 0단 · 데이터는 **`path.policy`** = `limited`의 실행부 | 0 · 2 |
-| 나가는 포트가 80/443만 | 릴레이(443)는 붙고 QAD(기본 UDP 7842)만 실패 — UDP 443이 열렸는지는 따로 재야 안다 | "UDP 7842가 막혔다. UDP 전체가 막혔는지는 확인하지 못했다" | 릴레이 TCP 포트는 URL이 정한다 · QAD 포트는 릴레이마다 지정(`RelayQuicConfig::new`) | `net.relay_quic_port`(443으로 옮긴 릴레이용) · 대상 측을 UDP 443에 묶기 = **`net.bind`** + 공유기 설정 | 1 · 2 |
+| 나가는 포트가 80/443만 | 릴레이(443)는 붙고 QAD(기본 UDP 7842)만 실패 — UDP 443이 열렸는지는 따로 재야 안다 | "UDP 7842가 막혔다. UDP 전체가 막혔는지는 확인하지 못했다" | 릴레이 TCP 포트는 URL이 정한다 · QAD 포트는 릴레이마다 지정(`RelayQuicConfig::new`) | `net.relay_quic_port`(443으로 옮긴 릴레이용 · 묻지 않게 끄면 QAD 없는 릴레이에서 3초 대기도 없앤다 — journal §76) · 대상 측을 UDP 443에 묶기 = **`net.bind`** + 공유기 설정 | 1 · 2 |
 | HTTPS만 · TLS 가로채기 | 릴레이 TLS 인증서 검증 실패(TCP는 됨) | "이 망이 HTTPS를 열어 본다. 회사 인증서를 믿게 설정해야 릴레이에 붙는다" | 기본은 내장 루트 인증서만 믿는다 · `CaTlsConfig::custom_roots` · OS 저장소는 기능 플래그 `platform-verifier` | `net.relay_ca`(내장 · OS · 파일). 터널 내용은 종단 간 암호화라 가로채기 장비가 못 보지만 **릴레이 토큰은 보인다** — 경고에 넣는다 | 3 |
 | HTTP 프록시 경유 필수 | 릴레이 직접 접속 실패 + 프록시 환경 변수가 있음 · 프록시 응답 407 | "프록시를 거쳐야 하는 망이다. `net.proxy`를 설정하라" | `proxy_url` · `proxy_from_env`(HTTP `CONNECT` · Basic 인증). **부르지 않으면 환경 변수를 무시한다**(지금 우리가 그렇다) · 릴레이와 HTTPS 탐침에만 걸리고 QUIC에는 안 걸린다 · SOCKS · NTLM 처리 코드는 없다 | `net.proxy`(빈 값 · `env` · URL — 암호가 들 수 있어 토큰처럼 감춘다) | 3 |
 | DPI가 QUIC만 막음 | QAD도 QUIC이라 "UDP 차단"과 **구분되지 않는다** | UDP 차단과 같은 설명 + "QUIC만 막혔을 수 있다" | 구분 수단 없음 · QUIC 위장 기능은 찾지 못했다 | 우회는 UDP 차단과 같다(2 · 3단). 평문 UDP 탐침은 답해 줄 서버가 따로 있어야 해 보류 | 0 · 2 |
@@ -170,7 +170,7 @@ core의 순수 판정 함수가 `(정책, 경로 상태, 경과 시간)`에서 *
 | 대역 상한 | 경로 통계의 대역 추정이 평평하고 왕복이 늘어남 | "이 경로는 약 N Mbps다" | 경로별 `rtt` · `cwnd` · `bandwidth_estimate` · 손실 수 | **`quic.congestion`** = `bbr`(기본 · 대기열을 짧게) · 회선을 다 쓰지 않게 `quic.max_send_bytes_per_sec` | 4 |
 | UDP만 느리게(쓰로틀) | 직접 경로의 처리량이 같은 망의 TCP보다 크게 낮음 — 비교 측정이 따로 필요 | "이 망은 UDP를 늦춘다" | 탐침 종류별 지연(HTTPS · QAD)만 준다 — 처리량 비교는 없다 | 진단의 선택 항목(대량을 보내므로 사용자가 요청할 때만) · 상한을 쓰로틀 아래로 · `limited`가 더 빠른지는 [실측 필요] | 4 |
 | 높은 손실 · 지연 · 지터 | 일정 시간의 손실률 · 왕복 변화 | "손실 N% · 왕복 N ms — 화면이 끊길 수 있다" | 경로 통계(누적치 — 구간 값은 우리가 뺀다) | **`quic.congestion`** · **`quic.stream_window_bytes`** · **`udp.send_buffer_bytes`** · 손실 복구는 원장 A-8 · A-18 | 4 |
-| 작은 MTU | 현재 MTU가 1200에 머묾 · 블랙홀 감지 수가 늘어남 | "큰 패킷이 지나지 못한다. RDP의 UDP는 꺼지고 TCP로 돈다" | MTU 탐색(기본 켬 · 상한 1452) · `current_mtu` · `black_holes_detected` · 하한은 1200(QUIC의 최소) | **`net.initial_mtu`** · `net.max_mtu`(탐색 상한). UDP 페이로드 1200이 안 지나는 망은 직접 경로 불가 → `limited` | 4 |
+| 작은 MTU | 현재 MTU가 1200에 머묾 · 블랙홀 감지 수가 늘어남 | "큰 패킷이 지나지 못한다. RDP의 UDP는 꺼지고 TCP로 돈다" | MTU 탐색(기본 켬 · 상한 1452) · `current_mtu` · `black_holes_detected` · 하한은 1200(QUIC의 최소) | **`net.initial_mtu`**(느리면 1200 · 탐색 상한 `net.max_mtu`는 측정 결과 불필요 · journal §77). UDP 페이로드 1200이 안 지나는 망은 직접 경로 불가 → `limited` | 4 |
 | 종량제 회선 | OS가 알려 주는 회선 성격(전송은 모른다) | "종량제 회선이다. 유휴 유지 신호가 하루 약 N MB를 쓴다" | 유지 신호 5초 — 경로별 주기는 **더 길게 할 수 없다**(5초 초과 값은 무시) | `net.metered`(포트 매핑 · 처리량 진단을 하지 않고 `quic.max_send_bytes_per_sec`를 적용) · 유휴 연결을 닫아 두기 = 원장 A-9 · A-11 | 4 |
 
 **점증 순서** — 0 → 1 → 2 → 3은 차례로 연다. 4단은 측정 흐름이 이미 있어 항목별로 앞당길 수 있다. 끝 조건의 "한 PC"는 외부 망 없이 도는 시험이다.
@@ -181,7 +181,7 @@ core의 순수 판정 함수가 `(정책, 경로 상태, 경과 시간)`에서 *
 | **1 서버를 안 거치는 수단** | `net.external_addr`(✅ 12-25 구현 · 실제 직접 경로는 미확인) → `net.port_mapping` → `net.relay_quic_port` → `path.punch_rounds` 차례(의존이 안 느는 것부터) | 키마다 시험 1개: 광고 주소에 들어가는가 · 끄면 매핑 요청이 0인가 · 켠 빌드의 크기와 유휴 메모리가 예산 안인가 · 실제 공유기는 R-3에서 켬/끔 성립률 비교 | M4 ~ M5 |
 | **2 `limited`** | `path.policy = limited`의 실행부 · 상한 `path.limited_bytes_per_sec` · 릴레이 서버 쪽 상한과 이중 잠금 · 상태에 "릴레이 경유 중" 표시 | 한 PC: 0단과 같은 구성에서 왕복이 되고 처리량이 상한 ±10% · 직접 경로가 생기면 릴레이 바이트가 멈춤 · `direct-only`는 여전히 0 · 한쪽만 `limited`면 이유를 알리고 끝남 | M6(T-37) |
 | **3 HTTPS · 프록시 위** | 새 전송이 아니라 2단의 릴레이 연결을 제한된 망에서 붙게 하기 — `net.proxy` · `net.relay_ca` | 한 PC: 시험용 `CONNECT` 프록시(인증 있음 · 없음 · 407)와 자체 루트 인증서로 2단 시험이 그대로 통과 · 프록시 암호가 로그 · `config` 출력에 없음 | M6 ~ M7 |
-| **4 QoS 적응** | `quic.max_send_bytes_per_sec` · `net.max_mtu` · `net.metered` · 진단에 경로 품질 항목 | `scripts/netem.sh --mbps · --loss-pct · --delay-ms · --jitter-ms · --queue-ms`로 켜기 전후 비교(`busy_over_path_us` · `mbps`) → 원장 규칙으로 채택 | M4(원장) · 나머지 M6 뒤 |
+| **4 QoS 적응** | `quic.max_send_bytes_per_sec` · `net.metered` · 진단에 경로 품질 항목 | `scripts/netem.sh --mbps · --loss-pct · --delay-ms · --jitter-ms · --queue-ms · --mtu`로 켜기 전후 비교(`busy_over_path_us` · `mbps`) → 원장 규칙으로 채택 | M4(원장) · 나머지 M6 뒤 |
 
 0단이 내는 모양(안 · 값은 예시) — 사실과 추정을 가르고, 모르는 것은 `unknown`으로 적고, 켤 키를 하나만 권한다:
 ```text
