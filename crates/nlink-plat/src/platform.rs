@@ -199,6 +199,97 @@ const CONTROL_ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_mi
 
 const AGENT_LOCK_FILE: &str = "agent.lock";
 
+/// 연결 파일을 따라가지 않고 · 막히지 않게 여는 플래그(`O_NOFOLLOW | O_NONBLOCK`). 값은 OS · CPU마다
+/// 다르다 — 아는 조합만 적고, 모르는 조합은 0(플래그 없이 열고 연 뒤의 검사에만 기댄다).
+#[cfg(target_os = "macos")]
+const OPEN_NOFOLLOW_NONBLOCK: i32 = 0x0100 | 0x0004;
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86")))]
+const OPEN_NOFOLLOW_NONBLOCK: i32 = 0o400_000 | 0o4_000;
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const OPEN_NOFOLLOW_NONBLOCK: i32 = 0o100_000 | 0o4_000;
+#[cfg(all(
+    unix,
+    not(target_os = "macos"),
+    not(all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "arm"
+        )
+    ))
+))]
+const OPEN_NOFOLLOW_NONBLOCK: i32 = 0;
+
+/// 잠금 파일을 연다(없으면 만든다 · 내용은 쓰지 않는다).
+///
+/// 관리자(root)가 **서비스 계정의 홈**에서 부르기도 하는 자리다(`--system stop` · `allow`). 서비스
+/// 계정이 이 이름에 무엇을 심어 두었든 root가 딴 일을 하게 되면 안 된다:
+/// - 연결 파일(symlink)이면 따라가지 않는다 — 따라가면 root가 임의 경로에 빈 파일을 만든다.
+/// - 이름 있는 파이프(FIFO) 같은 것이면 여는 데서 멈추지 않고(O_NONBLOCK), 일반 파일이 아니면 거절한다.
+/// - 다른 이름이 더 붙은 파일(하드 링크)이면 거절한다 — 소유권을 넘기면 그 딴 이름의 파일이 넘어간다.
+/// - 소유권은 경로가 아니라 **연 파일**로 넘긴다(연 뒤에 이름이 바뀌어도 딴 파일을 건드리지 않는다).
+#[cfg(unix)]
+fn open_lock_file(path: &Path, mode: u32) -> io::Result<fs::File> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let refused = |what: &str| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} {what}; remove it and try again", path.display()),
+        )
+    };
+    // 플래그를 모르는 조합에서도 흔한 경우는 막는다(여는 순간과의 틈은 남는다).
+    if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(refused("is a link, not a lock file"));
+    }
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(mode)
+        .custom_flags(OPEN_NOFOLLOW_NONBLOCK)
+        .open(path)
+        .map_err(|e| {
+            // 연결 파일을 따라가지 않아 생긴 오류(ELOOP) · 읽는 쪽 없는 파이프를 쓰기로 열 때의 오류(ENXIO)를
+            // 알아볼 수 있는 글로 바꾼다.
+            match fs::symlink_metadata(path) {
+                Ok(m) if m.file_type().is_symlink() => refused("is a link, not a lock file"),
+                Ok(m) if !m.file_type().is_file() => refused("is not a regular file"),
+                _ => e,
+            }
+        })?;
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(refused("is not a regular file"));
+    }
+    if meta.nlink() != 1 {
+        return Err(refused("has another name (hard link)"));
+    }
+    // 관리자가 먼저 만든 잠금 파일을 서비스 계정이 열지 못하는 일이 없게 — 폴더 주인에게 넘긴다.
+    if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let folder = fs::metadata(folder)?;
+        if (folder.uid(), folder.gid()) != (meta.uid(), meta.gid()) {
+            match std::os::unix::fs::fchown(&file, Some(folder.uid()), Some(folder.gid())) {
+                Err(e) if e.kind() != io::ErrorKind::PermissionDenied => return Err(e),
+                _ => {}
+            }
+        }
+    }
+    Ok(file)
+}
+
+/// Windows는 새 파일이 폴더의 권한을 물려받고, 연결 파일을 만들려면 보통 관리자 권한이 필요하다
+/// (개발자 모드에서는 아니다 — 여기서는 따로 막지 않는다).
+#[cfg(not(unix))]
+fn open_lock_file(path: &Path, _mode: u32) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+}
+
 /// 허용 목록을 고치는 동안 쥐는 잠금(파일 `allow.lock`). 놓으면(버리면) 풀린다.
 #[derive(Debug)]
 pub struct EditLock {
@@ -221,18 +312,8 @@ const EDIT_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(50)
 /// 홈 폴더가 아직 없으면 만든다(처음 쓰는 홈에서 `allow`부터 하는 경우).
 pub fn edit_lock(home: &Path, patient: bool) -> io::Result<EditLock> {
     create_private_dir(home)?;
-    let path = home.join(EDIT_LOCK_FILE);
-    let mut options = fs::OpenOptions::new();
-    options.create(true).truncate(false).write(true);
     // 본인만 열 수 있게 — 읽기로만 열어도 잠금을 쥘 수 있어서, 남이 열 수 있으면 수정(회수)을 막을 수 있다.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let file = options.open(&path)?;
-    // 관리자가 먼저 만든 잠금 파일을 서비스 계정이 열지 못하는 일이 없게.
-    hand_to_folder_owner(&path)?;
+    let file = open_lock_file(&home.join(EDIT_LOCK_FILE), 0o600)?;
     let mut tries = 0;
     loop {
         match file.try_lock() {
@@ -261,13 +342,7 @@ pub struct AgentLock {
 
 /// 에이전트 잠금을 잡는다. 이미 다른 프로세스가 쥐고 있으면 기다리지 않고 `AddrInUse`.
 pub fn agent_lock(home: &Path) -> io::Result<AgentLock> {
-    let file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(home.join(AGENT_LOCK_FILE))?;
-    // 관리자의 `stop`이 먼저 만든 잠금 파일을 서비스가 열지 못하는 일이 없게.
-    hand_to_folder_owner(&home.join(AGENT_LOCK_FILE))?;
+    let file = open_lock_file(&home.join(AGENT_LOCK_FILE), 0o644)?;
     match file.try_lock() {
         Ok(()) => Ok(AgentLock { _file: file }),
         Err(fs::TryLockError::WouldBlock) => Err(io::Error::new(
@@ -638,6 +713,82 @@ mod guard_tests {
 #[cfg(test)]
 mod edit_lock_tests {
     use super::edit_lock;
+
+    /// 플래그 자체를 본다: 사전 검사 없이 그 플래그만으로 연결 파일을 열면 따라가지 않고 실패한다
+    /// (값이 틀리면 조용히 따라갈 수 있다 — 여는 순간의 틈을 막는 것은 이 플래그뿐이다).
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn the_open_flags_really_refuse_links() {
+        use std::os::unix::fs::OpenOptionsExt;
+        assert_ne!(
+            super::OPEN_NOFOLLOW_NONBLOCK,
+            0,
+            "this target needs its own flag values"
+        );
+        let dir = std::env::temp_dir().join(format!("nlink-nofollow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let (target, link) = (dir.join("target"), dir.join("link"));
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        let opened = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .custom_flags(super::OPEN_NOFOLLOW_NONBLOCK)
+            .open(&link);
+        assert!(opened.is_err(), "the link was followed");
+        assert!(
+            !target.exists(),
+            "the link was followed far enough to create its target"
+        );
+        // 같은 플래그로 보통 파일은 열린다(틀린 값이 딴 뜻의 플래그가 되어 막지 않는다).
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .custom_flags(super::OPEN_NOFOLLOW_NONBLOCK)
+            .open(dir.join("plain"))
+            .expect("a plain file opens");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 잠금 파일 자리에 심어 둔 것(연결 파일 · 다른 이름이 붙은 파일 · 파이프)에 말려들지 않는다.
+    #[cfg(unix)]
+    #[test]
+    fn planted_lock_files_are_refused_without_touching_anything_else() {
+        let dir = std::env::temp_dir().join(format!("nlink-planted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let home = dir.join("home");
+        super::create_private_dir(&home).expect("mkdir");
+        // 연결 파일: 따라가면 가리키는 곳에 빈 파일이 생긴다 — 생기지 않아야 한다.
+        let target = dir.join("made-by-following-the-link");
+        std::os::unix::fs::symlink(&target, home.join("allow.lock")).expect("symlink");
+        std::os::unix::fs::symlink(&target, home.join("agent.lock")).expect("symlink");
+        assert!(edit_lock(&home, false).is_err());
+        assert!(super::agent_lock(&home).is_err());
+        assert!(!target.exists(), "the link must not be followed");
+        // 다른 이름이 붙은 파일(하드 링크): 소유권이 딴 이름으로 넘어가지 않게 거절한다.
+        std::fs::remove_file(home.join("allow.lock")).expect("rm");
+        std::fs::write(dir.join("victim"), "keep").expect("write");
+        std::fs::hard_link(dir.join("victim"), home.join("allow.lock")).expect("hard link");
+        let err = edit_lock(&home, false).expect_err("hard link");
+        assert!(err.to_string().contains("another name"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("victim")).expect("read"),
+            "keep"
+        );
+        // 이름 있는 파이프: 멈추지 않고 거절한다(도구가 없으면 이 부분은 건너뛴다).
+        std::fs::remove_file(home.join("allow.lock")).expect("rm");
+        let made = std::process::Command::new("mkfifo")
+            .arg(home.join("allow.lock"))
+            .status()
+            .is_ok_and(|s| s.success());
+        if made {
+            let err = edit_lock(&home, false).expect_err("fifo");
+            assert!(err.to_string().contains("not a regular file"), "{err}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn only_one_editor_holds_the_allow_list_at_a_time() {
