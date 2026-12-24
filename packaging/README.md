@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | Linux | `linux/build-deb.sh`(+ `postinst` · `prerm` · `postrm`) | `nexa-link_<버전>_<arch>.deb` | `/usr/bin/nexa-link` · systemd 시스템 유닛 등록 + 기동 |
 | macOS | `macos/build-pkg.sh`(+ `scripts/preinstall` · `postinstall` · `uninstall.sh`) | `nexa-link-<버전>-macos-<arch>.pkg` | `/usr/local/bin/nexa-link` · LaunchDaemon 등록 + 기동 |
-| Windows | `windows/build-zip.sh`(+ `install.cmd` · `uninstall.cmd`) | `nexa-link-<버전>-windows-x64.zip` | `%ProgramFiles%\Nexa Link` · 부팅 작업 + 방화벽 규칙 + 공용 폴더 권한 |
+| Windows | `windows/build-zip.sh`(+ `install.cmd` · `uninstall.cmd`) | `nexa-link-<버전>-windows-<x64|arm64>.zip`(arm64는 CI 실험 작업 — 지원 대상 아님) | `%ProgramFiles%\Nexa Link` · 부팅 작업 + 방화벽 규칙 + 공용 폴더 권한 |
 
 규칙:
 
