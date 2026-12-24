@@ -73,7 +73,7 @@
 | T-37 | P2 | 대 | T-11 · T-14 | M6 `limited` 모드(속도 제한 릴레이) · 릴레이 전용 경로 옵션(DR-4) | ☐ |
 | T-38 | P0 | 소 | T-36 | M6 보호의 기본선은 끌 수 없음을 시험으로 고정 | ✅ 12-24 `nlink-agent/tests/baseline.rs` 4개([journal §20](journal/2026-12-24.md)) · M6 옵션이 늘 때마다 목록 검토 |
 | T-39 | P1 | 중 | T-18 | M7 릴레이 운영 문서 · 릴레이 접근 토큰 · 터널 전용 안내 | 🚧 12-24 문서 = [19](19-relay-operations.md) · 토큰 = `net.relay_token`([journal §25](journal/2026-12-24.md)) · 릴레이 표기 = `relay-id` · 남은 것 = 실제 기동 확인(19 §7) |
-| T-40 | P1 | 대 | T-33 | M7 패키징(설치본) · 릴리스 파이프라인(태그 · 공개 릴리스는 별도 승인) | ☐ |
+| T-40 | P1 | 대 | T-33 | M7 패키징(설치본) · 릴리스 파이프라인(태그 · 공개 릴리스는 별도 승인) | 🚧 12-24 설치본 첫 조각 — `.deb` · `.pkg` · zip + `install.cmd`가 시스템 서비스 등록까지(`packaging/`) · **Linux · Windows는 CI 러너에 실제 설치해 확인**(`9a4e02a`) · macOS는 러너 대기로 미확인. 남은 것 = 서명 · 공증 · rpm · 릴리스 워크플로(태그 정책 결정 대기) |
 | T-41 | P2 | 대 | — | M8 UI(nexa-ui 트레이) · 관리 서버 · 자체 화면 기능(확정 대기 — [10 §2](10-decision-record.md)) — 별도 계획 | ☐ |
 | T-42 | P1 | 중 | — | 게이트의 틈 — 실행 파일 크레이트의 Windows 분기를 로컬에서 못 본다: OS 결합 층(`platform` · `autostart` · 홈 경로)을 `iroh` 없는 크레이트로 떼어 교차 clippy 대상에 넣기 | ✅ 12-24 `nlink-plat` 분리 · `CROSS_PKGS`에 추가([journal §39](journal/2026-12-24.md)) |
 | T-43 | P1 | 중 | — | 네트워크 제한 대응 **0단 감지 · 설명**([01 §4-5](01-architecture.md) · DR-19): 어댑터의 묶기 오류 까닭 보존 → core에 관측값(`NetFacts`) + 판정 순수 함수(MC/DC 시험) → `nexa-link doctor` · `connect` 실패 때 원인 한 줄 + 켤 키 이름. iroh `net_report()`는 불안정 기능 뒤 — 예외 여부는 결정 대기([10 §2](10-decision-record.md)) · 그 전에는 안정 API(릴레이 상태 · 주소 · 경로)만으로 | ☐ |
