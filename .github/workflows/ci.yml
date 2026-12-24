@@ -40,3 +40,33 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: NLINK_CI_SYSTEM=1 bash scripts/system-service-windows.sh
+      # 설치본: 만들고 → 러너에 실제로 설치(서비스 등록 · 기동은 설치본이 한다) → 터널 왕복 → 제거 → 잔여 0.
+      - name: package (linux deb)
+        if: runner.os == 'Linux'
+        run: |
+          PKG="$(bash packaging/linux/build-deb.sh | tee /dev/stderr | sed -n 's/^★ PACKAGE OK //p')"
+          test -n "$PKG"
+          NLINK_CI_SYSTEM=1 NLINK_PKG="$PKG" bash scripts/system-service-linux.sh
+      - name: package (macos pkg)
+        if: runner.os == 'macOS'
+        run: |
+          PKG="$(bash packaging/macos/build-pkg.sh | tee /dev/stderr | sed -n 's/^★ PACKAGE OK //p')"
+          test -n "$PKG"
+          NLINK_CI_SYSTEM=1 NLINK_PKG="$PKG" bash scripts/system-service-macos.sh
+      - name: package (windows zip)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          PKG="$(bash packaging/windows/build-zip.sh | tee /dev/stderr | sed -n 's/^★ PACKAGE OK //p')"
+          test -n "$PKG"
+          NLINK_CI_SYSTEM=1 NLINK_PKG="$PKG" bash scripts/system-service-windows.sh
+      - name: upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexa-link-${{ matrix.os }}
+          path: |
+            target/packaging/*.deb
+            target/packaging/*.pkg
+            target/packaging/*.zip
+          if-no-files-found: error
+          retention-days: 14

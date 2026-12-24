@@ -1,0 +1,16 @@
+#!/bin/sh
+# Registers and starts the system service. A fresh install enables it; an upgrade restarts it
+# only if it was running (an administrator who disabled the service keeps it disabled).
+set -e
+if [ "$1" = "configure" ] && [ -d /run/systemd/system ]; then
+  systemctl daemon-reload
+  if [ -z "$2" ]; then
+    systemctl enable --now nexa-link.service
+    echo "nexa-link: the system service is running. Nobody can connect until you allow a device:"
+    echo "  sudo nexa-link --system id"
+    echo "  sudo nexa-link --system allow <peer-id> <service>"
+  else
+    systemctl try-restart nexa-link.service
+  fi
+fi
+exit 0

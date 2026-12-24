@@ -1,0 +1,7 @@
+#!/bin/sh
+# Stops the service before its program is removed (not on upgrade: postinst restarts it).
+set -e
+if [ "$1" = "remove" ] && [ -d /run/systemd/system ]; then
+  systemctl disable --now nexa-link.service || true
+fi
+exit 0

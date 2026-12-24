@@ -402,9 +402,17 @@ pub(crate) fn ssh_config(
 }
 
 /// `autostart` — 로그인 때 `expose`를 띄우는 이 OS의 정의를 출력한다(아무것도 설치하지 않는다).
-pub(crate) fn autostart(common: &Common) -> Result<(), String> {
-    let exe =
-        std::env::current_exe().map_err(|e| format!("cannot find this program's path: {e}"))?;
+pub(crate) fn autostart(common: &Common, program: Option<&str>) -> Result<(), String> {
+    // 설치본을 만들 때는 "설치될 자리"를 적는다(`--program`) — 그 밖에는 지금 도는 이 프로그램.
+    let exe = match program {
+        Some(path) => std::path::PathBuf::from(path),
+        None => {
+            std::env::current_exe().map_err(|e| format!("cannot find this program's path: {e}"))?
+        }
+    };
+    if !exe.is_absolute() {
+        return Err("--program must be an absolute path".to_owned());
+    }
     let exe = exe
         .to_str()
         .ok_or("this program's path is not valid UTF-8")?;

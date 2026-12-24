@@ -31,7 +31,7 @@ Usage:
       (asks the running 'expose' of this home to shut down cleanly; prints 'stopped' once it is gone)
   nexa-link relay-id [<peer-id>]
       (prints a device ID in the form a relay server's allow list takes; this device when omitted)
-  nexa-link autostart [--system]
+  nexa-link autostart [--system] [--program <path>]
 
       (prints how to start 'expose' when you log in on this OS; it does not install anything)
 
@@ -64,8 +64,13 @@ pub(crate) enum Command {
     Smoke,
     Id(Common),
     Config(Common),
-    /// 로그인 때 `expose`를 띄우는 정의를 출력한다.
-    Autostart(Common),
+    /// 로그인 때(`--system`이면 부팅 때) `expose`를 띄우는 정의를 출력한다.
+    Autostart {
+        common: Common,
+        /// 정의에 적을 프로그램 경로(없으면 지금 도는 이 프로그램). 설치본을 만들 때 쓴다 —
+        /// 빌드 폴더의 프로그램으로 "설치될 자리"의 정의를 낸다.
+        program: Option<String>,
+    },
     /// 허용 목록 파일에 더한다.
     Allow {
         common: Common,
@@ -153,6 +158,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
     let mut common = Common::default();
     let mut allow_lines = String::new();
     let mut port = None;
+    let mut program = None;
     let mut addrs = Vec::new();
     let mut name = None;
     let mut rdp_file = None;
@@ -180,6 +186,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                     .ok_or("--allow needs <peer-id>=<service>[,...]")?;
                 allow_lines.push_str(&format!("allow {id} {services}\n"));
             }
+            "--program" => program = Some(value(arg, &mut it)?.to_owned()),
             "--port" => {
                 let v = value(arg, &mut it)?;
                 port = Some(
@@ -213,6 +220,9 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
             Ok(())
         }
     };
+    if program.is_some() && words.first() != Some(&"autostart") {
+        return Err("--program is an option of 'autostart' only".to_owned());
+    }
     if common.system && common.home.is_some() {
         return Err("--system and --home cannot be used together".to_owned());
     }
@@ -240,7 +250,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
         }
         ["autostart"] => {
             no_extra("autostart")?;
-            Ok(Command::Autostart(common))
+            Ok(Command::Autostart { common, program })
         }
         ["config"] => {
             only_for("config", "--allow", !allow_lines.is_empty())?;
@@ -624,8 +634,13 @@ mod tests {
     fn autostart_takes_only_common_options() {
         assert!(matches!(
             parse(&["autostart", "--home", "h"]),
-            Ok(Command::Autostart(_))
+            Ok(Command::Autostart { program: None, .. })
         ));
+        assert!(matches!(
+            parse(&["autostart", "--system", "--program", "/usr/bin/nexa-link"]),
+            Ok(Command::Autostart { program: Some(p), .. }) if p == "/usr/bin/nexa-link"
+        ));
+        assert!(parse(&["id", "--program", "/x"]).is_err());
         assert!(parse(&["autostart", "rdp"]).is_err());
         assert!(parse(&["autostart", "--port", "1"]).is_err());
     }

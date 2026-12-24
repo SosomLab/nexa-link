@@ -1,0 +1,11 @@
+#!/bin/sh
+# 'remove' keeps the device identity and allow list (/var/lib/nexa-link) so a reinstall is the same
+# device; 'purge' deletes them.
+set -e
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload || true
+fi
+if [ "$1" = "purge" ]; then
+  rm -rf /var/lib/nexa-link /var/lib/private/nexa-link
+fi
+exit 0

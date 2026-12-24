@@ -26,6 +26,15 @@ relay_test() {
   CARGO_TARGET_DIR=target/relay cargo clippy -p nlink-iroh --features relay-test --all-targets -- -D warnings || return 1
   CARGO_TARGET_DIR=target/relay cargo test -p nlink-iroh --features relay-test --test relay --quiet
 }
+# 이 OS의 설치본을 만든다(도구가 없으면 SKIP). 설치는 하지 않는다 — 실제 설치 검증은 CI 러너의 몫.
+package_host() {
+  case "$(uname -s)" in
+    Darwin) bash packaging/macos/build-pkg.sh ;;
+    Linux) bash packaging/linux/build-deb.sh ;;
+    MINGW*|MSYS*) bash packaging/windows/build-zip.sh ;;
+    *) return 99 ;;
+  esac
+}
 release_size() {
   cargo build --release -p nexa-link || return 1
   local f="target/release/nexa-link"
@@ -45,6 +54,7 @@ if [ "${LEVEL}" = full ]; then
   flow_step relay relay_test
   flow_step release-size release_size
   flow_step budget bash scripts/measure.sh
+  flow_step package package_host
   grep -h '^size ' "${FLOW_OUT}"/*-release-size.log >> "${FLOW_SUMMARY}" 2>/dev/null
 fi
 flow_end "${LEVEL}"

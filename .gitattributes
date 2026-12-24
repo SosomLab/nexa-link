@@ -4,3 +4,5 @@
 *.py text eol=lf
 *.png binary
 *.ico binary
+# Windows 명령 프롬프트가 읽는 파일은 어디서 체크아웃하든 CRLF.
+*.cmd text eol=crlf

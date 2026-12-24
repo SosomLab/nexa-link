@@ -38,6 +38,18 @@ cargo build --release -p nexa-link
 
 Run `nexa-link` with no arguments to print the usage.
 
+### Packages
+
+There is no public release yet; the packages are built from this repository (CI keeps them as build artifacts).
+
+| OS | Build | Install | Remove |
+| --- | --- | --- | --- |
+| Linux (Debian/Ubuntu) | `bash packaging/linux/build-deb.sh` | `sudo dpkg -i nexa-link_<version>_<arch>.deb` | `sudo dpkg --purge nexa-link` (`--remove` keeps the device identity) |
+| macOS | `bash packaging/macos/build-pkg.sh` | `sudo installer -pkg nexa-link-<version>-macos-<arch>.pkg -target /` | `sudo /usr/local/share/nexa-link/uninstall.sh [--purge]` |
+| Windows | `bash packaging/windows/build-zip.sh` (Git Bash) | unzip, then run `install.cmd` as administrator | `"%ProgramFiles%\Nexa Link\uninstall.cmd" [/purge]` as administrator |
+
+Installing a package registers and starts the system service (see `autostart --system` below), so the PC can be reached before anyone logs in. Nobody can connect until you allow a device: `sudo nexa-link --system allow <peer-id> <service>`. The packages are not code-signed: macOS and Windows show a warning for them.
+
 ## Quick start
 
 Two PCs: **A** has the service (for example an SSH server), **B** connects to it.

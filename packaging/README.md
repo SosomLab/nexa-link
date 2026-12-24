@@ -1,0 +1,17 @@
+# packaging — 설치본
+
+골격은 형제 저장소(`../nexa-sql` · `../nexa-dir3` · `../nexa-beep`의 `packaging/`)의 공통분을 따른다: OS별 폴더 + 공용 `lib.sh` · 버전의 원천은 `Cargo.toml` · 산출물은 `target/packaging/` · 포장 도구는 OS 기본 도구(`dpkg-deb` · `pkgbuild`)를 직접 쓴다.
+
+| OS | 스크립트 | 산출물 | 설치하면 |
+| --- | --- | --- | --- |
+| Linux | `linux/build-deb.sh`(+ `postinst` · `prerm` · `postrm`) | `nexa-link_<버전>_<arch>.deb` | `/usr/bin/nexa-link` · systemd 시스템 유닛 등록 + 기동 |
+| macOS | `macos/build-pkg.sh`(+ `scripts/preinstall` · `postinstall` · `uninstall.sh`) | `nexa-link-<버전>-macos-<arch>.pkg` | `/usr/local/bin/nexa-link` · LaunchDaemon 등록 + 기동 |
+| Windows | `windows/build-zip.sh`(+ `install.cmd` · `uninstall.cmd`) | `nexa-link-<버전>-windows-x64.zip` | `%ProgramFiles%\Nexa Link` · 부팅 작업 + 방화벽 규칙 + 공용 폴더 권한 |
+
+규칙:
+
+- **서비스 정의는 손으로 쓴 사본을 두지 않는다.** 유닛 · plist · 등록 명령 줄은 프로그램이 낸 글 그대로다(`nexa-link autostart --system [--program <설치될 경로>]`) — 정의를 고치면 설치본도 같이 바뀐다.
+- **제거는 신원을 남기고, 완전 제거는 지운다.** `dpkg --remove` / `uninstall.sh` / `uninstall.cmd`는 기기 신원과 허용 목록(기기 공용 폴더)을 남겨 다시 설치해도 같은 기기다. `--purge` · `/purge`가 그것까지 지운다.
+- **패키지에 박히는 글은 영어**(설명 · 설치 스크립트의 안내 · docs/16 §5).
+- **검증은 CI 러너에서 실제로 설치해 본다**: `scripts/system-service-<os>.sh`에 `NLINK_PKG=<설치본>`을 주면 설치 → 서비스 응답 → 터널 왕복 → 제거 → 잔여 0을 확인한다(개인 PC에서는 돌리지 않는다 — `NLINK_CI_SYSTEM=1` 필요). 로컬 게이트(`gate.sh full`의 `package` 단계)는 만들기까지만 한다.
+- **아직 없는 것**: 코드 서명 · 공증(개발자 인증서 필요) · 릴리스 워크플로(버전 태그는 별도 승인) · rpm · Windows 설치기(MSI/NSIS) · macOS 유니버설 · 오래된 glibc용 빌드(지금 하한 = 빌드한 러너의 glibc).

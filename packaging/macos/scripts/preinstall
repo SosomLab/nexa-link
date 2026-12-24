@@ -1,0 +1,4 @@
+#!/bin/sh
+# Upgrade: stop the running service so the new program replaces it cleanly.
+/bin/launchctl bootout system/com.sosomlab.nexa-link.system >/dev/null 2>&1 || true
+exit 0

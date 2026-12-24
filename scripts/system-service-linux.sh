@@ -19,8 +19,16 @@ fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT}" || exit 1
-UNIT=/etc/systemd/system/nexa-link.service
-BIN=/usr/local/bin/nexa-link
+# NLINK_PKG=<.deb 경로>이면 손으로 등록하는 대신 **설치본을 설치**해 같은 것을 확인하고,
+# 끝에 제거(purge)한 뒤 흔적이 남지 않았는지 본다.
+PKG="${NLINK_PKG:-}"
+if [ -n "${PKG}" ]; then
+  UNIT=/usr/lib/systemd/system/nexa-link.service
+  BIN=/usr/bin/nexa-link
+else
+  UNIT=/etc/systemd/system/nexa-link.service
+  BIN=/usr/local/bin/nexa-link
+fi
 STATE=/var/lib/nexa-link
 WORK="$(mktemp -d -t nlink-sys-XXXXXX)"
 CONNECT_PID=""
@@ -29,10 +37,14 @@ ECHO_PID=""
 cleanup() {
   [ -n "${CONNECT_PID}" ] && kill "${CONNECT_PID}" 2>/dev/null
   [ -n "${ECHO_PID}" ] && kill "${ECHO_PID}" 2>/dev/null
-  sudo systemctl disable --now nexa-link >/dev/null 2>&1
-  sudo rm -f "${UNIT}" "${BIN}"
-  sudo systemctl daemon-reload
-  sudo rm -rf "${STATE}" /var/lib/private/nexa-link
+  if [ -n "${PKG}" ]; then
+    sudo dpkg --purge nexa-link >/dev/null 2>&1
+  else
+    sudo systemctl disable --now nexa-link >/dev/null 2>&1
+    sudo rm -f "${UNIT}" "${BIN}"
+    sudo systemctl daemon-reload
+    sudo rm -rf "${STATE}" /var/lib/private/nexa-link
+  fi
   rm -rf "${WORK}"
 }
 
@@ -59,16 +71,23 @@ wait_for() {
   return 1
 }
 
-cargo build -q -p nexa-link || { echo "★ SYSTEM-SERVICE 실패: build"; exit 1; }
-sudo install -m 755 target/debug/nexa-link "${BIN}" || fail install
+if [ -n "${PKG}" ]; then
+  # 1) 설치본을 설치한다 — 등록과 기동은 설치본의 몫이다(여기서 systemctl을 부르지 않는다).
+  sudo dpkg -i "${PKG}" || fail "dpkg -i"
+  dpkg -s nexa-link | grep -E "^(Version|Depends):"
+  [ "$(systemctl is-enabled nexa-link)" = "enabled" ] || fail "the package did not enable the service"
+else
+  cargo build -q -p nexa-link || { echo "★ SYSTEM-SERVICE 실패: build"; exit 1; }
+  sudo install -m 755 target/debug/nexa-link "${BIN}" || fail install
 
-# 1) 정의를 그대로 등록한다(프로그램이 낸 글을 고치지 않는다).
-"${BIN}" autostart --system --bind 127.0.0.1:0 | sudo tee "${UNIT}" >/dev/null || fail "write unit"
-grep -q '^# WARNING' "${UNIT}" && fail "unit warns about the program path"
-echo "--- systemd-analyze verify (참고 — 다른 유닛의 경고가 섞일 수 있어 판정에 쓰지 않는다)"
-sudo systemd-analyze verify "${UNIT}" 2>&1 | grep -i "nexa-link" | head -10
-sudo systemctl daemon-reload
-sudo systemctl enable --now nexa-link >/dev/null 2>&1 || fail "enable --now"
+  # 1) 정의를 그대로 등록한다(프로그램이 낸 글을 고치지 않는다).
+  "${BIN}" autostart --system --bind 127.0.0.1:0 | sudo tee "${UNIT}" >/dev/null || fail "write unit"
+  grep -q '^# WARNING' "${UNIT}" && fail "unit warns about the program path"
+  echo "--- systemd-analyze verify (참고 — 다른 유닛의 경고가 섞일 수 있어 판정에 쓰지 않는다)"
+  sudo systemd-analyze verify "${UNIT}" 2>&1 | grep -i "nexa-link" | head -10
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now nexa-link >/dev/null 2>&1 || fail "enable --now"
+fi
 
 # 2) 떠서 제어 통로에 답한다(관리자 → 서비스 계정의 소켓).
 wait_for 15 sudo "${BIN}" --system status || fail "status never answered"
@@ -110,8 +129,10 @@ sudo "${BIN}" --system allow "${CLIENT_ID}" "tcp:${ECHO_PORT}" >/dev/null || fai
 sudo "${BIN}" --system allowed | grep -q "${CLIENT_ID}" || fail "allowed does not list the client"
 
 # 5) 샌드박스 안의 서비스로 실제 터널이 열린다(일반 사용자 쪽 connect → 서비스 → echo).
-ADDR="$(sudo journalctl -u nexa-link --no-pager -o cat | sed -n 's/^listen //p' | tail -1)"
-[ -n "${ADDR}" ] || fail "no listen line in the journal"
+# 서비스가 듣는 IPv4 주소 하나(설치본은 주소를 정하지 않으므로 모든 주소에서 듣는다 — 그때는 loopback으로 간다).
+ADDR="$(sudo journalctl -u nexa-link --no-pager -o cat | sed -n 's/^listen \([0-9.]*:[0-9]*\)$/\1/p' | tail -1)"
+[ -n "${ADDR}" ] || fail "no IPv4 listen line in the journal"
+case "${ADDR}" in 0.0.0.0:*) ADDR="127.0.0.1:${ADDR##*:}" ;; esac
 "${BIN}" connect "${SERVICE_ID}" "tcp:${ECHO_PORT}" --port 0 --addr "${ADDR}" \
   --home "${WORK}/client" --bind 127.0.0.1:0 > "${WORK}/connect.log" 2>&1 &
 CONNECT_PID=$!
@@ -144,4 +165,11 @@ sleep 8
 [ "$(systemctl is-active nexa-link)" != "active" ] || fail "restarted after 'nexa-link stop'"
 
 cleanup
+if [ -n "${PKG}" ]; then
+  # 제거(purge) 뒤에는 아무것도 남지 않는다.
+  for left in /usr/bin/nexa-link /usr/lib/systemd/system/nexa-link.service /usr/share/doc/nexa-link /var/lib/nexa-link /var/lib/private/nexa-link; do
+    if sudo test -e "${left}"; then echo "★ SYSTEM-SERVICE 실패: left behind after purge: ${left}"; exit 1; fi
+  done
+  if systemctl cat nexa-link >/dev/null 2>&1; then echo "★ SYSTEM-SERVICE 실패: the unit is still known to systemd"; exit 1; fi
+fi
 echo "★ SYSTEM-SERVICE OK"

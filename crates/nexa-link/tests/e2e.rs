@@ -841,6 +841,21 @@ fn autostart_system_prints_a_boot_time_definition_for_the_device_wide_folder() {
     };
     assert!(text.contains(marker), "{text}");
 
+    // `--program`: 설치본을 만들 때 "설치될 자리"를 적는다 — 그 경로가 그대로 정의에 들어간다.
+    let installed = if cfg!(windows) {
+        "C:\\Program Files\\Nexa Link\\nexa-link.exe"
+    } else {
+        "/usr/bin/nexa-link"
+    };
+    let packaged = run_ok(&["autostart", "--system", "--program", installed]);
+    assert!(packaged.contains(installed), "{packaged}");
+    assert!(!packaged.contains("target"), "{packaged}");
+    let relative = Command::new(BIN)
+        .args(["autostart", "--program", "bin/nexa-link"])
+        .output()
+        .expect("run");
+    assert_eq!(relative.status.code(), Some(1));
+
     let both = Command::new(BIN)
         .args(["autostart", "--system", "--home", "x"])
         .output()

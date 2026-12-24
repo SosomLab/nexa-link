@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# 패키징 공용 함수 — 버전의 원천은 Cargo.toml 하나 · 산출물은 target/packaging/ 한 곳.
+# (형제 저장소 nexa-sql · nexa-dir3 · nexa-beep의 packaging/lib.sh 골격을 따른다.)
+# 패키지에 박히는 글(설명 · 안내)은 영어다(docs/16 §5).
+
+PKG_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [ -x "${HOME}/.cargo/bin/rustup" ]; then PATH="${HOME}/.cargo/bin:${PATH}"; export PATH; fi
+PKG_OUT="${PKG_OUT:-${PKG_ROOT}/target/packaging}"
+PKG_NAME=nexa-link
+PKG_SUMMARY="Peer-to-peer tunnel for RDP, Screen Sharing, SSH, and PowerShell"
+PKG_MAINTAINER="SosomLab <noreply@sosomlab.com>"
+PKG_HOMEPAGE="https://github.com/SosomLab/nexa-link"
+
+# 버전: 환경 변수 NLINK_VERSION이 있으면 그것, 없으면 작업 공간 Cargo.toml의 [workspace.package] version.
+pkg_version() {
+  if [ -n "${NLINK_VERSION:-}" ]; then
+    printf '%s\n' "${NLINK_VERSION}"
+  else
+    sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' "${PKG_ROOT}/Cargo.toml" | head -1
+  fi
+}
+
+# 릴리스 실행 파일을 만든다(이미 있으면 cargo가 건너뛴다). 경로를 표준 출력으로.
+pkg_build_release() {
+  local exe="nexa-link"
+  case "$(uname -s)" in MINGW*|MSYS*) exe="nexa-link.exe" ;; esac
+  ( cd "${PKG_ROOT}" && cargo build -q --release -p nexa-link ) >&2 || return 1
+  printf '%s\n' "${PKG_ROOT}/target/release/${exe}"
+}
+
+# 문서 · 라이선스를 한 폴더에 모은다(모든 설치본이 같은 파일을 싣는다).
+pkg_stage_docs() {
+  local dir="$1"
+  mkdir -p "${dir}"
+  cp "${PKG_ROOT}/LICENSE.md" "${PKG_ROOT}/LICENSE.ko.md" "${PKG_ROOT}/README.md" "${dir}/"
+}
+
+pkg_fail() { echo "★ PACKAGE 실패: $*"; exit 1; }

@@ -24,7 +24,11 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT}" || exit 1
 TASK="Nexa Link (system)"
 DIR=/c/nlink-ci
-BIN="${DIR}/nexa-link.exe"
+# NLINK_PKG=<zip 경로>이면 손으로 등록하는 대신 **설치본(zip의 install.cmd)을 실행**해 같은 것을 확인하고,
+# 끝에 uninstall.cmd /purge 를 돌린 뒤 흔적이 남지 않았는지 본다.
+PKG="${NLINK_PKG:-}"
+INSTALLED="$(cygpath -u "$(cmd /c "echo %ProgramFiles%" | tr -d '\r\n')")/Nexa Link"
+if [ -n "${PKG}" ]; then BIN="${INSTALLED}/nexa-link.exe"; else BIN="${DIR}/nexa-link.exe"; fi
 # Git Bash에서는 이 환경 변수의 이름이 대소문자를 가린다(ProgramData) — 명령 프롬프트에 물어 정한다.
 PD="$(cmd /c "echo %ProgramData%" | tr -d '\r\n')"
 [ -n "${PD}" ] && [ "${PD}" != "%ProgramData%" ] || { echo "★ SYSTEM-SERVICE 실패: cannot resolve ProgramData"; exit 1; }
@@ -37,12 +41,18 @@ ECHO_PID=""
 cleanup() {
   [ -n "${CONNECT_PID}" ] && kill "${CONNECT_PID}" 2>/dev/null
   [ -n "${ECHO_PID}" ] && kill "${ECHO_PID}" 2>/dev/null
-  schtasks /End /TN "${TASK}" >/dev/null 2>&1
-  schtasks /Delete /TN "${TASK}" /F >/dev/null 2>&1
-  netsh advfirewall firewall delete rule name="Nexa Link" >/dev/null 2>&1
-  taskkill /F /IM nexa-link.exe >/dev/null 2>&1
-  sleep 1
-  rm -rf "${STATE}" "${DIR}"
+  if [ -n "${PKG}" ] && [ -f "${INSTALLED}/uninstall.cmd" ]; then
+    cmd /c "$(cygpath -w "${INSTALLED}/uninstall.cmd")" /purge
+    sleep 6
+  else
+    schtasks /End /TN "${TASK}" >/dev/null 2>&1
+    schtasks /Delete /TN "${TASK}" /F >/dev/null 2>&1
+    netsh advfirewall firewall delete rule name="Nexa Link" >/dev/null 2>&1
+    taskkill /F /IM nexa-link.exe >/dev/null 2>&1
+    sleep 1
+    rm -rf "${STATE}"
+  fi
+  rm -rf "${DIR}"
 }
 
 fail() {
@@ -69,14 +79,26 @@ wait_for() {
   return 1
 }
 
-cargo build -q -p nexa-link || { echo "★ SYSTEM-SERVICE 실패: build"; exit 1; }
-mkdir -p "${DIR}" && cp target/debug/nexa-link.exe "${BIN}" || fail install
+mkdir -p "${DIR}" || fail workdir
+if [ -n "${PKG}" ]; then
+  # 1) 설치본: zip을 풀어 install.cmd를 실행한다 — 등록과 기동은 설치본의 몫이다. 설치본은 듣는 주소를
+  #    정하지 않으므로(작업의 출력은 읽을 수 없다) 설정 파일로 미리 정해 둔다.
+  mkdir -p "${STATE}" && printf 'net.bind=%s\n' "${ADDR}" > "${STATE}/settings.conf" || fail "seed settings"
+  powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "${PKG}")' -DestinationPath '$(cygpath -w "${DIR}/unzipped")'" || fail unzip
+  INSTALL_CMD="$(ls "${DIR}"/unzipped/*/install.cmd | head -1)"
+  [ -n "${INSTALL_CMD}" ] || fail "no install.cmd in the zip"
+  cmd /c "$(cygpath -w "${INSTALL_CMD}")" || fail "install.cmd"
+  [ -f "${BIN}" ] || fail "the program was not installed to Program Files"
+else
+  cargo build -q -p nexa-link || { echo "★ SYSTEM-SERVICE 실패: build"; exit 1; }
+  cp target/debug/nexa-link.exe "${BIN}" || fail install
 
-# 1) 프로그램이 낸 명령 줄을 고치지 않고 명령 프롬프트로 그대로 실행한다(폴더 권한 → 작업 → 방화벽).
-"${BIN}" autostart --system --bind "${ADDR}" > "${DIR}/install.cmd" || fail "print definition"
-grep -q "^schtasks /Create" "${DIR}/install.cmd" || fail "no schtasks line (unsafe path?)"
-cmd /c "$(cygpath -w "${DIR}/install.cmd")" > "${DIR}/install.log" 2>&1
-cat "${DIR}/install.log" | grep -viE "^$|^C:.*>REM|^REM" | cut -c1-200 | head -20
+  # 1) 프로그램이 낸 명령 줄을 고치지 않고 명령 프롬프트로 그대로 실행한다(폴더 권한 → 작업 → 방화벽).
+  "${BIN}" autostart --system --bind "${ADDR}" > "${DIR}/install.cmd" || fail "print definition"
+  grep -q "^schtasks /Create" "${DIR}/install.cmd" || fail "no schtasks line (unsafe path?)"
+  cmd /c "$(cygpath -w "${DIR}/install.cmd")" > "${DIR}/install.log" 2>&1
+  cat "${DIR}/install.log" | grep -viE "^$|^C:.*>REM|^REM" | cut -c1-200 | head -20
+fi
 schtasks /Query /TN "${TASK}" >/dev/null 2>&1 || fail "task was not created"
 netsh advfirewall firewall show rule name="Nexa Link" >/dev/null 2>&1 || fail "firewall rule was not created"
 
@@ -87,7 +109,7 @@ echo "${ACL}" | grep -qiE "BUILTIN\\\\Users|Everyone|Authenticated Users" && fai
 echo "${ACL}" | grep -q "NT AUTHORITY\\\\SYSTEM" || fail "state folder does not grant SYSTEM"
 
 # 3) 작업을 띄운다(부팅 대신 지금 실행) — SYSTEM으로 돌며 신원을 만든다.
-schtasks /Run /TN "${TASK}" >/dev/null || fail "schtasks /Run"
+[ -n "${PKG}" ] || schtasks /Run /TN "${TASK}" >/dev/null || fail "schtasks /Run"
 wait_for 20 test -s "${STATE}/identity.key" || fail "the task never created its identity"
 tasklist /V /FO CSV /FI "IMAGENAME eq nexa-link.exe" | grep -qi "NT AUTHORITY\\\\SYSTEM" || fail "the agent does not run as SYSTEM"
 SERVICE_ID="$("${BIN}" --system id)" || fail "admin cannot read the service id"
@@ -137,4 +159,11 @@ sys.exit(0 if got == b"ping-through-the-service" else 1)
 ' "${LOCAL}" || fail "round trip through the service"
 
 cleanup
+if [ -n "${PKG}" ]; then
+  for left in "${INSTALLED}" "${STATE}"; do
+    if [ -e "${left}" ]; then echo "★ SYSTEM-SERVICE 실패: left behind after uninstall: ${left}"; exit 1; fi
+  done
+  if schtasks /Query /TN "${TASK}" >/dev/null 2>&1; then echo "★ SYSTEM-SERVICE 실패: the task is still registered"; exit 1; fi
+  if netsh advfirewall firewall show rule name="Nexa Link" >/dev/null 2>&1; then echo "★ SYSTEM-SERVICE 실패: the firewall rule is still there"; exit 1; fi
+fi
 echo "★ SYSTEM-SERVICE OK"

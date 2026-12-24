@@ -1,0 +1,9 @@
+#!/bin/sh
+# Registers and starts the system service (LaunchDaemon).
+PLIST=/Library/LaunchDaemons/com.sosomlab.nexa-link.system.plist
+/usr/sbin/chown root:wheel "$PLIST"
+/bin/chmod 644 "$PLIST"
+/bin/launchctl bootstrap system "$PLIST" || exit 1
+echo "nexa-link: the system service is running. Nobody can connect until you allow a device:"
+echo "  sudo nexa-link --system allow <peer-id> <service>"
+exit 0

@@ -29,13 +29,20 @@ ADDR=127.0.0.1:47123
 WORK="$(mktemp -d -t nlink-sys)"
 CONNECT_PID=""
 ECHO_PID=""
+# NLINK_PKG=<.pkg 경로>이면 손으로 등록하는 대신 **설치본을 설치**해 같은 것을 확인하고,
+# 끝에 제거 스크립트(--purge)를 돌린 뒤 흔적이 남지 않았는지 본다.
+PKG="${NLINK_PKG:-}"
 
 cleanup() {
   [ -n "${CONNECT_PID}" ] && kill "${CONNECT_PID}" 2>/dev/null
   [ -n "${ECHO_PID}" ] && kill "${ECHO_PID}" 2>/dev/null
-  sudo launchctl bootout "system/${LABEL}" >/dev/null 2>&1
-  sudo rm -f "${PLIST}" "${BIN}"
-  sudo rm -rf "${STATE}"
+  if [ -n "${PKG}" ] && [ -x /usr/local/share/nexa-link/uninstall.sh ]; then
+    sudo /usr/local/share/nexa-link/uninstall.sh --purge >/dev/null 2>&1
+  else
+    sudo launchctl bootout "system/${LABEL}" >/dev/null 2>&1
+    sudo rm -f "${PLIST}" "${BIN}"
+    sudo rm -rf "${STATE}"
+  fi
   rm -rf "${WORK}"
 }
 
@@ -63,15 +70,24 @@ wait_for() {
 
 service_pid() { sudo launchctl print "system/${LABEL}" 2>/dev/null | sed -n 's/^[[:space:]]*pid = \([0-9]*\).*/\1/p' | head -1; }
 
-cargo build -q -p nexa-link || { echo "★ SYSTEM-SERVICE 실패: build"; exit 1; }
-sudo mkdir -p /usr/local/bin
-sudo install -m 755 target/debug/nexa-link "${BIN}" || fail install
+if [ -n "${PKG}" ]; then
+  # 1) 설치본을 설치한다 — 등록과 기동은 설치본의 몫이다. 설치본은 듣는 주소를 정하지 않으므로
+  #    (서비스의 출력은 읽을 수 없다) 설정 파일로 미리 정해 둔다.
+  sudo install -d -m 700 "${STATE}" || fail "state folder"
+  printf 'net.bind=%s\n' "${ADDR}" | sudo tee "${STATE}/settings.conf" >/dev/null
+  sudo installer -pkg "${PKG}" -target / || fail "installer -pkg"
+  [ "$(stat -f '%Su:%Sg %Lp' "${PLIST}")" = "root:wheel 644" ] || fail "plist is $(stat -f '%Su:%Sg %Lp' "${PLIST}")"
+else
+  cargo build -q -p nexa-link || { echo "★ SYSTEM-SERVICE 실패: build"; exit 1; }
+  sudo mkdir -p /usr/local/bin
+  sudo install -m 755 target/debug/nexa-link "${BIN}" || fail install
 
-# 1) 정의를 그대로 등록한다(프로그램이 낸 글을 고치지 않는다 · 안내 글대로 root:wheel 644).
-"${BIN}" autostart --system --bind "${ADDR}" > "${WORK}/def.plist" || fail "print definition"
-plutil -lint "${WORK}/def.plist" >/dev/null || fail "plist lint"
-sudo install -o root -g wheel -m 644 "${WORK}/def.plist" "${PLIST}" || fail "install plist"
-sudo launchctl bootstrap system "${PLIST}" || fail "launchctl bootstrap"
+  # 1) 정의를 그대로 등록한다(프로그램이 낸 글을 고치지 않는다 · 안내 글대로 root:wheel 644).
+  "${BIN}" autostart --system --bind "${ADDR}" > "${WORK}/def.plist" || fail "print definition"
+  plutil -lint "${WORK}/def.plist" >/dev/null || fail "plist lint"
+  sudo install -o root -g wheel -m 644 "${WORK}/def.plist" "${PLIST}" || fail "install plist"
+  sudo launchctl bootstrap system "${PLIST}" || fail "launchctl bootstrap"
+fi
 
 # 2) 떠서 제어 통로에 답한다.
 wait_for 20 sudo "${BIN}" --system status || fail "status never answered"
@@ -134,4 +150,10 @@ sleep 15
 [ -z "$(service_pid)" ] || fail "restarted after 'nexa-link stop'"
 
 cleanup
+if [ -n "${PKG}" ]; then
+  for left in "${BIN}" "${PLIST}" /usr/local/share/nexa-link "${STATE}"; do
+    if sudo test -e "${left}"; then echo "★ SYSTEM-SERVICE 실패: left behind after uninstall: ${left}"; exit 1; fi
+  done
+  if pkgutil --pkg-info com.sosomlab.nexa-link >/dev/null 2>&1; then echo "★ SYSTEM-SERVICE 실패: the package receipt is still there"; exit 1; fi
+fi
 echo "★ SYSTEM-SERVICE OK"
