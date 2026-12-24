@@ -253,7 +253,7 @@ next    set path.policy = limited on both devices to allow a rate-limited relay
   | macOS | LaunchDaemon plist(라벨 `com.sosomlab.nexa-link.system`) | 전용 역할 계정 `_nexalink`(설치본이 만든다 · DR-22) · 실행 파일은 root만 쓰는 `/opt/nexa-link` | ✅ CI 러너에 실제 등록 · pkg 설치(`scripts/system-service-macos.sh`) |
   | Windows | 부팅 때 도는 작업 `schtasks /SC ONSTART /RU SYSTEM` + 방화벽 인바운드 UDP 규칙(`netsh`) + 공용 폴더를 SYSTEM · 관리자만 쓰게 **권한을 붙여 한 번에 만드는** PowerShell 한 줄(이미 있는 폴더는 관리자가 만들고 남에게 열려 있지 않을 때만 쓰고 아니면 옆으로 치운다 · 실패하면 작업을 등록하지 않는다) | SYSTEM — 진짜 Windows 서비스(SCM)는 `unsafe` OS 호출이 필요해 보류 | ✅ CI 러너에 실제 등록(`scripts/system-service-windows.sh`) |
 
-  관리자가 쓴 파일의 소유 문제: 서비스 홈은 서비스 계정의 것인데 `sudo nexa-link --system allow`가 만든 파일은 root 소유 · 0600이라 서비스가 못 읽는다 → 새 파일을 **그것이 든 폴더의 주인에게 넘긴다**(`platform::hand_to_folder_owner` · 자기 폴더에서는 아무 일도 안 함).
+  관리자가 쓴 파일의 소유 문제: 서비스 홈은 서비스 계정의 것인데 `sudo nexa-link --system allow`가 만든 파일은 root 소유 · 0600이라 서비스가 못 읽는다 → 새로 만든 파일을 **그것이 든 폴더의 주인에게 넘긴다**(`platform::hand_to_folder_owner` · 경로가 아니라 **연 파일로** — 서비스 계정이 이름을 바꿔치워도 딴 파일이 넘어가지 않게 · 이미 있던 기록 파일은 넘기지 않음 · 자기 폴더에서는 아무 일도 안 함).
 
 **유휴 메모리 반납(DR-17 · 12-24 구현)**: 동작 중에 늘어난 메모리는 일이 끝나도 시스템 할당기가 붙들고 있다(실측: 쓰는 힙 0.5 MB인데 점유 10 MB · 조각화 96%). 중계 루프와 세션 등록부가 누적 활동량(`nlink_agent::activity`)을 올리고, 순수 상태 기계 `nlink_core::idle::Reclaim`이 "일이 있었다가 한 주기(`mem.reclaim_idle_secs` · 기본 5초) 내내 조용했다"를 판정하면 `nlink_plat::memory::release_unused()`가 할당기에 반납을 시킨다(macOS `malloc_zone_pressure_relief` · glibc `malloc_trim` · Windows `HeapCompact` + 작업 집합 비우기 · 그 밖은 `Unsupported`). 일이 없던 유휴에는 아무것도 부르지 않는다 — 주기마다 원자 값 하나를 읽을 뿐이다. 실측(macOS · 실제 점유): 유휴 1.2 MB → 부하 직후 10.6 MB → 조용해진 뒤 1.7 MB · 유휴 CPU 변화 없음.
 
