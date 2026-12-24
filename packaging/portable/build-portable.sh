@@ -14,8 +14,10 @@ case "$(uname -s)" in
   MINGW*|MSYS*) OS=windows; EXE=nexa-link.exe ;;
   *) echo "SKIP: unsupported OS"; exit 99 ;;
 esac
-# 산출물의 아키텍처 = 이 기기의 Rust가 만드는 대상(Windows의 셸은 에뮬레이션으로 돌 수 있다).
-case "$(rustc -vV | sed -n 's/^host: //p')" in aarch64-*) ARCH=arm64 ;; *) ARCH=x64 ;; esac
+# 산출물의 아키텍처 = 만드는 대상(NLINK_TARGET이 없으면 이 기기의 Rust가 만드는 대상 — Windows의 셸은
+# 에뮬레이션으로 돌 수 있어 uname으로는 알 수 없다). 예: Apple Silicon Mac에서 Intel Mac용 묶음 =
+# NLINK_TARGET=x86_64-apple-darwin.
+case "${NLINK_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}" in aarch64-*) ARCH=arm64 ;; *) ARCH=x64 ;; esac
 
 VERSION="$(pkg_version)"
 BIN="$(pkg_build_release)" || pkg_fail build
@@ -59,6 +61,21 @@ else
 fi
 
 # 묶음을 풀어 실제로 돌려 본다: 신원이 옆 폴더에 생기고, 사용자 폴더(여기서는 가짜)에는 아무것도 안 생긴다.
+# 교차 빌드한 것은 이 기기에서 돌지 않을 수 있다(예: Intel Mac에서 arm64) — 그때는 돌려 보지 못했다고
+# 적고 넘어간다. NLINK_REQUIRE_RUN=1이면 넘어가지 않고 실패한다(CI: 돌려 보지 않은 것을 초록으로 두지 않는다).
+# 돌리지 못해도 묶음 속 실행 파일이 그 아키텍처인지는 본다(macOS — 옛 빌드를 집어 든 것을 잡는다).
+if [ "${OS}" = macos ]; then
+  case "${ARCH}" in arm64) WANT=arm64 ;; *) WANT=x86_64 ;; esac
+  file "${CHECK}/${NAME}/${EXE}" | grep -q "${WANT}" || pkg_fail "the bundled program is not ${WANT}"
+fi
+if ! "${CHECK}/${NAME}/${EXE}" --version >/dev/null 2>&1; then
+  [ -n "${NLINK_TARGET:-}" ] && [ "${NLINK_REQUIRE_RUN:-0}" != 1 ] || pkg_fail "the bundled program does not run here"
+  rm -rf "${WORK}"
+  echo "NOT RUN: this machine cannot execute ${NLINK_TARGET} — the bundle was built but not tried"
+  echo "$(du -k "${OUT}" | cut -f1) KB"
+  echo "★ PACKAGE OK ${OUT}"
+  exit 0
+fi
 ID="$(env -u NLINK_HOME HOME="${USERHOME}" APPDATA="${USERHOME}" XDG_CONFIG_HOME="${USERHOME}" \
   "${CHECK}/${NAME}/${EXE}" id 2>"${WORK}/id.err")" || { cat "${WORK}/id.err"; pkg_fail "portable run"; }
 test -n "${ID}" || pkg_fail "no device id"

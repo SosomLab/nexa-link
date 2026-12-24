@@ -65,6 +65,10 @@ jobs:
           test -n "$PKG"
           NLINK_CI_SYSTEM=1 NLINK_PKG="$PKG" bash scripts/system-service-macos.sh
           bash packaging/portable/build-portable.sh
+          # Intel Mac용 포터블 묶음(러너는 Apple Silicon) — 교차 빌드한다. 러너에 Rosetta가 있으면 돌려 보고,
+          # 없으면 스크립트가 `NOT RUN` 줄을 낸다(아키텍처와 경로 검사는 그래도 한다).
+          rustup target add x86_64-apple-darwin
+          NLINK_TARGET=x86_64-apple-darwin bash packaging/portable/build-portable.sh
       - name: package (windows zip)
         if: runner.os == 'Windows'
         shell: bash

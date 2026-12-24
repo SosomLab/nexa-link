@@ -9,6 +9,8 @@
 # Windows는 정적 CRT가 풀려 vcruntime140.dll에 기대게 됐으면 실패(러너에는 그 DLL이 깔려 있어 실행으로는 못 잡는다).
 # 쓰기: bash scripts/release-build.sh [cargo build에 줄 인자…]   (예: -q)
 #       bash scripts/release-build.sh --check <실행 파일>        (검사만)
+# NLINK_TARGET=<대상>을 주면 그 대상으로 교차 빌드한다(산출물 = target/<대상>/release/ · 예: Apple Silicon
+# Mac에서 Intel Mac용 `x86_64-apple-darwin`). 없으면 이 기기의 대상.
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ -x "${HOME}/.cargo/bin/rustup" ]; then PATH="${HOME}/.cargo/bin:${PATH}"; export PATH; fi
@@ -27,14 +29,18 @@ check() {
 }
 native() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s\n' "$1"; fi; }
 if [ "${1:-}" = "--check" ]; then check "${2:?file}"; exit $?; fi
-HOST="$(rustc -vV | sed -n 's/^host: //p')"
+TRIPLE="${NLINK_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}"
+OUT_DIR="target/release"
+CROSS=""
+if [ -n "${NLINK_TARGET:-}" ]; then OUT_DIR="target/${NLINK_TARGET}/release"; CROSS="--target ${NLINK_TARGET}"; fi
 CARGO_DIR="$(native "${CARGO_HOME:-${HOME}/.cargo}")"
 RUSTUP_DIR="$(native "${RUSTUP_HOME:-${HOME}/.rustup}")"
 SRC_DIR="$(native "${ROOT}")"
 # TOML의 작은따옴표 문자열은 글자 그대로다(Windows 경로의 `\`를 그대로 넘긴다).
 FLAGS="['--remap-path-prefix=${CARGO_DIR}=/cargo','--remap-path-prefix=${RUSTUP_DIR}=/rustup','--remap-path-prefix=${SRC_DIR}=/nexa-link']"
 cd "${ROOT}" || exit 1
-cargo build --release -p nexa-link --config "target.${HOST}.rustflags=${FLAGS}" "$@" || exit 1
-EXE="target/release/nexa-link"
-[ -f "${EXE}" ] || EXE="target/release/nexa-link.exe"
+# shellcheck disable=SC2086
+cargo build --release -p nexa-link ${CROSS} --config "target.${TRIPLE}.rustflags=${FLAGS}" "$@" || exit 1
+EXE="${OUT_DIR}/nexa-link"
+[ -f "${EXE}" ] || EXE="${OUT_DIR}/nexa-link.exe"
 check "${EXE}"

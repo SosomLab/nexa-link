@@ -21,12 +21,13 @@ pkg_version() {
 }
 
 # 릴리스 실행 파일을 만든다(이미 있으면 cargo가 건너뛴다). 경로를 표준 출력으로.
+# NLINK_TARGET=<대상>이면 그 대상으로 교차 빌드한 것(scripts/release-build.sh).
 pkg_build_release() {
   local exe="nexa-link"
   case "$(uname -s)" in MINGW*|MSYS*) exe="nexa-link.exe" ;; esac
   # 릴리스 빌드는 한 스크립트로(빌드한 PC의 경로를 실행 파일에 남기지 않는 플래그가 거기 있다).
   bash "${PKG_ROOT}/scripts/release-build.sh" -q >&2 || return 1
-  printf '%s\n' "${PKG_ROOT}/target/release/${exe}"
+  printf '%s\n' "${PKG_ROOT}/target/${NLINK_TARGET:+${NLINK_TARGET}/}release/${exe}"
 }
 
 # 문서 · 라이선스를 한 폴더에 모은다(모든 설치본이 같은 파일을 싣는다).
