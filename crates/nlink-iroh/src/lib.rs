@@ -63,6 +63,10 @@ pub struct BindOptions {
     pub relay_token: Option<String>,
     /// 묶을 UDP 소켓 주소. 비어 있으면 iroh 기본(IPv4 · IPv6 임의 주소 · 임의 포트).
     pub bind_addrs: Vec<SocketAddr>,
+    /// 밖에서 이 끝점에 닿는 주소(사용자가 아는 공인 주소 · 손으로 넘긴 포트). 스스로 알아낸 주소와 함께
+    /// 상대에게 알려 직접 경로의 후보로 쓴다 — 서버(STUN · 릴레이)가 없어도 공인 주소를 후보에 넣는 수단.
+    /// 비어 있으면 아무것도 더하지 않는다(iroh `Builder::external_addr`).
+    pub external_addrs: Vec<SocketAddr>,
     /// 데이터그램 송신 버퍼(바이트 · 대기열의 데이터그램 본문 + 항목당 부대 비용의 합). 가득 차면 새 것을
     /// 넣을 자리가 날 때까지 **가장 오래된 것부터** 버린다. `None` = 라이브러리 기본(noq 1 MiB ·
     /// `noq-proto` `config/transport.rs`의 `TransportConfig::default`). 대화형(RDP UDP)에는 작게
@@ -143,6 +147,7 @@ impl core::fmt::Debug for BindOptions {
                 &self.relay_token.as_ref().map(|_| "<hidden>"),
             )
             .field("bind_addrs", &self.bind_addrs)
+            .field("external_addrs", &self.external_addrs)
             .field("datagram_send_buffer", &self.datagram_send_buffer)
             .field("initial_mtu", &self.initial_mtu)
             .field("datagram_guard", &self.datagram_guard)
@@ -343,6 +348,9 @@ impl IrohTransport {
                     .bind_addr(a)
                     .map_err(|_| other("invalid bind address"))?;
             }
+        }
+        for a in opts.external_addrs {
+            builder = builder.external_addr(a);
         }
         let ep = builder.bind().await.map_err(|e| {
             // 까닭을 남긴다(주소가 이미 쓰이는지 · 권한인지 — 진단의 첫 단서 · docs/01 §4-5).

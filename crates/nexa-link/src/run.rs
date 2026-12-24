@@ -267,6 +267,7 @@ async fn endpoint(home_dir: &Path, settings: &Settings) -> Result<IrohTransport,
         relay_urls: settings.relay.clone(),
         relay_token: settings.relay_token.get().map(str::to_owned),
         bind_addrs: settings.bind.clone(),
+        external_addrs: settings.external_addr.clone(),
         datagram_send_buffer: Some(settings.udp_send_buffer_bytes),
         initial_mtu: Some(settings.initial_mtu),
         datagram_guard: settings.udp_direct_guard,
@@ -294,7 +295,7 @@ fn explain_no_path(
         path,
         relay: relay_link(transport, settings),
         peer_addrs_known: !target.direct.is_empty(),
-        local_routable: is_routable(transport),
+        local_routable: is_routable(transport, settings),
     };
     for line in hint::cause_lines(&diagnose(&facts)) {
         eprintln!("cause: {line}");
@@ -317,12 +318,33 @@ fn relay_link(
     })
 }
 
-fn is_routable(transport: &IrohTransport) -> bool {
-    transport
-        .local_addr()
-        .direct
-        .iter()
-        .any(|a| !a.ip().is_loopback())
+/// 이 기기에 loopback 말고 쓸 주소가 있는가(진단의 "이 PC는 망에 닿아 있는가").
+///
+/// 알리는 주소 목록에는 사용자가 적은 바깥 주소(`net.external_addr`)도 섞여 있어, 그것만 보면 loopback에만
+/// 묶인 끝점도 "닿아 있다"로 보인다 — 묶을 주소를 정했고 그것이 모두 loopback이면 목록을 보지 않고 거짓이다.
+/// "바깥 주소와 같은 것을 빼고 센다"는 쓰지 않는다: 공인 주소가 인터페이스에 바로 붙은 PC가 그 주소를
+/// 적으면 멀쩡한데 고장으로 보인다. 한계: 묶을 주소를 정하지 않았고 망이 끊긴 PC에 바깥 주소가 적혀 있으면 놓친다.
+fn routable(direct: &[std::net::SocketAddr], bind: &[std::net::SocketAddr]) -> bool {
+    if !bind.is_empty() && bind.iter().all(|a| a.ip().is_loopback()) {
+        return false;
+    }
+    direct.iter().any(|a| !a.ip().is_loopback())
+}
+
+fn is_routable(transport: &IrohTransport, settings: &Settings) -> bool {
+    routable(&transport.local_addr().direct, &settings.bind)
+}
+
+/// 이 기기가 알리는 주소를 찍는다: 실제로 듣는 주소는 `listen`, 사용자가 적은 바깥 주소는 `external`
+/// (듣는 주소가 아니다 — `listen` 줄은 사용자가 `--addr`에 옮겨 적는 줄이라 섞지 않는다).
+fn print_addrs(transport: &IrohTransport, settings: &Settings) {
+    for addr in transport.local_addr().direct {
+        if settings.external_addr.contains(&addr) {
+            println!("external {addr}");
+        } else {
+            println!("listen {addr}");
+        }
+    }
 }
 
 /// `doctor` — 이 기기 쪽 망 상태를 점검해 알린다(DR-19 · docs/01 §4-5의 0단). 상대 없이 이쪽만 본다:
@@ -334,9 +356,7 @@ pub(crate) fn doctor(home_dir: &Path, common: &Common) -> Result<(), String> {
     runtime()?.block_on(async {
         let transport = endpoint(home_dir, &settings).await?;
         println!("id {}", transport.local_id());
-        for addr in transport.local_addr().direct {
-            println!("listen {addr}");
-        }
+        print_addrs(&transport, &settings);
         // 릴레이는 결과가 날 때까지만 기다린다(붙었다 · 거절 · 실패 — 길어도 RELAY_WAIT).
         let deadline = std::time::Instant::now() + RELAY_WAIT;
         let mut link = relay_link(&transport, &settings);
@@ -353,7 +373,7 @@ pub(crate) fn doctor(home_dir: &Path, common: &Common) -> Result<(), String> {
                 println!("{line}");
             }
         }
-        let causes = check_local(link, is_routable(&transport));
+        let causes = check_local(link, is_routable(&transport, &settings));
         transport.close().await;
         let mut problems = 0;
         for (cause, line) in causes.iter().zip(hint::cause_lines(&causes)) {
@@ -782,9 +802,7 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
         let relay_board = RelayBoard::default();
         announce_relays_into(&transport, &settings, false, Some(Arc::clone(&relay_board)));
         println!("id {}", transport.local_id());
-        for addr in transport.local_addr().direct {
-            println!("listen {addr}");
-        }
+        print_addrs(&transport, &settings);
         if nobody {
             eprintln!("warning: nobody is allowed yet (run 'nexa-link allow <peer-id> <service>')");
         }
@@ -1169,4 +1187,30 @@ pub(crate) fn proxy(
     // 표준 입력을 읽는 스레드는 입력이 닫히기 전에는 끝나지 않는다 — 기다리지 않고 내려간다.
     rt.shutdown_background();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::routable;
+    use std::net::SocketAddr;
+
+    fn addrs(list: &[&str]) -> Vec<SocketAddr> {
+        list.iter().map(|a| a.parse().expect("addr")).collect()
+    }
+
+    /// 조건 셋(묶을 주소를 정했는가 · 그것이 모두 loopback인가 · 목록에 loopback 아닌 주소가 있는가)을 하나씩 뒤집는다.
+    #[test]
+    fn routable_mcdc() {
+        let lan = addrs(&["127.0.0.1:7000", "192.0.2.10:7000"]);
+        let only_lo = addrs(&["127.0.0.1:7000"]);
+        // 기준: 묶을 주소를 정하지 않음 + 목록에 LAN 주소 → 닿아 있다.
+        assert!(routable(&lan, &[]));
+        // 목록만 뒤집는다.
+        assert!(!routable(&only_lo, &[]));
+        // 묶을 주소를 loopback으로만 정하면, 목록에 (적어 준 바깥) 주소가 있어도 닿아 있지 않다.
+        assert!(!routable(&lan, &addrs(&["127.0.0.1:0", "[::1]:0"])));
+        // 묶을 주소 중 하나라도 loopback이 아니면 목록으로 판정한다.
+        assert!(routable(&lan, &addrs(&["127.0.0.1:0", "192.0.2.10:0"])));
+        assert!(!routable(&only_lo, &addrs(&["192.0.2.10:0"])));
+    }
 }

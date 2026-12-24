@@ -34,6 +34,7 @@ const REVIEWED_KEYS: &[&str] = &[
     "local.port_tries",
     "connect.reconnect_max_secs",
     "net.bind",
+    "net.external_addr",
     "net.relay",
     "net.relay_token",
     "audit.file",

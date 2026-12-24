@@ -443,6 +443,45 @@ fn proxy_failure_says_why_on_stderr_only() {
     assert!(out.stdout.is_empty(), "stdout carries service bytes only");
 }
 
+/// `net.external_addr`로 적은 주소는 이 기기가 알리는 주소로 `doctor`에 보인다(`external` 줄). 잘못된 값은 설정 오류다.
+#[test]
+fn an_external_address_from_settings_is_listed_by_doctor() {
+    let home = TempHome::new("ext");
+    std::fs::create_dir_all(&home.0).expect("mkdir");
+    let conf = home.0.join("settings.conf");
+    std::fs::write(&conf, "net.external_addr=192.0.2.7:4242\n").expect("write");
+    let out = Command::new(BIN)
+        .args(["doctor", "--home", home.path(), "--bind", "127.0.0.1:0"])
+        .env_remove("NLINK_HOME")
+        .output()
+        .expect("run");
+    let text = String::from_utf8_lossy(&out.stdout);
+    // 듣는 주소가 아니므로 `listen`이 아니라 `external`로 나온다.
+    assert!(text.contains("\nexternal 192.0.2.7:4242\n"), "{text}");
+    assert!(!text.contains("listen 192.0.2.7"), "{text}");
+    // 바깥 주소를 적었다고 loopback에만 묶인 끝점이 "닿아 있다"가 되지는 않는다.
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("cause: this device has no network address besides loopback"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    std::fs::write(&conf, "net.external_addr=0.0.0.0:4242\n").expect("write");
+    let out = Command::new(BIN)
+        .args(["doctor", "--home", home.path(), "--bind", "127.0.0.1:0"])
+        .env_remove("NLINK_HOME")
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("net.external_addr"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// `doctor` — loopback에만 묶으면 고장으로 알리고 1로 끝난다(망을 건드리지 않는 경우라 빠르다).
 #[test]
 fn doctor_reports_this_side_of_the_network() {

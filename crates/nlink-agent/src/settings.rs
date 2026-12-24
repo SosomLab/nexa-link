@@ -68,6 +68,8 @@ pub const KEY_AUDIT_MAX: &str = "audit.max_bytes";
 pub const KEY_RECONNECT: &str = "connect.reconnect_max_secs";
 /// 터널 끝점을 묶을 로컬 UDP 주소 목록.
 pub const KEY_NET_BIND: &str = "net.bind";
+/// 밖에서 이 기기에 닿는 주소 목록(공인 주소 · 손으로 넘긴 포트).
+pub const KEY_NET_EXTERNAL: &str = "net.external_addr";
 /// 랑데부 릴레이 URL 목록.
 pub const KEY_NET_RELAY: &str = "net.relay";
 pub const KEY_NET_RELAY_TOKEN: &str = "net.relay_token";
@@ -198,6 +200,11 @@ pub const KEYS: &[KeyInfo] = &[
         about: "local UDP addresses of the tunnel endpoint",
     },
     KeyInfo {
+        key: KEY_NET_EXTERNAL,
+        accepts: "comma-separated ip:port list (empty = none; one real address each: not 0.0.0.0, loopback, multicast or broadcast, and not port 0)",
+        about: "addresses this device can be reached at from outside (a public address, a port you forwarded); offered to peers as direct-path candidates",
+    },
+    KeyInfo {
         key: KEY_NET_RELAY,
         accepts: "comma-separated URL list (empty = none)",
                 about: "rendezvous relays used to find peers; they never carry session data in direct-only",
@@ -310,6 +317,8 @@ pub struct Settings {
     pub reconnect_max_secs: u64,
     /// 끝점 로컬 주소.
     pub bind: Vec<SocketAddr>,
+    /// 밖에서 닿는 주소(상대에게 직접 경로 후보로 알린다).
+    pub external_addr: Vec<SocketAddr>,
     /// 랑데부 릴레이 URL.
     pub relay: Vec<String>,
     /// 릴레이 접근 토큰(없으면 보내지 않는다).
@@ -354,6 +363,7 @@ impl Default for Settings {
             port_tries: 10,
             reconnect_max_secs: 30,
             bind: Vec::new(),
+            external_addr: Vec::new(),
             relay: Vec::new(),
             relay_token: Secret::default(),
             audit_file: String::new(),
@@ -487,6 +497,10 @@ impl Settings {
                 .map(|a| a.parse().ok())
                 .collect::<Option<Vec<_>>>()
                 .map(|v| self.bind = v),
+            KEY_NET_EXTERNAL => list(value)
+                .map(|a| a.parse().ok().filter(external_addr_ok))
+                .collect::<Option<Vec<_>>>()
+                .map(|v| self.external_addr = v),
             KEY_NET_RELAY => {
                 let urls: Vec<String> = list(value).map(str::to_owned).collect();
                 let fine = urls.iter().all(|u| relay_url_ok(u));
@@ -590,6 +604,12 @@ impl Settings {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(","),
+            KEY_NET_EXTERNAL => self
+                .external_addr
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
             KEY_NET_RELAY => self.relay.join(","),
             KEY_NET_RELAY_TOKEN => self.relay_token.0.clone(),
             KEY_AUDIT_FILE => self.audit_file.clone(),
@@ -646,6 +666,19 @@ impl Settings {
             max_unknown_conns: self.acl_max_unknown_conns,
         }
     }
+}
+
+/// 밖에서 닿는 주소로 쓸 수 있는가. 상대가 그대로 패킷을 보낼 주소라, 한 기기를 가리키지 않는 값은 받지
+/// 않는다: 아무 주소(0.0.0.0 · ::) · 포트 0 · loopback(상대 자신에게 간다) · 멀티캐스트 · 브로드캐스트
+/// (여럿에게 간다).
+fn external_addr_ok(addr: &SocketAddr) -> bool {
+    let ip = addr.ip();
+    let broadcast = matches!(ip, std::net::IpAddr::V4(v4) if v4.is_broadcast());
+    addr.port() != 0
+        && !ip.is_unspecified()
+        && !ip.is_loopback()
+        && !ip.is_multicast()
+        && !broadcast
 }
 
 /// 릴레이 주소로 받아도 되는가 — `https://…`이거나, 평문 `http://`이면 **이 PC 자신**(loopback)일 때만.
@@ -721,6 +754,10 @@ mod tests {
                 "127.0.0.1:0".parse().expect("addr"),
                 "[::1]:7000".parse().expect("addr"),
             ],
+            external_addr: vec![
+                "192.0.2.7:4242".parse().expect("addr"),
+                "[2001:db8::7]:4242".parse().expect("addr"),
+            ],
             relay: vec!["https://relay.example".to_owned()],
             relay_token: Secret("tok-1.A.b~c+d/e=".to_owned()),
             audit_file: "logs/audit log.txt".to_owned(),
@@ -778,6 +815,19 @@ mod tests {
                 KEY_TARGET_TIMEOUT,
             ),
             ("net.bind=127.0.0.1", 1, KEY_NET_BIND),
+            ("net.external_addr=192.0.2.7", 1, KEY_NET_EXTERNAL),
+            ("net.external_addr=192.0.2.7:0", 1, KEY_NET_EXTERNAL),
+            ("net.external_addr=0.0.0.0:4242", 1, KEY_NET_EXTERNAL),
+            ("net.external_addr=[::]:4242", 1, KEY_NET_EXTERNAL),
+            ("net.external_addr=127.0.0.1:4242", 1, KEY_NET_EXTERNAL),
+            ("net.external_addr=[::1]:4242", 1, KEY_NET_EXTERNAL),
+            ("net.external_addr=224.0.0.1:4242", 1, KEY_NET_EXTERNAL),
+            (
+                "net.external_addr=255.255.255.255:4242",
+                1,
+                KEY_NET_EXTERNAL,
+            ),
+            ("net.external_addr=192.0.2.7:4242,nope", 1, KEY_NET_EXTERNAL),
             ("net.relay=relay.example", 1, KEY_NET_RELAY),
             ("net.relay=http://relay.example", 1, KEY_NET_RELAY),
             ("net.relay_token=has space", 1, KEY_NET_RELAY_TOKEN),

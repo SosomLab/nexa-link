@@ -430,3 +430,34 @@ async fn relay_id_matches_what_iroh_prints_for_the_endpoint() {
         iroh::SecretKey::from_bytes(&secret).public().to_string()
     );
 }
+
+/// `external_addrs`로 준 주소는 이 끝점이 상대에게 알리는 주소 목록에 들어간다 — 서버 없이 공인 주소를
+/// 직접 경로 후보로 넣는 수단(`net.external_addr`). 주지 않으면 들어가지 않는다.
+#[tokio::test]
+async fn a_configured_external_address_is_advertised() {
+    // 문서용 주소(RFC 5737) — 아무 데도 닿지 않는다. 여기서는 목록에 실리는지만 본다.
+    let outside: SocketAddr = "192.0.2.7:4242".parse().expect("addr");
+    let with = BindOptions {
+        external_addrs: vec![outside],
+        ..loopback_opts()
+    };
+    let a = IrohTransport::bind(generate_secret(), with)
+        .await
+        .expect("bind");
+    let b = IrohTransport::bind(generate_secret(), loopback_opts())
+        .await
+        .expect("bind");
+    let seen = tokio::time::timeout(LIMIT, async {
+        loop {
+            if a.local_addr().direct.contains(&outside) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(seen.is_ok(), "addresses: {:?}", a.local_addr().direct);
+    assert!(!b.local_addr().direct.contains(&outside));
+    a.close().await;
+    b.close().await;
+}
