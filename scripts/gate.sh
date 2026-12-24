@@ -24,7 +24,16 @@ cross_clippy() {
 # 딸린 기능(relay-test)이라 빌드 폴더를 따로 쓴다 — 평소 빌드 캐시를 뒤집지 않게.
 relay_test() {
   CARGO_TARGET_DIR=target/relay cargo clippy -p nlink-iroh --features relay-test --all-targets -- -D warnings || return 1
-  CARGO_TARGET_DIR=target/relay cargo test -p nlink-iroh --features relay-test --test relay --quiet
+  CARGO_TARGET_DIR=target/relay cargo test -p nlink-iroh --features relay-test --test relay --quiet || return 1
+  # 실제 실행 파일 둘 + 평문 loopback 릴레이(T-52) — 실행 파일은 평소 빌드 폴더의 것을 쓴다.
+  cargo build --quiet -p nexa-link || return 1
+  # 이름이 바뀌거나 #[ignore]가 빠지면 0개를 돌리고도 통과하므로 "1 passed"를 확인한다.
+  local out
+  out="$(NLINK_BIN="$PWD/target/debug/nexa-link" CARGO_TARGET_DIR=target/relay \
+    cargo test -p nlink-iroh --features relay-test --test relay --quiet -- --ignored two_real_programs 2>&1)"
+  local rc=$?
+  printf '%s\n' "$out"
+  [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -q 'test result: ok. 1 passed'
 }
 # 이 OS의 설치본을 만든다(도구가 없으면 SKIP). 설치는 하지 않는다 — 실제 설치 검증은 CI 러너의 몫.
 package_host() {

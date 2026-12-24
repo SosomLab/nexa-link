@@ -413,3 +413,173 @@ async fn joining_a_relay_is_quick_when_the_discovery_port_matches_or_is_off() {
     .await
     .expect("relay join test timed out");
 }
+
+/// 실제 실행 파일을 띄워 표준 출력과 표준 오류를 줄 단위로 한데 모은다(`two_real_programs_…` 시험용).
+struct Program {
+    child: std::process::Child,
+    lines: std::sync::mpsc::Receiver<String>,
+    seen: Vec<String>,
+}
+
+impl Program {
+    fn spawn(bin: &str, args: &[&str]) -> Self {
+        use std::io::BufRead;
+        use std::process::Stdio;
+        let mut child = std::process::Command::new(bin)
+            .args(args)
+            .env_remove("NLINK_HOME")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn nexa-link");
+        let (tx, lines) = std::sync::mpsc::channel();
+        let pump = |from: Box<dyn std::io::Read + Send>, tx: std::sync::mpsc::Sender<String>| {
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(from).lines().map_while(Result::ok) {
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+        };
+        pump(Box::new(child.stdout.take().expect("stdout")), tx.clone());
+        pump(Box::new(child.stderr.take().expect("stderr")), tx);
+        Self {
+            child,
+            lines,
+            seen: Vec::new(),
+        }
+    }
+
+    /// `needle`이 든 줄이 나올 때까지 기다린다. 안 나오면 그때까지 본 줄과 함께 실패한다.
+    fn wait_line(&mut self, needle: &str, limit: Duration) {
+        let until = Instant::now() + limit;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let Ok(line) = self.lines.recv_timeout(left) else {
+                panic!("no line with '{needle}'; saw {:?}", self.seen);
+            };
+            let hit = line.contains(needle);
+            self.seen.push(line);
+            if hit {
+                return;
+            }
+        }
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// 실제 `nexa-link` 실행 파일 둘 + 평문 loopback 릴레이로 "릴레이만 되는 망"을 만든다(TODO T-52 · journal §75).
+/// 단위 시험과 메모리 전송 시험은 통과했지만 이 구성에서만 드러난 결함이 있었다 — 누가 먼저 포기하든
+/// **양쪽 모두** 까닭(`cause:` 줄)을 내는지를 실행 파일로 본다:
+///
+/// 1. 제공 측이 먼저 포기(기다림 2초 대 8초) → `connect`는 상대가 닫은 사유로 까닭을 낸다.
+/// 2. 접속 측이 먼저 포기(8초 대 2초) → `expose`는 상대가 닫은 사유로 까닭을 낸다(`connect` · `proxy` 둘 다).
+///
+/// 실행 파일은 자체 서명 인증서를 받지 않으므로 릴레이는 평문(loopback에서만 허용되는 구성)이다.
+/// 게이트가 `NLINK_BIN`에 실행 파일 경로를 주고 `--ignored`로 부른다 — 경로 없이 부르면 실패한다.
+#[test]
+#[ignore = "needs NLINK_BIN (scripts/gate.sh full runs it)"]
+fn two_real_programs_both_say_why_when_only_the_relay_works() {
+    use iroh_relay::server::{RelayConfig, RelayUrls, Server, ServerConfig};
+    const PUNCH: &str = "cause: the peer was found through the relay but no direct path";
+    const SERVE: &str = "cause: a device connected but no direct path";
+    const STEP: Duration = Duration::from_secs(40);
+
+    let bin = std::env::var("NLINK_BIN").expect("set NLINK_BIN to the nexa-link program");
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (server, url) = rt.block_on(async {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut relay = RelayConfig::from_http_listener(listener).unwrap();
+        let url = format!("http://{}", relay.http_bind_addr);
+        relay.relay_urls = Some(RelayUrls::new([url.parse().unwrap()]).unwrap());
+        let mut config = ServerConfig::default();
+        config.relay = Some(relay);
+        (Server::spawn(config).await.unwrap(), url)
+    });
+
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("two-programs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let home = |name: &str| root.join(name).to_str().expect("utf-8 path").to_owned();
+    let id = |home: &str| {
+        let out = std::process::Command::new(&bin)
+            .args(["id", "--home", home])
+            .env_remove("NLINK_HOME")
+            .output()
+            .expect("run id");
+        assert!(out.status.success(), "id failed: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let settings = |home: &str, wait: u32| {
+        // 다시 잇기를 끈다 — 첫 시도에서 까닭이 빠져도 다음 시도가 가려 주지 않게(시도는 한 번뿐).
+        let text = format!(
+            "net.relay={url}\nnet.relay_quic_port=0\npath.direct_wait_secs={wait}\nconnect.reconnect_max_secs=0\n"
+        );
+        std::fs::write(std::path::Path::new(home).join("settings.conf"), text).unwrap();
+    };
+    let (serving, asking) = (home("serving"), home("asking"));
+    let (serving_id, asking_id) = (id(&serving), id(&asking));
+    // 서비스 포트는 닿을 필요가 없다 — 직접 경로가 없어 스트림을 열기 전에 끝난다.
+    let allow = format!("{asking_id}=tcp:9");
+    let expose = |wait: u32| {
+        settings(&serving, wait);
+        let mut p = Program::spawn(
+            &bin,
+            &[
+                "expose",
+                "--allow",
+                &allow,
+                "--home",
+                &serving,
+                "--bind",
+                "127.0.0.1:0",
+            ],
+        );
+        // 릴레이에 붙은 뒤에야 접속 측이 찾을 수 있다 — 접속 측은 한 번만 시도하므로 여기서 기다린다.
+        p.seen.push(format!("(expose wait={wait})"));
+        p.wait_line("relay ready", STEP);
+        p
+    };
+    let ask = |verb: &str, wait: u32| {
+        settings(&asking, wait);
+        let mut args = vec![verb, serving_id.as_str(), "tcp:9", "--home", &asking];
+        args.extend(["--bind", "[::1]:0"]);
+        if verb == "connect" {
+            args.extend(["--port", "0"]);
+        }
+        Program::spawn(&bin, &args)
+    };
+
+    // 1. 제공 측이 먼저 포기한다.
+    let mut e = expose(2);
+    let mut c = ask("connect", 8);
+    e.wait_line(SERVE, STEP);
+    c.wait_line(PUNCH, STEP);
+    drop((c, e));
+
+    // 2. 접속 측이 먼저 포기한다 — connect, 이어서 proxy.
+    let mut e = expose(8);
+    let mut c = ask("connect", 2);
+    c.wait_line(PUNCH, STEP);
+    e.wait_line(SERVE, STEP);
+    drop(c);
+    let mut p = ask("proxy", 2);
+    p.wait_line(PUNCH, STEP);
+    e.wait_line(SERVE, STEP);
+    drop((p, e));
+
+    rt.block_on(server.shutdown()).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+}
