@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # 망 흉내 측정 — 지연 · 손실 · 대역 제한이 있는 경로에서 터널의 지연과 처리량을 잰다(DR-10 · R-7의 이 PC 가능 부분).
 #
-#   scripts/netem.sh [--delay-ms N] [--mbps F] [--loss-pct F] [--jitter-ms N] [--queue-ms N] [--mib N] [--pings N]
+#   scripts/netem.sh [--delay-ms N] [--mbps F] [--loss-pct F] [--jitter-ms N] [--queue-ms N] [--mtu N] [--mib N] [--pings N]
 #       기본: 한 방향 25ms(왕복 50ms) · 50 Mbps · 손실 0 · 대량 16 MiB · 왕복 300회
+#       --mtu N = 경로 MTU(IP 패킷 크기 · 0 = 제한 없음): 그보다 큰 패킷이 조용히 사라지는 구간을 흉내 낸다.
 #   판정 줄: "★ NETEM OK" / "★ NETEM 실패: <까닭>"     결과: target/netem/<시각>/summary.txt
 #   NLINK_MEASURE_SETTINGS="키=값;키=값" — 양쪽 설정 파일에 적어 설정값별로 비교한다.
 #   NLINK_MEASURE_BIN — 잴 실행 파일(없으면 릴리스를 빌드).
@@ -20,11 +21,11 @@ cd "$(dirname "$0")/.."
 if [ -x "${HOME}/.cargo/bin/rustup" ]; then PATH="${HOME}/.cargo/bin:${PATH}"; export PATH; fi
 command -v python3 >/dev/null 2>&1 || { echo "SKIP: python3 not found"; exit 99; }
 
-DELAY=25; MBPS=50; LOSS=0; JITTER=0; QUEUE=50; MIB=16; PINGS=300
+DELAY=25; MBPS=50; LOSS=0; JITTER=0; QUEUE=50; MTU=0; MIB=16; PINGS=300
 while [ $# -ge 2 ]; do
   case "$1" in
     --delay-ms) DELAY="$2" ;; --mbps) MBPS="$2" ;; --loss-pct) LOSS="$2" ;; --jitter-ms) JITTER="$2" ;;
-    --queue-ms) QUEUE="$2" ;; --mib) MIB="$2" ;; --pings) PINGS="$2" ;;
+    --queue-ms) QUEUE="$2" ;; --mtu) MTU="$2" ;; --mib) MIB="$2" ;; --pings) PINGS="$2" ;;
     *) echo "unknown option: $1"; exit 2 ;;
   esac
   shift 2
@@ -54,7 +55,7 @@ fi
 unset NLINK_HOME
 {
   echo "# netem  commit=$(git rev-parse --short HEAD 2>/dev/null)  $(uname -sm)  $(date '+%Y-%m-%d %H:%M')"
-  echo "path delay_ms=${DELAY} (rtt $((DELAY * 2))ms) mbps=${MBPS} loss_pct=${LOSS} jitter_ms=${JITTER} queue_ms=${QUEUE}"
+  echo "path delay_ms=${DELAY} (rtt $((DELAY * 2))ms) mbps=${MBPS} loss_pct=${LOSS} jitter_ms=${JITTER} queue_ms=${QUEUE} mtu=${MTU}"
 } > "${SUM}"
 
 python3 scripts/lib/netbench.py serve > "${OUT}/echo.port" &
@@ -80,7 +81,7 @@ ADDR="$(sed -n 's/^listen //p' "${OUT}/expose.out" | head -1)"
 [ -n "${ADDR}" ] || fail "no listen address"
 
 python3 scripts/lib/netem.py "${ADDR}" --delay-ms "${DELAY}" --mbps "${MBPS}" --loss-pct "${LOSS}" \
-  --jitter-ms "${JITTER}" --queue-ms "${QUEUE}" > "${OUT}/netem.port" 2> "${OUT}/netem.err" &
+  --jitter-ms "${JITTER}" --queue-ms "${QUEUE}" --mtu "${MTU}" > "${OUT}/netem.port" 2> "${OUT}/netem.err" &
 NETEM=$!; PIDS="${PIDS} ${NETEM}"
 wait_for 10 test -s "${OUT}/netem.port" || fail "netem did not start"
 FRONT="$(cat "${OUT}/netem.port")"
@@ -94,7 +95,7 @@ LOCAL_PORT="$(sed -n 's/^forward 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "${OUT}/connec
 
 # UDP 서비스용 두 번째 접속(망 흉내도 따로 하나 — 같은 조건).
 python3 scripts/lib/netem.py "${ADDR}" --delay-ms "${DELAY}" --mbps "${MBPS}" --loss-pct "${LOSS}" \
-  --jitter-ms "${JITTER}" --queue-ms "${QUEUE}" --seed 2 > "${OUT}/netem2.port" 2> "${OUT}/netem2.err" &
+  --jitter-ms "${JITTER}" --queue-ms "${QUEUE}" --mtu "${MTU}" --seed 2 > "${OUT}/netem2.port" 2> "${OUT}/netem2.err" &
 PIDS="${PIDS} $!"
 wait_for 10 test -s "${OUT}/netem2.port" || fail "second netem did not start"
 "${BIN}" connect "${ID_B}" "udp:${UPORT}" --port 0 --addr "127.0.0.1:$(cat "${OUT}/netem2.port")" --home "${OUT}/home-a" \
