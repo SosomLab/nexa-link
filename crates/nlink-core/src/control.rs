@@ -13,7 +13,21 @@
 //!        session <기기 ID> <서비스> <tcp|udp> <열린 지 몇 초>     (세션마다 한 줄)
 //!        end
 //! 오류:  err <까닭>
+//!
+//! 요청:  nlctl 1 allow <기기 ID> <서비스>[,<서비스>...] [<초>]    (초 = 지금부터 그만큼만 허용)
+//!        nlctl 1 revoke <기기 ID> [<서비스>[,<서비스>...]]        (서비스가 없으면 그 기기를 통째로)
+//! 응답:  ok 1
+//!        changed <서비스>      (실제로 바뀐 것마다 한 줄 · 기기를 통째로 뺐으면 `changed *`)
+//!        end
+//!
+//! 요청:  nlctl 1 allowed
+//! 응답:  ok 1
+//!        rule <허용 목록 파일의 한 줄>
+//!        end
 //! ```
+//!
+//! 쓰기 요청(`allow` · `revoke`)을 받을지는 통로를 연 쪽이 정한다 — 통로의 접근 권한(소켓 0600)이
+//! 허용 목록 파일의 권한과 같아야 한다(이 요청으로 얻는 힘이 파일을 직접 고치는 힘을 넘지 않게).
 
 use core::fmt;
 
@@ -26,15 +40,54 @@ pub const MAGIC: &str = "nlctl";
 /// 이 형식의 판.
 pub const VERSION: u32 = 1;
 /// 요청 한 줄의 최대 길이(바이트 · 줄바꿈 포함). 넘으면 읽지 않고 끊는다.
-pub const MAX_REQUEST_LEN: usize = 64;
+pub const MAX_REQUEST_LEN: usize = 256;
+/// 요청 하나에 적을 수 있는 서비스 수.
+pub const MAX_SERVICES: usize = 8;
 
 /// 요청.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     /// 지금 상태(기기 ID · 떠 있은 시간 · 열린 세션).
     Status,
     /// 정상 종료(열린 세션을 닫고 끝낸다).
     Stop,
+    /// 허용 목록에 더한다(`for_secs` = 지금부터 그만큼만).
+    Allow {
+        /// 허용할 기기.
+        peer: PeerId,
+        /// 허용할 서비스(1개 이상).
+        services: Vec<Service>,
+        /// 기한(초). 없으면 기한 없음.
+        for_secs: Option<u64>,
+    },
+    /// 허용 목록에서 뺀다(서비스가 비면 그 기기를 통째로).
+    Revoke {
+        /// 뺄 기기.
+        peer: PeerId,
+        /// 뺄 서비스.
+        services: Vec<Service>,
+    },
+    /// 허용 목록을 보여 달라.
+    Allowed,
+}
+
+fn service_list(services: &[Service]) -> String {
+    services
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn parse_services(text: &str) -> Result<Vec<Service>, ControlError> {
+    let list: Vec<Service> = text
+        .split(',')
+        .map(|word| word.parse().map_err(|_| ControlError::Malformed))
+        .collect::<Result<_, _>>()?;
+    if list.len() > MAX_SERVICES {
+        return Err(ControlError::Malformed);
+    }
+    Ok(list)
 }
 
 /// 형식 오류.
@@ -65,28 +118,73 @@ impl std::error::Error for ControlError {}
 
 impl Request {
     /// 요청 한 줄(줄바꿈 포함).
-    pub fn encode(self) -> String {
+    pub fn encode(&self) -> String {
+        let head = format!("{MAGIC} {VERSION}");
         match self {
-            Self::Status => format!("{MAGIC} {VERSION} status\n"),
-            Self::Stop => format!("{MAGIC} {VERSION} stop\n"),
+            Self::Status => format!("{head} status\n"),
+            Self::Stop => format!("{head} stop\n"),
+            Self::Allowed => format!("{head} allowed\n"),
+            Self::Allow {
+                peer,
+                services,
+                for_secs,
+            } => {
+                let list = service_list(services);
+                match for_secs {
+                    None => format!("{head} allow {peer} {list}\n"),
+                    Some(secs) => format!("{head} allow {peer} {list} {secs}\n"),
+                }
+            }
+            Self::Revoke { peer, services } if services.is_empty() => {
+                format!("{head} revoke {peer}\n")
+            }
+            Self::Revoke { peer, services } => {
+                format!("{head} revoke {peer} {}\n", service_list(services))
+            }
         }
     }
 
     /// 요청 한 줄을 읽는다(끝의 줄바꿈은 있어도 없어도 된다).
     pub fn parse(line: &str) -> Result<Self, ControlError> {
-        let mut words = line.trim_end_matches(['\r', '\n']).split(' ');
-        let (Some(MAGIC), Some(version), Some(verb), None) =
-            (words.next(), words.next(), words.next(), words.next())
-        else {
+        let words: Vec<&str> = line.trim_end_matches(['\r', '\n']).split(' ').collect();
+        let [MAGIC, version, verb, args @ ..] = words.as_slice() else {
             return Err(ControlError::Malformed);
         };
         let version: u32 = version.parse().map_err(|_| ControlError::Malformed)?;
         if version != VERSION {
             return Err(ControlError::Version(version));
         }
-        match verb {
-            "status" => Ok(Self::Status),
-            "stop" => Ok(Self::Stop),
+        let peer = |word: &str| word.parse::<PeerId>().map_err(|_| ControlError::Malformed);
+        match (*verb, args) {
+            ("status", []) => Ok(Self::Status),
+            ("stop", []) => Ok(Self::Stop),
+            ("allowed", []) => Ok(Self::Allowed),
+            ("allow", [id, list]) => Ok(Self::Allow {
+                peer: peer(id)?,
+                services: parse_services(list)?,
+                for_secs: None,
+            }),
+            ("allow", [id, list, secs]) => {
+                // 0초 허용은 뜻이 없다 — 받지 않는다(기한 없는 허용으로 읽히지 않게).
+                let secs: u64 = secs.parse().map_err(|_| ControlError::Malformed)?;
+                if secs == 0 {
+                    return Err(ControlError::Malformed);
+                }
+                Ok(Self::Allow {
+                    peer: peer(id)?,
+                    services: parse_services(list)?,
+                    for_secs: Some(secs),
+                })
+            }
+            ("revoke", [id]) => Ok(Self::Revoke {
+                peer: peer(id)?,
+                services: Vec::new(),
+            }),
+            ("revoke", [id, list]) => Ok(Self::Revoke {
+                peer: peer(id)?,
+                services: parse_services(list)?,
+            }),
+            ("status" | "stop" | "allowed" | "allow" | "revoke", _) => Err(ControlError::Malformed),
             _ => Err(ControlError::UnknownRequest),
         }
     }
@@ -322,6 +420,102 @@ pub fn encode_error(error: &ControlError) -> String {
     format!("err {error}\n")
 }
 
+/// 요청은 읽었으나 해내지 못했을 때의 오류 답(까닭은 사람이 읽을 글 · 제어 문자는 빈칸으로).
+pub fn encode_failure(why: &str) -> String {
+    let clean: String = why
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    format!("err {clean}\n")
+}
+
+/// 답의 머리(`ok <판>`)와 꼬리(`end`)를 확인하고 사이의 줄들을 돌려준다.
+fn body(text: &str) -> Result<Vec<&str>, ControlError> {
+    if text.chars().any(|c| c.is_control() && c != '\n') {
+        return Err(ControlError::Malformed);
+    }
+    let mut lines: Vec<&str> = text.lines().collect();
+    let first = *lines.first().ok_or(ControlError::Malformed)?;
+    if let Some(why) = first.strip_prefix("err ") {
+        return Err(ControlError::Refused(why.to_owned()));
+    }
+    let version: u32 = first
+        .strip_prefix("ok ")
+        .and_then(|v| v.parse().ok())
+        .ok_or(ControlError::Malformed)?;
+    if version != VERSION {
+        return Err(ControlError::Version(version));
+    }
+    if lines.len() < 2 || lines.pop() != Some("end") {
+        return Err(ControlError::Malformed);
+    }
+    lines.remove(0);
+    Ok(lines)
+}
+
+/// `allow` · `revoke`가 실제로 바꾼 것.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// 기기를 통째로 뺐다.
+    pub whole_peer: bool,
+    /// 바뀐 서비스.
+    pub services: Vec<Service>,
+}
+
+impl Changes {
+    /// 답 글.
+    pub fn encode(&self) -> String {
+        let mut out = format!("ok {VERSION}\n");
+        if self.whole_peer {
+            out.push_str("changed *\n");
+        }
+        for service in &self.services {
+            out.push_str(&format!("changed {service}\n"));
+        }
+        out.push_str("end\n");
+        out
+    }
+
+    /// 답 글을 읽는다(모르는 줄은 건너뛴다 · `end`로 끝나야 한다).
+    pub fn parse(text: &str) -> Result<Self, ControlError> {
+        let mut out = Self::default();
+        for line in body(text)? {
+            match line.strip_prefix("changed ") {
+                Some("*") => out.whole_peer = true,
+                Some(word) => out
+                    .services
+                    .push(word.parse().map_err(|_| ControlError::Malformed)?),
+                None => {}
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// 허용 목록 답 — 파일 형식의 글(`acl::AccessList::to_text`)을 줄마다 `rule `을 붙여 싣는다.
+pub fn encode_rules(acl_text: &str) -> String {
+    let mut out = format!("ok {VERSION}\n");
+    for line in acl_text.lines().filter(|l| !l.trim().is_empty()) {
+        out.push_str("rule ");
+        out.extend(line.chars().map(|c| if c.is_control() { ' ' } else { c }));
+        out.push('\n');
+    }
+    out.push_str("end\n");
+    out
+}
+
+/// 허용 목록 답을 읽어 파일 형식의 글로 되돌린다(`acl::AccessList::parse`가 읽는다).
+pub fn parse_rules(text: &str) -> Result<String, ControlError> {
+    let mut out = String::new();
+    for line in body(text)? {
+        if let Some(rule) = line.strip_prefix("rule ") {
+            out.push_str(rule);
+            out.push('\n');
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,6 +581,103 @@ mod tests {
             assert_eq!(Request::parse(bad), Err(ControlError::Malformed), "{bad}");
         }
         assert!(Request::Status.encode().len() <= MAX_REQUEST_LEN);
+    }
+
+    #[test]
+    fn write_requests_round_trip_and_reject_bad_shapes() {
+        let peer = PeerId::from_bytes([7; 32]);
+        let ssh: Service = "ssh".parse().expect("service");
+        let web: Service = "tcp:8080".parse().expect("service");
+        let all = [
+            Request::Allowed,
+            Request::Allow {
+                peer,
+                services: vec![ssh],
+                for_secs: None,
+            },
+            Request::Allow {
+                peer,
+                services: vec![ssh, web],
+                for_secs: Some(3600),
+            },
+            Request::Revoke {
+                peer,
+                services: Vec::new(),
+            },
+            Request::Revoke {
+                peer,
+                services: vec![web],
+            },
+        ];
+        for request in &all {
+            let line = request.encode();
+            assert!(line.len() <= MAX_REQUEST_LEN, "{line}");
+            assert_eq!(Request::parse(&line).as_ref(), Ok(request), "{line}");
+        }
+        // 가장 긴 요청도 한 줄 상한 안에 든다.
+        let longest = Request::Allow {
+            peer,
+            services: vec!["tcp:65535".parse().expect("service"); MAX_SERVICES],
+            for_secs: Some(u64::MAX),
+        };
+        assert!(longest.encode().len() <= MAX_REQUEST_LEN);
+        for bad in [
+            format!("nlctl 1 allow {peer}"),
+            format!("nlctl 1 allow {peer} ssh 0"),
+            format!("nlctl 1 allow {peer} ssh soon"),
+            format!("nlctl 1 allow {peer} ssh 60 more"),
+            format!("nlctl 1 allow {peer} ssh,"),
+            format!("nlctl 1 allow {peer} nope"),
+            "nlctl 1 allow not-an-id ssh".to_owned(),
+            format!("nlctl 1 revoke {peer} ssh extra"),
+            "nlctl 1 revoke".to_owned(),
+            "nlctl 1 allowed now".to_owned(),
+            format!(
+                "nlctl 1 allow {peer} {}",
+                ["ssh"; MAX_SERVICES + 1].join(",")
+            ),
+        ] {
+            assert_eq!(Request::parse(&bad), Err(ControlError::Malformed), "{bad}");
+        }
+    }
+
+    #[test]
+    fn change_and_rule_answers_round_trip() {
+        let ssh: Service = "ssh".parse().expect("service");
+        let changes = Changes {
+            whole_peer: true,
+            services: vec![ssh],
+        };
+        assert_eq!(changes.encode(), "ok 1\nchanged *\nchanged ssh\nend\n");
+        assert_eq!(Changes::parse(&changes.encode()), Ok(changes));
+        assert_eq!(Changes::parse("ok 1\nend\n"), Ok(Changes::default()));
+        // 끊긴 답 · 오류 답 · 제어 문자.
+        assert_eq!(
+            Changes::parse("ok 1\nchanged ssh\n"),
+            Err(ControlError::Malformed)
+        );
+        assert_eq!(
+            Changes::parse("ok 1\nchanged nope\nend\n"),
+            Err(ControlError::Malformed)
+        );
+        assert_eq!(
+            Changes::parse(&encode_failure("disk\nfull")),
+            Err(ControlError::Refused("disk full".to_owned()))
+        );
+        assert_eq!(
+            Changes::parse("ok 1\nchanged ssh\u{1b}\nend\n"),
+            Err(ControlError::Malformed)
+        );
+
+        let text = "allow a ssh\nallow b rdp until=9\n";
+        let answer = encode_rules(text);
+        assert_eq!(
+            answer,
+            "ok 1\nrule allow a ssh\nrule allow b rdp until=9\nend\n"
+        );
+        assert_eq!(parse_rules(&answer).as_deref(), Ok(text));
+        assert_eq!(parse_rules("ok 1\nend\n").as_deref(), Ok(""));
+        assert_eq!(parse_rules("ok 1\nrule x\n"), Err(ControlError::Malformed));
     }
 
     fn status() -> Status {

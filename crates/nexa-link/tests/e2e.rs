@@ -466,8 +466,8 @@ fn control_channel_drops_long_and_unfinished_requests() {
         "{other_version}"
     );
 
-    // 상한(64바이트)을 넘는 줄: 줄바꿈이 있어도 답하지 않는다.
-    let mut long = vec![b'x'; 200];
+    // 상한(256바이트)을 넘는 줄: 줄바꿈이 있어도 답하지 않는다.
+    let mut long = vec![b'x'; 400];
     long.push(b'\n');
     let (reply, _) = ask(&long);
     assert_eq!(reply, "");
@@ -478,6 +478,95 @@ fn control_channel_drops_long_and_unfinished_requests() {
     assert!(took < std::time::Duration::from_secs(8), "{took:?}");
 
     assert!(run_ok(&["status", "--home", home.path()]).contains("sessions 0"));
+}
+
+/// 제어 통로의 쓰기 요청 — 떠 있는 에이전트가 허용 목록을 고치고(`allow` · `revoke`) 보여 준다(`allowed`).
+/// 명령줄의 `allow` · `revoke`도 에이전트가 떠 있으면 이 길로 간다(출력은 그대로).
+#[cfg(unix)]
+#[test]
+fn control_channel_edits_and_lists_the_allow_list() {
+    use std::io::{Read as _, Write as _};
+    use std::os::unix::net::UnixStream;
+    let home = TempHome::new("cw");
+    let _ = agent_id(&home);
+    let peer = agent_id(&TempHome::new("cw-peer"));
+    let mut exposer = Agent::spawn(&["expose", "--home", home.path(), "--bind", "127.0.0.1:0"]);
+    exposer.wait_line("ready", &mut Vec::new());
+    let sock = std::path::Path::new(home.path()).join("control.sock");
+    let ask = |request: String| -> String {
+        let mut stream = UnixStream::connect(&sock).expect("connect");
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .expect("timeout");
+        stream.write_all(request.as_bytes()).expect("write");
+        let mut reply = String::new();
+        let _ = stream.read_to_string(&mut reply);
+        reply
+    };
+
+    assert_eq!(ask("nlctl 1 allowed\n".to_owned()), "ok 1\nend\n");
+    // 더하기: 바뀐 것만 답한다 — 같은 요청을 다시 하면 바뀐 것이 없다.
+    let add = format!("nlctl 1 allow {peer} ssh,tcp:8080\n");
+    assert_eq!(
+        ask(add.clone()),
+        "ok 1\nchanged ssh\nchanged tcp:8080\nend\n"
+    );
+    assert_eq!(ask(add), "ok 1\nend\n");
+    assert_eq!(
+        ask("nlctl 1 allowed\n".to_owned()),
+        format!("ok 1\nrule allow {peer} ssh,tcp:8080\nend\n")
+    );
+    // 파일에도 그대로 있다(명령줄이 읽는 것과 같은 파일).
+    let listed = run_ok(&["allowed", "--home", home.path()]);
+    assert!(
+        listed.contains(&format!("allow {peer} ssh,tcp:8080")),
+        "{listed}"
+    );
+
+    // 명령줄도 같은 길로 가고 출력은 전과 같다.
+    let out = run_ok(&["allow", &peer, "rdp", "--for", "1h", "--home", home.path()]);
+    assert!(
+        out.starts_with("allowed ") && out.contains(" rdp for 1h"),
+        "{out}"
+    );
+    let out = run_ok(&["revoke", &peer, "ssh", "--home", home.path()]);
+    assert!(
+        out.starts_with("revoked ") && out.trim_end().ends_with(" ssh"),
+        "{out}"
+    );
+
+    // 통째로 빼기 · 다시 빼면 바뀐 것이 없다.
+    let drop_all = format!("nlctl 1 revoke {peer}\n");
+    assert_eq!(ask(drop_all.clone()), "ok 1\nchanged *\nend\n");
+    assert_eq!(ask(drop_all), "ok 1\nend\n");
+    assert_eq!(ask("nlctl 1 allowed\n".to_owned()), "ok 1\nend\n");
+
+    // 모양이 틀린 쓰기 요청은 아무것도 바꾸지 않고 오류 한 줄.
+    for bad in [
+        "nlctl 1 allow not-an-id ssh\n".to_owned(),
+        format!("nlctl 1 allow {peer}\n"),
+        format!("nlctl 1 allow {peer} ssh 0\n"),
+    ] {
+        assert_eq!(ask(bad.clone()), "err malformed control message\n", "{bad}");
+    }
+    assert_eq!(ask("nlctl 1 allowed\n".to_owned()), "ok 1\nend\n");
+}
+
+/// 에이전트가 떠 있지 않으면 `allow` · `revoke`는 전처럼 파일을 직접 고친다.
+#[test]
+fn allow_and_revoke_work_without_a_running_agent() {
+    let home = TempHome::new("nw");
+    let _ = agent_id(&home);
+    let peer = agent_id(&TempHome::new("nw-peer"));
+    let out = run_ok(&["allow", &peer, "ssh", "--home", home.path()]);
+    assert!(
+        out.starts_with("allowed ") && out.trim_end().ends_with(" ssh"),
+        "{out}"
+    );
+    assert!(run_ok(&["allowed", "--home", home.path()]).contains(&format!("allow {peer} ssh")));
+    let out = run_ok(&["revoke", &peer, "--home", home.path()]);
+    assert!(out.starts_with("revoked "), "{out}");
+    assert!(!run_ok(&["allowed", "--home", home.path()]).contains(&peer));
 }
 
 /// 강제로 죽은 에이전트가 남긴 잠금 파일 · 소켓 파일은 다음 `expose`를 막지 않는다.

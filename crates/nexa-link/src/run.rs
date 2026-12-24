@@ -401,14 +401,14 @@ fn save_acl(home_dir: &Path, acl: &AccessList) -> Result<(), String> {
     home::save_acl(home_dir, acl).map_err(|e| format!("allow list in {}: {e}", home_dir.display()))
 }
 
-/// `allow` — 허용 목록 파일에 기기 × 서비스를 더한다. `for_secs`를 주면 지금부터 그 초만큼만 허용한다
-/// (기한부 허가). 실행 중인 `expose`는 다음 요청부터 따른다.
-pub(crate) fn allow(
+/// 허용 목록 파일에 더한다 — 실제로 새로 들어가거나 기한이 바뀐 서비스를 돌려준다. 명령줄과 제어 통로가
+/// 같이 쓴다(출력은 부르는 쪽이 한다).
+fn apply_allow(
     home_dir: &Path,
     peer: PeerId,
     services: &[Service],
     for_secs: Option<u64>,
-) -> Result<(), String> {
+) -> Result<control::Changes, String> {
     let mut acl = acl_file(home_dir)?;
     let now = nlink_core::acl::unix_now();
     // 지난 허용은 이참에 치운다(판정에는 이미 없는 것과 같다). 시계를 읽지 못했을 때는 치우지
@@ -424,40 +424,114 @@ pub(crate) fn allow(
                 .ok_or("cannot read the clock, so an expiry cannot be set")?,
         ),
     };
-    for service in services {
-        if acl.allow_until(peer, *service, until) {
-            match for_secs {
-                None => println!("allowed {} {service}", peer.short()),
-                Some(secs) => println!(
-                    "allowed {} {service} for {}",
-                    peer.short(),
-                    hint::duration(secs)
-                ),
-            }
-        }
-    }
-    save_acl(home_dir, &acl)
+    let changed = services
+        .iter()
+        .copied()
+        .filter(|service| acl.allow_until(peer, *service, until))
+        .collect();
+    save_acl(home_dir, &acl)?;
+    Ok(control::Changes {
+        whole_peer: false,
+        services: changed,
+    })
 }
 
-/// `revoke` — 허용 목록 파일에서 뺀다. 서비스를 주지 않으면 그 기기를 통째로 뺀다.
-pub(crate) fn revoke(home_dir: &Path, peer: PeerId, services: &[Service]) -> Result<(), String> {
+/// 허용 목록 파일에서 뺀다(서비스가 비면 그 기기를 통째로) — 실제로 빠진 것을 돌려준다.
+fn apply_revoke(
+    home_dir: &Path,
+    peer: PeerId,
+    services: &[Service],
+) -> Result<control::Changes, String> {
     let mut acl = acl_file(home_dir)?;
     let now = nlink_core::acl::unix_now();
     if now != u64::MAX {
         acl.prune(now);
     }
-    if services.is_empty() {
-        if acl.revoke_peer(&peer) {
-            println!("revoked {}", peer.short());
+    let changes = if services.is_empty() {
+        control::Changes {
+            whole_peer: acl.revoke_peer(&peer),
+            services: Vec::new(),
         }
     } else {
-        for service in services {
-            if acl.revoke(&peer, *service) {
-                println!("revoked {} {service}", peer.short());
-            }
+        control::Changes {
+            whole_peer: false,
+            services: services
+                .iter()
+                .copied()
+                .filter(|service| acl.revoke(&peer, *service))
+                .collect(),
+        }
+    };
+    save_acl(home_dir, &acl)?;
+    Ok(changes)
+}
+
+/// 이 홈으로 떠 있는 `expose`가 있으면 그쪽에 시킨다 — 파일을 쓰는 손이 하나가 되고(에이전트 계정이 쓴다)
+/// UI와 같은 길을 탄다(DR-18). 에이전트가 없거나 · 이 OS에 통로가 없거나 · 옛 판이라 요청을 모르면 `None`
+/// (부르는 쪽이 파일을 직접 고친다 — 같은 일을 두 번 해도 결과는 같다).
+fn via_agent(
+    home_dir: &Path,
+    request: &control::Request,
+) -> Option<Result<control::Changes, String>> {
+    let reply = platform::control_ask(home_dir, &request.encode()).ok()?;
+    match control::Changes::parse(&reply) {
+        Ok(changes) => Some(Ok(changes)),
+        Err(control::ControlError::Refused(why))
+            if why != control::ControlError::UnknownRequest.to_string() =>
+        {
+            Some(Err(why))
+        }
+        Err(_) => None,
+    }
+}
+
+/// `allow` — 허용 목록에 기기 × 서비스를 더한다. `for_secs`를 주면 지금부터 그 초만큼만 허용한다
+/// (기한부 허가). 떠 있는 `expose`가 있으면 제어 통로로 시키고, 없으면 파일을 직접 고친다.
+pub(crate) fn allow(
+    home_dir: &Path,
+    peer: PeerId,
+    services: &[Service],
+    for_secs: Option<u64>,
+) -> Result<(), String> {
+    let request = control::Request::Allow {
+        peer,
+        services: services.to_vec(),
+        for_secs,
+    };
+    let changes = match via_agent(home_dir, &request) {
+        Some(done) => done?,
+        None => apply_allow(home_dir, peer, services, for_secs)?,
+    };
+    for service in &changes.services {
+        match for_secs {
+            None => println!("allowed {} {service}", peer.short()),
+            Some(secs) => println!(
+                "allowed {} {service} for {}",
+                peer.short(),
+                hint::duration(secs)
+            ),
         }
     }
-    save_acl(home_dir, &acl)
+    Ok(())
+}
+
+/// `revoke` — 허용 목록에서 뺀다. 서비스를 주지 않으면 그 기기를 통째로 뺀다.
+pub(crate) fn revoke(home_dir: &Path, peer: PeerId, services: &[Service]) -> Result<(), String> {
+    let request = control::Request::Revoke {
+        peer,
+        services: services.to_vec(),
+    };
+    let changes = match via_agent(home_dir, &request) {
+        Some(done) => done?,
+        None => apply_revoke(home_dir, peer, services)?,
+    };
+    if changes.whole_peer {
+        println!("revoked {}", peer.short());
+    }
+    for service in &changes.services {
+        println!("revoked {} {service}", peer.short());
+    }
+    Ok(())
 }
 
 /// `allowed` — 허용 목록 파일을 그 형식 그대로 보여 준다. 기한부 허용에는 남은 시간을 주석으로 단다
@@ -650,6 +724,7 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
         // `nexa-link stop`이 오면 깨운다(허가 하나를 남기므로 기다리기 전에 와도 놓치지 않는다).
         let stop = Arc::new(tokio::sync::Notify::new());
         let stop_asked = Arc::clone(&stop);
+        let ctl_home = home_dir.to_path_buf();
         let opened =
             platform::control_serve(&lock, home_dir, control::MAX_REQUEST_LEN, move |line| {
                 match control::Request::parse(line) {
@@ -677,6 +752,39 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
                         stop_asked.notify_one();
                         control::encode_ack()
                     }
+                    // 쓰기 요청 — 통로(소켓 0600)에 닿을 수 있는 쪽은 허용 목록 파일도 고칠 수 있는 쪽이다.
+                    // 파일을 고치면 판정(`LiveAcl`)이 그 파일을 다시 읽어 따른다.
+                    Ok(control::Request::Allow {
+                        peer,
+                        services,
+                        for_secs,
+                    }) => match apply_allow(&ctl_home, peer, &services, for_secs) {
+                        Ok(changes) => {
+                            for service in &changes.services {
+                                eprintln!("control: allowed {} {service}", peer.short());
+                            }
+                            changes.encode()
+                        }
+                        Err(why) => control::encode_failure(&why),
+                    },
+                    Ok(control::Request::Revoke { peer, services }) => {
+                        match apply_revoke(&ctl_home, peer, &services) {
+                            Ok(changes) => {
+                                if changes.whole_peer {
+                                    eprintln!("control: revoked {}", peer.short());
+                                }
+                                for service in &changes.services {
+                                    eprintln!("control: revoked {} {service}", peer.short());
+                                }
+                                changes.encode()
+                            }
+                            Err(why) => control::encode_failure(&why),
+                        }
+                    }
+                    Ok(control::Request::Allowed) => match acl_file(&ctl_home) {
+                        Ok(acl) => control::encode_rules(&acl.to_text()),
+                        Err(why) => control::encode_failure(&why),
+                    },
                     Err(e) => control::encode_error(&e),
                 }
             });
@@ -731,7 +839,7 @@ const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 const STOP_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// 떠 있는 `expose`에게 요청 하나를 보내고 답 글을 받는다(오류는 명령 이름을 붙여 사람이 읽을 글로).
-fn ask_agent(home_dir: &Path, what: &str, request: control::Request) -> Result<String, String> {
+fn ask_agent(home_dir: &Path, what: &str, request: &control::Request) -> Result<String, String> {
     use std::io::ErrorKind;
     platform::control_ask(home_dir, &request.encode()).map_err(|e| match e.kind() {
         ErrorKind::Unsupported => format!("'{what}' is not available on this OS yet"),
@@ -747,7 +855,7 @@ fn ask_agent(home_dir: &Path, what: &str, request: control::Request) -> Result<S
 /// `stopped`를 찍으므로, 이 명령이 0으로 끝나면 곧바로 같은 홈으로 다시 띄워도 된다.
 pub(crate) fn stop(home_dir: &Path) -> Result<(), String> {
     use std::io::ErrorKind;
-    let reply = ask_agent(home_dir, "stop", control::Request::Stop)?;
+    let reply = ask_agent(home_dir, "stop", &control::Request::Stop)?;
     control::parse_ack(&reply).map_err(|e| format!("stop: {e}"))?;
     let asked = std::time::Instant::now();
     loop {
@@ -768,7 +876,7 @@ pub(crate) fn stop(home_dir: &Path) -> Result<(), String> {
 
 /// `status` — 이 홈으로 떠 있는 `expose`에게 물어 지금 상태를 보여 준다.
 pub(crate) fn status(home_dir: &Path) -> Result<(), String> {
-    let reply = ask_agent(home_dir, "status", control::Request::Status)?;
+    let reply = ask_agent(home_dir, "status", &control::Request::Status)?;
     let status = control::Status::parse(&reply).map_err(|e| format!("status: {e}"))?;
     print!("{}", hint::status_text(&status));
     Ok(())
