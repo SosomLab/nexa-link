@@ -113,6 +113,59 @@ const CONTROL_ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_mi
 
 const AGENT_LOCK_FILE: &str = "agent.lock";
 
+/// 허용 목록을 고치는 동안 쥐는 잠금(파일 `allow.lock`). 놓으면(버리면) 풀린다.
+#[derive(Debug)]
+pub struct EditLock {
+    _file: fs::File,
+}
+
+/// 허용 목록 수정 잠금 파일.
+const EDIT_LOCK_FILE: &str = "allow.lock";
+/// 잠금을 기다리는 횟수 · 간격(기다리는 쪽 = 명령줄) — 수정은 읽고 고쳐 쓰는 짧은 일이라 길게 기다릴
+/// 까닭이 없다. 합쳐서 0.5초.
+const EDIT_LOCK_TRIES: u32 = 10;
+const EDIT_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// 허용 목록 수정 잠금을 잡는다 — 읽기부터 쓰기까지를 한 프로세스만 하게 한다. 둘이 겹치면 먼저 읽은 쪽의
+/// 쓰기가 나중 쪽의 변경을 지운다(회수가 지워지면 거둔 허용이 되살아난다). 에이전트 잠금과는 따로다:
+/// 그쪽은 "이 홈에 에이전트 하나"라는 뜻이고 떠 있는 내내 쥐고 있다.
+///
+/// `patient`이면 잠깐(합쳐 0.5초) 기다려 보고, 아니면 한 번만 시도한다 — 에이전트는 기다리는 동안 터널
+/// 중계까지 멈추므로 기다리지 않는다(요청한 쪽이 다시 하면 된다). 못 잡으면 `WouldBlock`.
+/// 홈 폴더가 아직 없으면 만든다(처음 쓰는 홈에서 `allow`부터 하는 경우).
+pub fn edit_lock(home: &Path, patient: bool) -> io::Result<EditLock> {
+    create_private_dir(home)?;
+    let path = home.join(EDIT_LOCK_FILE);
+    let mut options = fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    // 본인만 열 수 있게 — 읽기로만 열어도 잠금을 쥘 수 있어서, 남이 열 수 있으면 수정(회수)을 막을 수 있다.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(&path)?;
+    // 관리자가 먼저 만든 잠금 파일을 서비스 계정이 열지 못하는 일이 없게.
+    hand_to_folder_owner(&path)?;
+    let mut tries = 0;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(EditLock { _file: file }),
+            Err(fs::TryLockError::WouldBlock) if patient && tries < EDIT_LOCK_TRIES => {
+                tries += 1;
+                std::thread::sleep(EDIT_LOCK_WAIT);
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "the allow list is being changed by another nexa-link; try again",
+                ))
+            }
+            Err(fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
+}
+
 /// "이 홈으로 떠 있는 에이전트는 하나"를 지키는 잠금. 쥐고 있는 동안만 유효하고, 프로세스가 어떻게
 /// 끝나든(강제 종료 포함) OS가 풀어 준다 — 파일은 남아도 된다(잠금은 파일이 아니라 열린 핸들에 있다).
 #[derive(Debug)]
@@ -459,6 +512,36 @@ pub async fn shutdown_signal() {
         if tokio::signal::ctrl_c().await.is_err() {
             std::future::pending::<()>().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod edit_lock_tests {
+    use super::edit_lock;
+
+    #[test]
+    fn only_one_editor_holds_the_allow_list_at_a_time() {
+        let dir = std::env::temp_dir().join(format!("nlink-editlock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // 홈 폴더가 아직 없어도 잡힌다(폴더를 만든다).
+        let first = edit_lock(&dir, true).expect("first editor");
+        // 쥐고 있는 동안 다른 손은 물러난다(같은 프로세스의 다른 핸들도 막힌다) — 기다리든 아니든.
+        for patient in [true, false] {
+            let second = edit_lock(&dir, patient).expect_err("second editor must not get in");
+            assert_eq!(second.kind(), std::io::ErrorKind::WouldBlock);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join("allow.lock"))
+                .expect("lock file")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "only the owner may open the lock file");
+        }
+        drop(first);
+        let _again = edit_lock(&dir, false).expect("free again");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

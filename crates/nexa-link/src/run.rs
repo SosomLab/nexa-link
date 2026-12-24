@@ -439,6 +439,14 @@ fn acl_file(home_dir: &Path) -> Result<AccessList, String> {
     home::load_acl(home_dir).map_err(|e| format!("allow list in {}: {e}", home_dir.display()))
 }
 
+/// 허용 목록을 읽고 고쳐 쓰는 동안 쥐는 잠금 — 명령줄 둘, 또는 명령줄과 에이전트가 겹쳐도 한쪽의 변경이
+/// 사라지지 않게 한다.
+/// `patient` = 잠깐 기다려 보는가(명령줄) — 에이전트는 기다리지 않는다(그동안 터널 중계가 멈춘다).
+fn edit_lock(home_dir: &Path, patient: bool) -> Result<platform::EditLock, String> {
+    platform::edit_lock(home_dir, patient)
+        .map_err(|e| format!("allow list in {}: {e}", home_dir.display()))
+}
+
 fn save_acl(home_dir: &Path, acl: &AccessList) -> Result<(), String> {
     home::save_acl(home_dir, acl).map_err(|e| format!("allow list in {}: {e}", home_dir.display()))
 }
@@ -450,7 +458,9 @@ fn apply_allow(
     peer: PeerId,
     services: &[Service],
     for_secs: Option<u64>,
+    patient: bool,
 ) -> Result<control::Changes, String> {
+    let _editing = edit_lock(home_dir, patient)?;
     let mut acl = acl_file(home_dir)?;
     let now = nlink_core::acl::unix_now();
     // 지난 허용은 이참에 치운다(판정에는 이미 없는 것과 같다). 시계를 읽지 못했을 때는 치우지
@@ -483,7 +493,9 @@ fn apply_revoke(
     home_dir: &Path,
     peer: PeerId,
     services: &[Service],
+    patient: bool,
 ) -> Result<control::Changes, String> {
+    let _editing = edit_lock(home_dir, patient)?;
     let mut acl = acl_file(home_dir)?;
     let now = nlink_core::acl::unix_now();
     if now != u64::MAX {
@@ -542,7 +554,7 @@ pub(crate) fn allow(
     };
     let changes = match via_agent(home_dir, &request) {
         Some(done) => done?,
-        None => apply_allow(home_dir, peer, services, for_secs)?,
+        None => apply_allow(home_dir, peer, services, for_secs, true)?,
     };
     for service in &changes.services {
         match for_secs {
@@ -565,7 +577,7 @@ pub(crate) fn revoke(home_dir: &Path, peer: PeerId, services: &[Service]) -> Res
     };
     let changes = match via_agent(home_dir, &request) {
         Some(done) => done?,
-        None => apply_revoke(home_dir, peer, services)?,
+        None => apply_revoke(home_dir, peer, services, true)?,
     };
     if changes.whole_peer {
         println!("revoked {}", peer.short());
@@ -815,7 +827,7 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
                         peer,
                         services,
                         for_secs,
-                    }) => match apply_allow(&ctl_home, peer, &services, for_secs) {
+                    }) => match apply_allow(&ctl_home, peer, &services, for_secs, false) {
                         Ok(changes) => {
                             for service in &changes.services {
                                 eprintln!("control: allowed {} {service}", peer.short());
@@ -825,7 +837,7 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
                         Err(why) => control::encode_failure(&why),
                     },
                     Ok(control::Request::Revoke { peer, services }) => {
-                        match apply_revoke(&ctl_home, peer, &services) {
+                        match apply_revoke(&ctl_home, peer, &services, false) {
                             Ok(changes) => {
                                 if changes.whole_peer {
                                     eprintln!("control: revoked {}", peer.short());

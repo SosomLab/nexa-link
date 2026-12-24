@@ -569,6 +569,22 @@ fn allow_and_revoke_work_without_a_running_agent() {
     assert!(!run_ok(&["allowed", "--home", home.path()]).contains(&peer));
 }
 
+/// 한 번도 쓰지 않은 홈(폴더가 아직 없다)에서 `allow`부터 해도 된다 — 수정 잠금이 폴더보다 먼저
+/// 필요해져서 실패하던 적이 있다.
+#[test]
+fn allow_works_in_a_home_that_does_not_exist_yet() {
+    let home = TempHome::new("nh");
+    let peer = agent_id(&TempHome::new("nh-peer"));
+    let fresh = format!("{}/not-made-yet", home.path());
+    assert!(!std::path::Path::new(&fresh).exists());
+    let out = run_ok(&["allow", &peer, "ssh", "--home", &fresh]);
+    assert!(out.starts_with("allowed "), "{out}");
+    assert!(run_ok(&["allowed", "--home", &fresh]).contains(&format!("allow {peer} ssh")));
+    // 없는 홈에서 회수부터 해도 오류가 아니다(뺄 것이 없을 뿐).
+    let other = format!("{}/also-not-made", home.path());
+    run_ok(&["revoke", &peer, "--home", &other]);
+}
+
 /// 강제로 죽은 에이전트가 남긴 잠금 파일 · 소켓 파일은 다음 `expose`를 막지 않는다.
 #[cfg(unix)]
 #[test]
