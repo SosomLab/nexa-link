@@ -37,6 +37,7 @@ const REVIEWED_KEYS: &[&str] = &[
     "net.external_addr",
     "net.relay",
     "net.relay_token",
+    "net.relay_quic_port",
     "audit.file",
     "audit.max_bytes",
     "net.initial_mtu",

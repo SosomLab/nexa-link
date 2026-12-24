@@ -273,6 +273,7 @@ async fn endpoint(home_dir: &Path, settings: &Settings) -> Result<IrohTransport,
     let opts = BindOptions {
         relay_urls: settings.relay.clone(),
         relay_token: settings.relay_token.get().map(str::to_owned),
+        relay_quic_port: Some(settings.relay_quic_port),
         bind_addrs: settings.bind.clone(),
         external_addrs: settings.external_addr.clone(),
         datagram_send_buffer: Some(settings.udp_send_buffer_bytes),

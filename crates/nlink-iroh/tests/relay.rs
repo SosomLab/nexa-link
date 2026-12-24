@@ -367,3 +367,49 @@ async fn a_relay_only_network_stays_on_the_relay_and_is_diagnosed_as_punch_failu
     .await
     .expect("relay-only test timed out");
 }
+
+/// 릴레이의 주소 발견 포트를 맞추면(또는 묻지 않으면) 릴레이에 곧바로 붙는다 — 기본 포트(7842)로 묻는데
+/// 답이 없으면 약 3초를 기다린 뒤에야 붙는다(`net.relay_quic_port`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn joining_a_relay_is_quick_when_the_discovery_port_matches_or_is_off() {
+    timeout(LIMIT, async {
+        let (_map, url, server) = iroh::test_utils::run_relay_server().await.unwrap();
+        let qad = server
+            .quic_addr()
+            .expect("the test relay answers address discovery")
+            .port();
+        let join = |port: Option<u16>| {
+            let url = url.to_string();
+            async move {
+                let opts = BindOptions {
+                    relay_urls: vec![url],
+                    relay_quic_port: port,
+                    bind_addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0))],
+                    ..BindOptions::default()
+                };
+                let t = IrohTransport::bind_trusting_test_relay(generate_secret(), opts)
+                    .await
+                    .unwrap();
+                let t0 = Instant::now();
+                while t.local_addr().relay.is_none() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let took = t0.elapsed();
+                t.close().await;
+                took
+            }
+        };
+        let matched = join(Some(qad)).await;
+        let off = join(Some(0)).await;
+        let default = join(None).await;
+        println!("relay: join matched={matched:?} off={off:?} default(7842)={default:?}");
+        // 기본 포트의 3초는 라이브러리의 상수라 단정하지 않는다 — 맞추거나 끄면 그 기다림이 없다는 것만 본다.
+        assert!(
+            matched < Duration::from_millis(1500),
+            "matched port: {matched:?}"
+        );
+        assert!(off < Duration::from_millis(1500), "discovery off: {off:?}");
+    })
+    .await
+    .expect("relay join test timed out");
+}

@@ -73,6 +73,8 @@ pub const KEY_NET_EXTERNAL: &str = "net.external_addr";
 /// 랑데부 릴레이 URL 목록.
 pub const KEY_NET_RELAY: &str = "net.relay";
 pub const KEY_NET_RELAY_TOKEN: &str = "net.relay_token";
+/// 릴레이의 주소 발견(QAD) UDP 포트(0 = 묻지 않는다).
+pub const KEY_NET_RELAY_QUIC_PORT: &str = "net.relay_quic_port";
 /// 경로 MTU 탐색 전에 쓸 UDP 페이로드 크기.
 pub const KEY_NET_INITIAL_MTU: &str = "net.initial_mtu";
 /// 스트림 하나의 수신 창 바이트(0 = 전송 기본값).
@@ -210,6 +212,11 @@ pub const KEYS: &[KeyInfo] = &[
                 about: "rendezvous relays used to find peers; they never carry session data in direct-only",
     },
     KeyInfo {
+        key: KEY_NET_RELAY_QUIC_PORT,
+        accepts: "0..=65535 (0 = do not ask)",
+        about: "UDP port on which the relays answer address discovery; change it only if your relay uses another port or has address discovery turned off (a wrong port costs about 3 seconds each time a relay is joined)",
+    },
+    KeyInfo {
         key: KEY_MEM_RECLAIM,
         accepts: "0..=3600",
         about: "after traffic stops for this many seconds, memory the process no longer uses is handed back to the OS (0 = never)",
@@ -319,6 +326,8 @@ pub struct Settings {
     pub bind: Vec<SocketAddr>,
     /// 밖에서 닿는 주소(상대에게 직접 경로 후보로 알린다).
     pub external_addr: Vec<SocketAddr>,
+    /// 릴레이의 주소 발견 UDP 포트(0 = 묻지 않는다).
+    pub relay_quic_port: u16,
     /// 랑데부 릴레이 URL.
     pub relay: Vec<String>,
     /// 릴레이 접근 토큰(없으면 보내지 않는다).
@@ -364,6 +373,7 @@ impl Default for Settings {
             reconnect_max_secs: 30,
             bind: Vec::new(),
             external_addr: Vec::new(),
+            relay_quic_port: 7842,
             relay: Vec::new(),
             relay_token: Secret::default(),
             audit_file: String::new(),
@@ -497,6 +507,9 @@ impl Settings {
                 .map(|a| a.parse().ok())
                 .collect::<Option<Vec<_>>>()
                 .map(|v| self.bind = v),
+            KEY_NET_RELAY_QUIC_PORT => {
+                number(value, 0, 65535_u16).map(|v| self.relay_quic_port = v)
+            }
             KEY_NET_EXTERNAL => list(value)
                 .map(|a| a.parse().ok().filter(external_addr_ok))
                 .collect::<Option<Vec<_>>>()
@@ -610,6 +623,7 @@ impl Settings {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(","),
+            KEY_NET_RELAY_QUIC_PORT => self.relay_quic_port.to_string(),
             KEY_NET_RELAY => self.relay.join(","),
             KEY_NET_RELAY_TOKEN => self.relay_token.0.clone(),
             KEY_AUDIT_FILE => self.audit_file.clone(),
@@ -754,6 +768,7 @@ mod tests {
                 "127.0.0.1:0".parse().expect("addr"),
                 "[::1]:7000".parse().expect("addr"),
             ],
+            relay_quic_port: 3478,
             external_addr: vec![
                 "192.0.2.7:4242".parse().expect("addr"),
                 "[2001:db8::7]:4242".parse().expect("addr"),
@@ -829,6 +844,8 @@ mod tests {
             ),
             ("net.external_addr=192.0.2.7:4242,nope", 1, KEY_NET_EXTERNAL),
             ("net.relay=relay.example", 1, KEY_NET_RELAY),
+            ("net.relay_quic_port=65536", 1, KEY_NET_RELAY_QUIC_PORT),
+            ("net.relay_quic_port=-1", 1, KEY_NET_RELAY_QUIC_PORT),
             ("net.relay=http://relay.example", 1, KEY_NET_RELAY),
             ("net.relay_token=has space", 1, KEY_NET_RELAY_TOKEN),
             ("acl.silent_deny=yes", 1, KEY_ACL_SILENT),

@@ -20,8 +20,8 @@ use iroh::endpoint::{
     QuicTransportConfig, ReadError, SendDatagramError, StoppedError, VarInt, WriteError,
 };
 use iroh::{
-    Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr,
-    Watcher as _,
+    Endpoint, EndpointAddr, PublicKey, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey,
+    TransportAddr, Watcher as _,
 };
 use nlink_core::id::PeerId;
 use nlink_core::policy::{Congestion, DatagramGuard, PathState};
@@ -61,6 +61,14 @@ pub struct BindOptions {
     /// 릴레이에 보낼 접근 토큰(토큰 가진 쪽만 받는 릴레이용). 릴레이 URL이 전부 `https://`일 때만
     /// 받는다 — 평문 연결로 토큰을 흘리지 않는다.
     pub relay_token: Option<String>,
+    /// 릴레이의 주소 발견(QUIC Address Discovery) UDP 포트. `None` = 라이브러리 기본(7842) · `Some(0)` =
+    /// 묻지 않는다 · 그 밖 = 그 포트로 묻는다(목록의 모든 릴레이에 같이 적용).
+    ///
+    /// 끝점은 릴레이에 붙을 때 이 포트로 "내 바깥 주소가 무엇으로 보이느냐"를 묻고, 답이 없으면 약 3초를
+    /// 기다린 뒤에야 릴레이를 쓸 수 있게 된다(iroh 1.7.0 실측 3.03초 ↔ 맞는 포트나 묻지 않음 0.25초).
+    /// 릴레이가 다른 포트를 쓰거나 주소 발견을 껐을 때 맞춘다. 묻지 않으면 릴레이가 알려 주는 바깥 주소를
+    /// 잃는다(NAT 뒤에서 직접 경로 후보가 줄 수 있다).
+    pub relay_quic_port: Option<u16>,
     /// 묶을 UDP 소켓 주소. 비어 있으면 iroh 기본(IPv4 · IPv6 임의 주소 · 임의 포트).
     pub bind_addrs: Vec<SocketAddr>,
     /// 밖에서 이 끝점에 닿는 주소(사용자가 아는 공인 주소 · 손으로 넘긴 포트). 스스로 알아낸 주소와 함께
@@ -146,6 +154,7 @@ impl core::fmt::Debug for BindOptions {
                 "relay_token",
                 &self.relay_token.as_ref().map(|_| "<hidden>"),
             )
+            .field("relay_quic_port", &self.relay_quic_port)
             .field("bind_addrs", &self.bind_addrs)
             .field("external_addrs", &self.external_addrs)
             .field("datagram_send_buffer", &self.datagram_send_buffer)
@@ -259,19 +268,31 @@ impl IrohTransport {
         let relay_mode = if opts.relay_urls.is_empty() {
             RelayMode::Disabled
         } else {
-            let mut urls = Vec::with_capacity(opts.relay_urls.len());
+            let mut relays = Vec::with_capacity(opts.relay_urls.len());
             for s in &opts.relay_urls {
                 let url: RelayUrl = s.parse().map_err(|_| other("relay url does not parse"))?;
-                urls.push(url);
+                // URL만으로 만들면 주소 발견 포트는 라이브러리 기본(7842)이다.
+                let mut relay = RelayConfig::from(url);
+                match opts.relay_quic_port {
+                    None => {}
+                    Some(0) => relay.quic = None,
+                    Some(port) => {
+                        if let Some(quic) = relay.quic.as_mut() {
+                            quic.port = port;
+                        }
+                    }
+                }
+                relays.push(relay);
             }
+            let map = RelayMap::from_iter(relays);
             match &opts.relay_token {
                 Some(token) => {
                     if !opts.relay_urls.iter().all(|u| u.starts_with("https://")) {
                         return Err(other("a relay token needs https relay urls"));
                     }
-                    RelayMode::Custom(RelayMap::from_iter(urls).with_auth_token(token.as_str()))
+                    RelayMode::Custom(map.with_auth_token(token.as_str()))
                 }
-                None => RelayMode::custom(urls),
+                None => RelayMode::Custom(map),
             }
         };
         // Minimal = 빈 설정(주소 찾기 없음 · 릴레이 없음) + 암호 공급자만.
