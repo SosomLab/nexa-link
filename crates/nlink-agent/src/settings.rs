@@ -44,6 +44,10 @@ pub const KEY_TARGET_TIMEOUT: &str = "tunnel.target_connect_timeout_secs";
 pub const KEY_ACL_RECHECK: &str = "acl.recheck_secs";
 /// 허용되지 않은 요청에 응답 없이 끊을지.
 pub const KEY_ACL_SILENT: &str = "acl.silent_deny";
+/// 허용 목록에 없는 기기들이 함께 맺어 둘 수 있는 연결 수.
+pub const KEY_ACL_MAX_UNKNOWN: &str = "acl.max_unknown_conns";
+/// 기기 하나가 함께 맺어 둘 수 있는 연결 수.
+pub const KEY_MAX_CONNS_PER_PEER: &str = "quic.max_conns_per_peer";
 /// 접속을 받는 시간대.
 pub const KEY_ACL_HOURS: &str = "acl.hours";
 /// UDP 흐름을 닫는 유휴 초.
@@ -159,6 +163,16 @@ pub const KEYS: &[KeyInfo] = &[
         about: "how many received-but-unread bytes one connection may hold across all its streams (0 = no limit); bounds the memory a device that merely completed the handshake can pin",
     },
     KeyInfo {
+        key: KEY_MAX_CONNS_PER_PEER,
+        accepts: "1..=256",
+        about: "how many connections one device may hold at once (each 'connect' or 'proxy' run is one connection); further ones are closed at once",
+    },
+    KeyInfo {
+        key: KEY_ACL_MAX_UNKNOWN,
+        accepts: "0..=256",
+        about: "how many connections devices that are not on the allow list may hold at once, all of them together (0 = such a device is cut off without the 'not allowed' reply); allowed devices are not counted",
+    },
+    KeyInfo {
         key: KEY_MAX_STREAMS,
         accepts: "1..=1024",
         about: "how many streams the peer may have open at once on one connection (one TCP connection through the tunnel uses one stream)",
@@ -264,6 +278,10 @@ pub struct Settings {
     pub acl_recheck_secs: u64,
     /// 허용되지 않은 요청에 응답 없이 끊는다.
     pub acl_silent_deny: bool,
+    /// 허용 목록에 없는 기기들의 연결 수 상한.
+    pub acl_max_unknown_conns: u32,
+    /// 기기 하나의 연결 수 상한.
+    pub max_conns_per_peer: u32,
     /// 접속을 받는 시간대(없으면 언제나).
     pub acl_hours: Option<nlink_core::acl::Hours>,
     /// direct-only 데이터그램 판정 방식.
@@ -318,6 +336,8 @@ impl Default for Settings {
             udp_flow_idle_secs: tunnel.udp_flow_idle.as_secs(),
             acl_recheck_secs: tunnel.acl_recheck.as_secs(),
             acl_silent_deny: tunnel.silent_deny,
+            acl_max_unknown_conns: tunnel.max_unknown_conns,
+            max_conns_per_peer: tunnel.max_conns_per_peer,
             acl_hours: None,
             udp_send_buffer_bytes: 65_536,
             udp_direct_guard: DatagramGuard::Strict,
@@ -448,6 +468,12 @@ impl Settings {
                 window(value, 65_536, 1_073_741_824_u32).map(|v| self.receive_window_bytes = v)
             }
             KEY_MAX_STREAMS => number(value, 1, 1024_u32).map(|v| self.max_streams = v),
+            KEY_MAX_CONNS_PER_PEER => {
+                number(value, 1, 256_u32).map(|v| self.max_conns_per_peer = v)
+            }
+            KEY_ACL_MAX_UNKNOWN => {
+                number(value, 0, 256_u32).map(|v| self.acl_max_unknown_conns = v)
+            }
             KEY_IDLE_TIMEOUT => number(value, 10, 300).map(|v| self.idle_timeout_secs = v),
             KEY_CONGESTION => match value {
                 "default" => Some(Congestion::TransportDefault),
@@ -550,6 +576,8 @@ impl Settings {
             KEY_SEND_WINDOW => self.send_window_bytes.unwrap_or(0).to_string(),
             KEY_RECEIVE_WINDOW => self.receive_window_bytes.unwrap_or(0).to_string(),
             KEY_MAX_STREAMS => self.max_streams.to_string(),
+            KEY_MAX_CONNS_PER_PEER => self.max_conns_per_peer.to_string(),
+            KEY_ACL_MAX_UNKNOWN => self.acl_max_unknown_conns.to_string(),
             KEY_IDLE_TIMEOUT => self.idle_timeout_secs.to_string(),
             KEY_CONGESTION => match self.congestion {
                 Congestion::TransportDefault => "default",
@@ -616,6 +644,8 @@ impl Settings {
             udp_flow_idle: Duration::from_secs(self.udp_flow_idle_secs),
             acl_recheck: Duration::from_secs(self.acl_recheck_secs),
             silent_deny: self.acl_silent_deny,
+            max_conns_per_peer: self.max_conns_per_peer,
+            max_unknown_conns: self.acl_max_unknown_conns,
         }
     }
 }
@@ -646,6 +676,8 @@ mod tests {
             udp_flow_idle_secs: 120,
             acl_recheck_secs: 2,
             acl_silent_deny: true,
+            acl_max_unknown_conns: 2,
+            max_conns_per_peer: 3,
             acl_hours: nlink_core::acl::Hours::parse("22:00-06:00+09:00"),
             udp_send_buffer_bytes: 8192,
             udp_direct_guard: DatagramGuard::Selected,

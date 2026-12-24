@@ -7,10 +7,11 @@
 //!
 //! 끌 수 없는 기본선: 허용 목록 판정 · loopback 한정(대상도 리스너도) · direct-only의 직접 경로 고정.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use nlink_core::acl::{Access, Decision};
@@ -54,6 +55,11 @@ pub struct TunnelConfig {
     pub acl_recheck: Duration,
     /// 허용되지 않은 요청에 거절 응답을 보내지 않고 스트림만 끊는다(인증 전 무응답 · 옵션).
     pub silent_deny: bool,
+    /// 기기 하나가 함께 맺어 둘 수 있는 연결 수(넘치면 새 연결을 곧바로 닫는다).
+    pub max_conns_per_peer: u32,
+    /// 허용 목록에 없는 기기들이 함께 맺어 둘 수 있는 연결 수 — 기기 ID는 얼마든지 새로 만들 수 있으므로
+    /// 기기별 상한만으로는 모르는 기기의 연결을 묶지 못한다. 허용된 기기는 이 수에 들지 않는다.
+    pub max_unknown_conns: u32,
 }
 
 impl Default for TunnelConfig {
@@ -67,6 +73,8 @@ impl Default for TunnelConfig {
             udp_flow_idle: Duration::from_secs(60),
             acl_recheck: Duration::from_secs(5),
             silent_deny: false,
+            max_conns_per_peer: 16,
+            max_unknown_conns: 4,
         }
     }
 }
@@ -270,11 +278,23 @@ where
         return end;
     }
     let mut conns = JoinSet::new();
+    let table = Arc::new(Mutex::new(ConnTable::default()));
     loop {
         while conns.try_join_next().is_some() {}
         match transport.accept().await {
             Ok(conn) => {
-                conns.spawn(serve_conn(conn, Arc::clone(&cfg)));
+                let peer = conn.peer();
+                match reserve(&table, peer, is_known(cfg.acl.as_ref(), &peer), &cfg.tunnel) {
+                    Some(slot) => {
+                        let cfg = Arc::clone(&cfg);
+                        conns.spawn(async move {
+                            serve_conn(conn, cfg).await;
+                            drop(slot);
+                        });
+                    }
+                    // 기록을 남기지 않는다 — 이 줄은 허용되지 않은 기기가 얼마든지 만들 수 있다.
+                    None => conn.close("too many connections"),
+                }
             }
             // 끝점이 닫혔을 때만 끝낸다. 그 밖의 오류(연결 하나의 실패)로 제공을 멈추면 신원을 증명하지
             // 않은 패킷 몇 개가 이 PC의 모든 세션을 끊을 수 있다 — 잠깐 쉬고 계속 받는다.
@@ -284,6 +304,90 @@ where
             Err(_) => tokio::time::sleep(ACCEPT_BACKOFF).await,
         }
     }
+}
+
+/// 허용 목록에 살아 있는 허용이 하나라도 있는 기기인가(서비스는 무엇이든 — 모르는 기기는 어느 서비스를
+/// 물어도 같은 답이다). 접속 시간대 밖이면 모두 모르는 기기로 센다.
+fn is_known(acl: &dyn Access, peer: &PeerId) -> bool {
+    matches!(
+        acl.decide(peer, Service::Ssh),
+        Decision::Allow | Decision::DenyService
+    )
+}
+
+/// 새 연결을 받을지의 판정.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Admit {
+    Yes,
+    /// 그 기기의 연결이 이미 상한이다.
+    PeerFull,
+    /// 모르는 기기들의 연결이 이미 상한이다.
+    UnknownFull,
+}
+
+/// 새 연결을 받아도 되는가(순수 계산). `from_peer` = 그 기기가 지금 맺어 둔 연결 수 ·
+/// `unknown` = 모르는 기기들이 지금 맺어 둔 연결 수.
+fn admit_conn(known: bool, from_peer: u32, unknown: u32, cfg: &TunnelConfig) -> Admit {
+    if from_peer >= cfg.max_conns_per_peer {
+        Admit::PeerFull
+    } else if !known && unknown >= cfg.max_unknown_conns {
+        Admit::UnknownFull
+    } else {
+        Admit::Yes
+    }
+}
+
+/// 지금 맺어 둔 연결의 수(기기별 · 모르는 기기 합계).
+#[derive(Debug, Default)]
+struct ConnTable {
+    per_peer: HashMap<PeerId, u32>,
+    unknown: u32,
+}
+
+/// 연결 하나의 자리 — 버려지면 표에서 빠진다.
+#[derive(Debug)]
+struct Slot {
+    table: Arc<Mutex<ConnTable>>,
+    peer: PeerId,
+    known: bool,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = table.per_peer.get_mut(&self.peer) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                table.per_peer.remove(&self.peer);
+            }
+        }
+        if !self.known {
+            table.unknown = table.unknown.saturating_sub(1);
+        }
+    }
+}
+
+/// 자리를 잡는다. 상한에 닿았으면 `None`.
+fn reserve(
+    table: &Arc<Mutex<ConnTable>>,
+    peer: PeerId,
+    known: bool,
+    cfg: &TunnelConfig,
+) -> Option<Slot> {
+    let mut held = table.lock().unwrap_or_else(PoisonError::into_inner);
+    let from_peer = held.per_peer.get(&peer).copied().unwrap_or(0);
+    if admit_conn(known, from_peer, held.unknown, cfg) != Admit::Yes {
+        return None;
+    }
+    *held.per_peer.entry(peer).or_insert(0) += 1;
+    if !known {
+        held.unknown += 1;
+    }
+    Some(Slot {
+        table: Arc::clone(table),
+        peer,
+        known,
+    })
 }
 
 async fn serve_conn<C>(conn: C, cfg: Arc<ServeConfig>)
@@ -848,6 +952,52 @@ mod tests {
             fwd,
             _serve: serve_task,
         }
+    }
+
+    #[test]
+    fn admit_conn_mcdc() {
+        let cfg = TunnelConfig {
+            max_conns_per_peer: 2,
+            max_unknown_conns: 1,
+            ..TunnelConfig::default()
+        };
+        // 기준: 아는 기기 · 상한 아래 → 받는다.
+        assert_eq!(admit_conn(true, 1, 0, &cfg), Admit::Yes);
+        // 기기별 상한만 뒤집는다.
+        assert_eq!(admit_conn(true, 2, 0, &cfg), Admit::PeerFull);
+        // 모르는 기기 · 자리 있음 → 받는다 / 자리 없음만 뒤집는다 → 거절.
+        assert_eq!(admit_conn(false, 0, 0, &cfg), Admit::Yes);
+        assert_eq!(admit_conn(false, 0, 1, &cfg), Admit::UnknownFull);
+        // 아는 기기만 뒤집는다 → 모르는 기기 자리가 찼어도 받는다(모르는 기기가 아는 기기를 밀어내지 못한다).
+        assert_eq!(admit_conn(true, 0, 1, &cfg), Admit::Yes);
+    }
+
+    #[test]
+    fn strangers_cannot_crowd_out_allowed_devices_and_slots_come_back() {
+        let cfg = TunnelConfig {
+            max_conns_per_peer: 2,
+            max_unknown_conns: 2,
+            ..TunnelConfig::default()
+        };
+        let acl = allow(Service::Rdp);
+        let (friend, table) = (PeerId::from_bytes(A), Arc::default());
+        assert!(
+            is_known(&acl, &friend),
+            "an allowed device is known whatever the service"
+        );
+        // 서로 다른 모르는 기기 셋 — 기기 ID를 바꿔 가며 붙어도 둘까지만.
+        let stranger = |n: u8| PeerId::from_bytes([n; 32]);
+        assert!(!is_known(&acl, &stranger(7)));
+        let s1 = reserve(&table, stranger(7), false, &cfg).expect("first stranger");
+        let _s2 = reserve(&table, stranger(8), false, &cfg).expect("second stranger");
+        assert!(reserve(&table, stranger(9), false, &cfg).is_none());
+        // 허용된 기기는 그래도 들어온다 — 제 상한까지.
+        let _f1 = reserve(&table, friend, true, &cfg).expect("friend 1");
+        let _f2 = reserve(&table, friend, true, &cfg).expect("friend 2");
+        assert!(reserve(&table, friend, true, &cfg).is_none());
+        // 연결이 끝나면 자리가 돌아온다.
+        drop(s1);
+        assert!(reserve(&table, stranger(9), false, &cfg).is_some());
     }
 
     fn allow(service: Service) -> AccessList {

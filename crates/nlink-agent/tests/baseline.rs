@@ -15,6 +15,8 @@ use nlink_agent::settings::{Settings, KEYS};
 const REVIEWED_KEYS: &[&str] = &[
     "quic.receive_window_bytes",
     "quic.max_streams",
+    "quic.max_conns_per_peer",
+    "acl.max_unknown_conns",
     "mem.reclaim_idle_secs",
     "path.policy",
     "path.direct_wait_secs",
