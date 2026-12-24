@@ -19,7 +19,7 @@
 
 ```bash
 cargo build --workspace                  # Debug(기본 — 15 §4)
-cargo build --release -p nexa-link       # 릴리스 프로필
+bash scripts/release-build.sh            # 릴리스 — 빌드한 PC의 경로를 지우고 검사까지(남에게 줄 파일은 이것으로)
 cargo run -q -p nexa-link -- --version   # 버전 = 루트 Cargo.toml [workspace.package] 한 곳
 cargo run -q -p nexa-link -- --smoke     # 스모크(실행 파일이 뜨고 core에 닿는지만) → "smoke ok <버전>"
 ```
@@ -41,7 +41,7 @@ push 전에 돌린다. 빨강이면 push하지 않는다(DR-5). 단계를 순차
 | 5 | `test` | `cargo test --workspace --quiet` | ● | ● |
 | 6 | `smoke` | `cargo run -q -p nexa-link -- --smoke` | ● | ● |
 | 6-2 | `relay` | `cargo test -p nlink-iroh --features relay-test --test relay`(+ 같은 기능으로 clippy) — 이 PC에 시험용 릴레이를 띄워 릴레이로 만나 직접 경로로 옮겨 가는 흐름 · 빌드 폴더 `target/relay` | | ● |
-| 7 | `release-size` | `cargo build --release -p nexa-link` → `size <파일> <바이트> bytes` 한 줄 | | ● |
+| 7 | `release-size` | `scripts/release-build.sh`(홈 경로가 남거나 Windows 정적 CRT가 풀리면 실패) → `size <파일> <바이트> bytes` 한 줄 | | ● |
 | 8 | `budget` | `scripts/measure.sh` — 측정 뒤 `scripts/budget.conf`의 예산과 대조(넘으면 실패 · 항목별 `budget …` 줄) | | ● |
 
 - 인자를 생략하면 `quick`. `full`이 아닌 값은 모두 1~6단계만 돈다(값을 검사하지 않고 요약 머리와 판정 줄에 그대로 찍힌다).
