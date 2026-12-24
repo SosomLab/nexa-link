@@ -85,7 +85,7 @@ PC 두 대: **A**에 서비스(예: SSH 서버)가 있고 **B**가 A에 접속�
    nexa-link expose
    ```
 
-   `expose`는 `id …`, 로컬 주소마다 `listen <ip:port>` 한 줄, `ready`를 찍습니다. 띄워 둡니다. 이번 실행에만 허용하려면 `expose --allow <peer-id>=<service>[,<service>...]`를 씁니다(허용 목록 파일은 바뀌지 않습니다).
+   `expose`는 `id …`, 로컬 주소마다 `listen <ip:port>` 한 줄(`net.external_addr`에 적은 주소는 `external <ip:port>` 줄), `ready`를 찍습니다. 띄워 둡니다. 이번 실행에만 허용하려면 `expose --allow <peer-id>=<service>[,<service>...]`를 씁니다(허용 목록 파일은 바뀌지 않습니다).
 
 3. B에서 접속합니다. RDP · 화면 공유는 `connect`가 로컬 포트를 열고 쓸 클라이언트 명령을 알려 줍니다.
 

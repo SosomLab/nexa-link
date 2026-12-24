@@ -85,7 +85,7 @@ Two PCs: **A** has the service (for example an SSH server), **B** connects to it
    nexa-link expose
    ```
 
-   `expose` prints `id …`, one `listen <ip:port>` line per local address, and `ready`. Leave it running. You can also allow a peer for this run only with `expose --allow <peer-id>=<service>[,<service>...]` (the allow file is not changed).
+   `expose` prints `id …`, one `listen <ip:port>` line per local address (plus an `external <ip:port>` line for each address set in `net.external_addr`), and `ready`. Leave it running. You can also allow a peer for this run only with `expose --allow <peer-id>=<service>[,<service>...]` (the allow file is not changed).
 
 3. On B, connect. For RDP and Screen Sharing, `connect` opens a local port and prints a hint for the client to use:
 
