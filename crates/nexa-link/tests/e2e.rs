@@ -849,7 +849,8 @@ fn autostart_system_prints_a_boot_time_definition_for_the_device_wide_folder() {
     };
     let packaged = run_ok(&["autostart", "--system", "--program", installed]);
     assert!(packaged.contains(installed), "{packaged}");
-    assert!(!packaged.contains("target"), "{packaged}");
+    // 시험이 돌린 실행 파일(빌드 폴더 안)의 경로는 들어가지 않는다.
+    assert!(!packaged.contains(BIN), "{packaged}");
     let relative = Command::new(BIN)
         .args(["autostart", "--program", "bin/nexa-link"])
         .output()

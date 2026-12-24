@@ -44,20 +44,26 @@ jobs:
       - name: package (linux deb)
         if: runner.os == 'Linux'
         run: |
-          PKG="$(bash packaging/linux/build-deb.sh | tee /dev/stderr | sed -n 's/^★ PACKAGE OK //p')"
+          bash packaging/linux/build-deb.sh > package.log 2>&1 || { cat package.log; exit 1; }
+          cat package.log
+          PKG="$(sed -n 's/^★ PACKAGE OK //p' package.log)"
           test -n "$PKG"
           NLINK_CI_SYSTEM=1 NLINK_PKG="$PKG" bash scripts/system-service-linux.sh
       - name: package (macos pkg)
         if: runner.os == 'macOS'
         run: |
-          PKG="$(bash packaging/macos/build-pkg.sh | tee /dev/stderr | sed -n 's/^★ PACKAGE OK //p')"
+          bash packaging/macos/build-pkg.sh > package.log 2>&1 || { cat package.log; exit 1; }
+          cat package.log
+          PKG="$(sed -n 's/^★ PACKAGE OK //p' package.log)"
           test -n "$PKG"
           NLINK_CI_SYSTEM=1 NLINK_PKG="$PKG" bash scripts/system-service-macos.sh
       - name: package (windows zip)
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          PKG="$(bash packaging/windows/build-zip.sh | tee /dev/stderr | sed -n 's/^★ PACKAGE OK //p')"
+          bash packaging/windows/build-zip.sh > package.log 2>&1 || { cat package.log; exit 1; }
+          cat package.log
+          PKG="$(sed -n 's/^★ PACKAGE OK //p' package.log)"
           test -n "$PKG"
           NLINK_CI_SYSTEM=1 NLINK_PKG="$PKG" bash scripts/system-service-windows.sh
       - name: upload packages
