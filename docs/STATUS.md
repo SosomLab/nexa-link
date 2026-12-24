@@ -2,14 +2,14 @@
 
 > 현황의 원본(CLAUDE.md 현 단계는 여기를 가리킨다). 최신 위 · 같은 날 여러 건이면 "N차"로 쌓는다. 상세는 [journal](journal/), 요약은 [DEVLOG](DEVLOG.md), 결정은 [10](10-decision-record.md).
 
-## ▶ 다음 세션 시작점(12-25 새벽 · [journal 12-24 §23~§62](journal/2026-12-24.md) · 최신 구간 = §57~§62 보안 점검과 수정)
+## ▶ 다음 세션 시작점(12-25 새벽 · [journal 12-24 §23~§65](journal/2026-12-24.md) · 최신 구간 = §57~§64 보안 점검과 수정 · §65 Windows ARM64)
 
 - **지금 되는 것**(전부 시험 · 실행 파일로 확인): `expose` ↔ `connect`로 TCP 서비스(rdp · vnc · ssh · tcp:N)와 UDP 흐름(rdp · vnc · udp:N) 터널 · `proxy`로 실제 `ssh`가 ProxyCommand 접속 · 허용 목록(`allow [--for 2h]` · `revoke` · `allowed`) — 실행 중인 `expose`에 바로 반영 · 회수 · 만료되면 열린 세션도 5초 안에 끊김 · 설정 파일(`config` · 키 30개) · 도우미(`ssh-config` · `--rdp-file` · `autostart` · `relay-id`) · `status`(떠 있는 `expose`의 열린 세션 · 릴레이 상태) · `stop`(정상 종료) · `doctor`(이쪽 망 점검) · `connect` 실패 때 까닭 한 줄(`cause:`) · 한 홈에 에이전트 하나(`agent.lock` · 3-OS) · direct-only 강제 · 끊긴 터널 자동 재연결(로컬 포트 유지).
 - **시스템 서비스**(12-24 저녁 · T-33 첫 조각): `autostart --system`이 부팅 때 `expose`를 띄우는 정의를 출력(Linux = systemd 시스템 유닛 · 권한 없는 계정 + 샌드박스 / macOS = LaunchDaemon · root / Windows = 부팅 작업 · SYSTEM + 방화벽 규칙) · 기기 공용 폴더는 `--system`(`sudo nexa-link --system allow …`). **세 OS 모두 CI 러너에 실제 등록해 확인**(`scripts/system-service-{linux,macos,windows}.sh` · 터널 왕복까지 · [journal §46~§47](journal/2026-12-24.md)) — 확인하지 못한 것은 재부팅 뒤 로그인 전 접속(러너는 재부팅 불가).
 - **제어 통로**(T-34 · T-46): 읽기 `status` · `stop`에 쓰기 요청 `allow` · `revoke` · `allowed`를 더했다 — 명령줄은 에이전트가 떠 있으면 통로로, 없으면 파일을 직접 고친다([journal §55](journal/2026-12-24.md)). Windows는 이름 있는 파이프(DR-20 · 권한 = 시스템 · 관리자 · 만든 계정 · [journal §56](journal/2026-12-24.md)) — CI의 Windows 작업에서 시험 통과 · **다른 일반 사용자가 실제로 거절되는지는 미확인**(계정 둘 필요).
 - **망 진단**(T-43 · DR-19 0단): `doctor` · `cause:` 줄은 안정 API만 쓴다 — UDP가 나가는지와 NAT 유형은 **재지 않고** 그렇다고 적는다([journal §53~§54](journal/2026-12-24.md)).
-- **보안**(DR-21 · 12-25 독립 검토 = 높음 2 · 중간 5 · 낮음 8 · 소스 읽기 기준 · [journal §57~§62](journal/2026-12-24.md)):
-  - 고침 — 인증 없는 패킷으로 `expose`가 끝나던 것(H-1) · 허용되지 않은 기기의 자원 상한(스트림 · 수신 창 · 연결 수 = 기기당 16 · 모르는 기기 합계 4 · H-2) · 공용 DNS 폴백 차단(M-3) · Windows 공용 폴더 선점(M-1)과 임시 폴더의 등록 스크립트(M-5) · 로그 속도 제한(M-4) · 평문 릴레이는 loopback만(L-7).
+- **보안**(DR-21 · 12-25 독립 검토 = 높음 2 · 중간 5 · 낮음 8 · 소스 읽기 기준 · [journal §57~§64](journal/2026-12-24.md)):
+  - 고침 — 인증 없는 패킷으로 `expose`가 끝나던 것(H-1) · 허용되지 않은 기기의 자원 상한(스트림 · 수신 창 · 연결 수 = 기기당 16 · 모르는 기기 합계 4 · H-2) · 공용 DNS 폴백 차단(M-3) · Windows 공용 폴더 선점(M-1)과 임시 폴더의 등록 스크립트(M-5) · 로그 속도 제한(M-4) · 평문 릴레이는 loopback만(L-7) · `ssh-config`의 인용(L-3) · Windows 통로의 답을 받은 뒤 생존 재확인(L-2).
   - 남음 — 등록 없이 `--system`을 쓸 때의 폴더 검사(`unsafe` 예외 결정 필요) · 연결 수 상한을 실제 전송으로 넘겨 보는 시험 · 낮음 항목(T-47~T-49) · 인터페이스 주소 노출(M-2)은 라이브러리 한계라 문서로만 안내([01 §7-4](01-architecture.md)).
   - 의존 crate 공개 권고 대조 = 게이트 full의 `advisories`(12-24 첫 결과 취약점 0건) · 개인정보 안내문 = [PRIVACY.md](../PRIVACY.md)(영어 원본 · [한국어](../PRIVACY.ko.md)).
 - **보호 옵션**(DR-15 · 전부 기본 끔 · 기본선 위에 더하는 것만): 인증 전 무응답 `acl.silent_deny` · 기한부 허가 `allow --for` · 감사 기록 파일 `audit.file` · 릴레이 접근 토큰 `net.relay_token` · 안전번호 대조 `verify`도 구현. 접속 시간대 제한 `acl.hours`도 구현 · 남은 것 = 리스너 접근 제한(OS별) · 접속 승인(UI).
@@ -20,7 +20,7 @@
 - **구조**: `nlink-core` · `nlink-agent` · `nlink-iroh` · **`nlink-plat`**(12-24 분리 — OS 결합: 홈 폴더 · 권한 · 제어 통로 · 신호 · 자동 시작) · `nexa-link`(bin). **OS 분기는 `nlink-plat`에만 둔다** — 게이트가 Windows · Linux 대상으로 교차 분석하는 범위가 거기까지다([journal §38~§39](journal/2026-12-24.md)).
 - **설치본**(T-40 · 첫 조각): `.deb` · `.pkg` · zip + `install.cmd` — 설치하면 시스템 서비스가 등록 · 기동된다. 3-OS 모두 CI 러너에 실제 설치해 확인(Linux · Windows `9a4e02a` · macOS `066cefa`) · 서명 없음.
 - **다음 후보**([TODO](TODO.md)): 보안 검토의 남은 항목(T-49 낮음 · T-47 · T-48 잔여) → 진단의 나머지(T-43 — `proxy` · `expose` 쪽 안내) → 서버를 거치지 않는 우회 수단(T-44) → 실제 PC에서 재부팅 뒤 접속 확인(R-2와 함께) → GUI wrapper(T-41 — CLI 쪽 전제는 갖춰짐) → 손실 복구(실제 망 실측 뒤).
-- **CI**(작업별 결론으로 본다 · 12-25 00:35 기준): 3-OS 모두 초록인 최신 커밋 = `ee69905`. `3616722` · `9589e2b` · `d2d167c`는 Windows · Linux 초록(서비스 · 설치본 단계 포함) · macOS는 `3616722`가 러너를 배정받지 못해 취소(실행 표시는 failure · 시험은 돌지 않음), 뒤 둘은 대기 중 → **이 커밋들의 macOS CI는 미확인**. 심어 둔 Windows 공용 폴더가 치워지는 것은 `3616722` 로그 원문으로 확인(`nexa-link.untrusted-…`).
+- **CI**(작업별 결론으로 본다 · 12-25 00:50 기준): 3-OS 모두 초록인 최신 커밋 = `d2d167c`. 그 뒤 `e77133c` · `ffeda5c` · `449597e`는 Windows · Linux 초록 · macOS는 `e77133c`가 취소, 나머지는 대기 → **이 커밋들의 macOS CI는 미확인**(`3616722` · `9589e2b`의 macOS 취소는 `d2d167c`의 성공이 대신한다). 심어 둔 Windows 공용 폴더가 치워지는 것은 `3616722` 로그 원문으로 확인(`nexa-link.untrusted-…`).
 - 확정 대기(기술 스택 · 자체 화면 프로토콜 · 예산 수치)는 [10 §2](10-decision-record.md) — 권장안으로 진행 중([15 §9](15-dev-methodology.md)). 권한 설정 제안본은 사용자 적용 대기.
 - 커밋 제목의 T 번호: 초기 여섯 커밋은 임시 번호 · 정본은 TODO 표.
 
