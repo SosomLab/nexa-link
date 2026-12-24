@@ -350,6 +350,56 @@ async fn datagram_flood_never_blocks_and_newest_survives() {
 }
 
 /// 릴레이 토큰은 평문(`http://`) 릴레이와 함께 쓸 수 없다 — 묶기 전에 거절한다.
+/// 실패한 핸드셰이크는 수락 고리를 끝내지 않는다 — 다른 프로토콜로 두드린 뒤에도 바른 접속이 받아진다.
+/// (전에는 실패 하나가 `accept`의 오류가 되어 제공 측 전체가 끝났다 · DR-21.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_handshakes_do_not_end_accepting() {
+    use iroh::endpoint::presets;
+    let server = IrohTransport::bind(generate_secret(), loopback_opts())
+        .await
+        .unwrap();
+    let addr = server.local_addr();
+    let target = iroh::EndpointAddr::from_parts(
+        iroh::PublicKey::from_bytes(addr.id.as_bytes()).unwrap(),
+        addr.direct.iter().copied().map(iroh::TransportAddr::Ip),
+    );
+    // 틀린 프로토콜 이름으로 여러 번 두드린다 — 전부 핸드셰이크에서 실패한다.
+    let stranger = iroh::Endpoint::builder(presets::Minimal)
+        .clear_ip_transports()
+        .bind_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .unwrap()
+        .bind()
+        .await
+        .unwrap();
+    // 수락을 기다리는 동안 두드린다 — 수락은 오류로 끝나지 않고 계속 기다려야 한다.
+    let accepting = tokio::spawn({
+        let server = server.clone();
+        async move { server.accept().await }
+    });
+    for _ in 0..3 {
+        let knocked = timeout(LIMIT, stranger.connect(target.clone(), b"not-nexa-link")).await;
+        assert!(
+            knocked.unwrap().is_err(),
+            "a foreign protocol must not connect"
+        );
+    }
+    assert!(
+        !accepting.is_finished(),
+        "a failed handshake ended accepting"
+    );
+    let client = IrohTransport::bind(generate_secret(), loopback_opts())
+        .await
+        .unwrap();
+    let conn = timeout(LIMIT, client.connect(&addr))
+        .await
+        .unwrap()
+        .unwrap();
+    let accepted = timeout(LIMIT, accepting).await.unwrap().unwrap().unwrap();
+    assert_eq!(accepted.peer(), client.local_id());
+    assert_eq!(conn.peer(), server.local_id());
+    stranger.close().await;
+}
+
 #[tokio::test]
 async fn relay_token_is_refused_with_a_plain_http_relay() {
     let opts = BindOptions {

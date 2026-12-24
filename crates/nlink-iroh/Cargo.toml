@@ -39,6 +39,8 @@ iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring"] }
 noq-proto = { version = "=1.7.0", default-features = false }
 # 경로 목록 스트림(PathListStream)을 폴링할 Stream trait만 쓴다(의존 0 · 이미 전이 의존).
 futures-core = { version = "0.3", default-features = false }
+# 핸드셰이크를 따로 돌리고 시간 제한을 건다(JoinSet · timeout · Mutex). iroh가 이미 쓰는 crate라 새 의존이 아니다.
+tokio = { workspace = true }
 # 시험용 릴레이에 접근 제어를 달 때만(tests/relay.rs의 토큰 시험 · `relay-test` 기능 뒤). iroh의
 # test-utils가 이미 끌어오는 것과 같은 crate · 같은 판이다 — 배포 실행 파일에는 들어가지 않는다.
 iroh-relay = { version = "=1.7.0", default-features = false, features = ["server"], optional = true }

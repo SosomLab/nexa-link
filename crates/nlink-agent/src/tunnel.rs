@@ -32,6 +32,8 @@ use crate::udp::{self, FlowStats};
 
 /// 요청을 읽는 버퍼 — 머리말 최대 길이 + 데이터그램 요청의 흐름 번호.
 const REQUEST_BUF: usize = MAX_REQUEST_LEN + FLOW_ID_LEN;
+/// 수락이 (끝점이 닫힌 것 말고) 오류를 냈을 때 다시 받기 전에 쉬는 시간.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
 /// 양쪽이 함께 쓰는 터널 설정.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,7 +276,12 @@ where
             Ok(conn) => {
                 conns.spawn(serve_conn(conn, Arc::clone(&cfg)));
             }
-            Err(e) => return TunnelEnd::Transport(e),
+            // 끝점이 닫혔을 때만 끝낸다. 그 밖의 오류(연결 하나의 실패)로 제공을 멈추면 신원을 증명하지
+            // 않은 패킷 몇 개가 이 PC의 모든 세션을 끊을 수 있다 — 잠깐 쉬고 계속 받는다.
+            Err(e) if e.kind == nlink_core::transport::TransportErrorKind::Closed => {
+                return TunnelEnd::Transport(e)
+            }
+            Err(_) => tokio::time::sleep(ACCEPT_BACKOFF).await,
         }
     }
 }
@@ -400,14 +407,18 @@ async fn serve_stream<C: Connection>(
     // 무응답 옵션에서 응답을 받을 자격 = 읽을 수 있는 요청이고 그 서비스에 허용된 상대일 때뿐이다.
     // 허용 판정보다 앞선 거절(읽지 못한 머리말 · 직접 경로에 묶지 못함)에 답하면, 그 답과 무응답을
     // 견주어 "목록에 없다"를 알아낼 수 있다.
-    let entitled = parsed
+    // 허용 판정은 요청 하나에 한 번만 한다(판정은 허용 목록 파일을 다시 읽는다 — 거절되는 요청으로
+    // 그 일을 두 배로 시킬 수 없게).
+    let decision = parsed
         .as_ref()
-        .is_ok_and(|p| cfg.acl.decide(&peer, p.req.service) == Decision::Allow);
+        .ok()
+        .map(|p| cfg.acl.decide(&peer, p.req.service));
+    let entitled = decision == Some(Decision::Allow);
     let checked = parsed.and_then(|p| {
         report.service = Some(p.req.service);
         if !pinned {
             Err(Some(Reply::Unavailable))
-        } else if cfg.acl.decide(&peer, p.req.service) != Decision::Allow {
+        } else if !entitled {
             Err(Some(Reply::Denied))
         } else {
             Ok(p)

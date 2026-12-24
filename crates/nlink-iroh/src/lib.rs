@@ -31,6 +31,24 @@ use nlink_core::transport::{
 };
 use noq_proto::StreamAffinity;
 
+/// 핸드셰이크 하나에 주는 시간. 넘으면 버린다(신원을 증명하지 않은 상대가 자리를 붙들지 못하게).
+const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// 한꺼번에 진행하는 핸드셰이크 수. 넘는 시도는 답 없이 버린다.
+const MAX_HANDSHAKES: usize = 32;
+/// 상대가 한 연결에 함께 열 수 있는 양방향 스트림 수의 기본값(터널로 지나는 TCP 연결 하나 = 스트림 하나).
+pub const DEFAULT_MAX_STREAMS: u32 = 64;
+/// 오류 글의 길이 상한(글자).
+const MAX_DETAIL: usize = 200;
+
+/// 오류 글에서 제어 문자를 빈칸으로 바꾸고 길이를 자른다 — 상대가 정한 글(닫는 사유)이 섞일 수 있어,
+/// 터미널 제어열이나 가짜 로그 줄이 그대로 찍히지 않게 한다.
+fn clean(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(MAX_DETAIL)
+        .collect()
+}
+
 /// 스트림 · 연결을 정상 종료할 때 쓰는 응용 오류 코드.
 const CODE_NORMAL: u32 = 0;
 
@@ -76,6 +94,13 @@ pub struct BindOptions {
     /// 상대가 닫는다는 말 없이 사라졌을 때(전원 · 망 단절) 이 시간이 지나야 끊긴 줄 안다. 유지 신호는
     /// 라이브러리가 5초마다 보내므로, 그보다 넉넉히 길어야 멀쩡한 연결이 끊기지 않는다.
     pub idle_timeout_secs: Option<u32>,
+    /// 상대가 한 연결에 함께 열 수 있는 양방향 스트림 수. `None`이면 [`DEFAULT_MAX_STREAMS`]
+    /// (라이브러리 기본은 100). 단방향 스트림은 쓰지 않으므로 언제나 0으로 막는다.
+    pub max_streams: Option<u32>,
+    /// 연결 하나가 "받았지만 아직 읽히지 않은" 채로 둘 수 있는 양의 상한(바이트 · 모든 스트림 합).
+    /// `None`이면 라이브러리 기본(상한 없음) — 신원만 증명한 상대가 연결 하나로 스트림 수 × 스트림 창만큼
+    /// 메모리를 붙들 수 있다.
+    pub receive_window: Option<u32>,
 }
 
 /// 새 32바이트 비밀키를 만든다(운영체제 난수). 저장은 호출자 몫이다.
@@ -102,6 +127,10 @@ pub struct IrohTransport {
     /// 데이터그램 송신 버퍼 크기(설정했을 때만) — `max_datagram_size`의 상한에 쓴다.
     datagram_send_buffer: Option<usize>,
     datagram_guard: DatagramGuard,
+    /// 진행 중인 핸드셰이크들(수락은 끝난 것만 넘긴다).
+    handshakes: std::sync::Arc<
+        tokio::sync::Mutex<tokio::task::JoinSet<Option<iroh::endpoint::Connection>>>,
+    >,
 }
 
 // 디버그 출력에 릴레이 토큰이 나오지 않게 한다(있다 · 없다만).
@@ -245,15 +274,26 @@ impl IrohTransport {
             .secret_key(SecretKey::from_bytes(&secret))
             .alpns(vec![nlink_core::wire::ALPN.to_vec()])
             .relay_mode(relay_mode);
-        if opts.datagram_send_buffer.is_some()
-            || opts.initial_mtu.is_some()
-            || opts.stream_receive_window.is_some()
-            || opts.send_window.is_some()
-            || opts.congestion != Congestion::TransportDefault
-            || opts.idle_timeout_secs.is_some()
+        // 이름 풀이는 이 PC의 DNS 설정만 쓴다. 라이브러리 기본은 시스템 DNS가 답하지 않으면 공용 해석기
+        // (제3자)로 넘어가는데, 그러면 사용자가 설정하지 않은 서버로 릴레이 호스트 이름이 나간다(DR-21).
+        builder = builder.dns_resolver(
+            iroh::dns::DnsResolver::builder()
+                .with_system_defaults()
+                .disable_fallback()
+                .build(),
+        );
         {
             // iroh 기본 전송 설정(홀펀칭 · 멀티패스용 조정 포함)에서 시작해 준 값만 바꾼다.
             let mut cfg = QuicTransportConfig::builder();
+            // 신원만 증명한(허용되지 않은) 상대가 붙들 수 있는 자원의 상한(DR-21). 단방향 스트림은 이
+            // 프로그램이 쓰지 않는다 — 받아 주면 읽히지 않은 채 스트림 창만큼씩 쌓인다.
+            cfg = cfg.max_concurrent_uni_streams(VarInt::from_u32(0));
+            cfg = cfg.max_concurrent_bidi_streams(VarInt::from_u32(
+                opts.max_streams.unwrap_or(DEFAULT_MAX_STREAMS),
+            ));
+            if let Some(window) = opts.receive_window {
+                cfg = cfg.receive_window(VarInt::from_u32(window));
+            }
             if let Some(size) = opts.datagram_send_buffer {
                 cfg = cfg.datagram_send_buffer_size(size);
             }
@@ -315,6 +355,7 @@ impl IrohTransport {
             ep,
             datagram_send_buffer: opts.datagram_send_buffer,
             datagram_guard: opts.datagram_guard,
+            handshakes: std::sync::Arc::default(),
         })
     }
 }
@@ -362,13 +403,37 @@ impl Transport for IrohTransport {
         }
     }
 
+    /// 핸드셰이크를 끝낸 연결 하나를 돌려준다. **오류는 끝점이 닫혔을 때뿐이다** — 실패한 핸드셰이크
+    /// (다른 프로토콜의 탐색 · 침묵 · 틀린 키)는 버리고 다음을 기다린다. 신원을 증명하지 않은 패킷
+    /// 몇 개가 수락 고리를 끝내거나 다른 접속을 막아서는 안 된다(DR-21).
     async fn accept(&self) -> TransportResult<Self::Conn> {
-        let incoming =
-            self.ep.accept().await.ok_or_else(|| {
-                TransportError::new(TransportErrorKind::Closed, "endpoint closed")
-            })?;
-        let conn = incoming.await.map_err(map_connecting)?;
-        Ok(IrohConnection::new(conn, self))
+        use std::future::IntoFuture as _;
+        let mut pending = self.handshakes.lock().await;
+        loop {
+            tokio::select! {
+                incoming = self.ep.accept() => {
+                    let Some(incoming) = incoming else {
+                        return Err(TransportError::new(TransportErrorKind::Closed, "endpoint closed"));
+                    };
+                    if pending.len() >= MAX_HANDSHAKES {
+                        // 자리가 없다 — 답하지 않고 버린다(거절 답은 출처를 속인 패킷의 표적에게 간다).
+                        incoming.ignore();
+                        continue;
+                    }
+                    pending.spawn(async move {
+                        tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming.into_future())
+                            .await
+                            .ok()?
+                            .ok()
+                    });
+                }
+                Some(done) = pending.join_next(), if !pending.is_empty() => {
+                    if let Ok(Some(conn)) = done {
+                        return Ok(IrohConnection::new(conn, self));
+                    }
+                }
+            }
+        }
     }
 
     fn close(&self) -> impl Future<Output = ()> + Send {
@@ -698,7 +763,7 @@ impl SendStream for IrohSend {
             Err(StoppedError::ConnectionLost(e)) => Err(map_conn(&e)),
             Err(e) => Err(TransportError::new(
                 TransportErrorKind::Other,
-                format!("finish: {e}"),
+                clean(&format!("finish: {e}")),
             )),
         }
     }
@@ -746,7 +811,7 @@ fn map_conn(e: &ConnectionError) -> TransportError {
         ConnectionError::TimedOut => K::TimedOut,
         _ => K::Other,
     };
-    TransportError::new(kind, format!("connection: {e}"))
+    TransportError::new(kind, clean(&format!("connection: {e}")))
 }
 
 fn map_write(e: &WriteError) -> TransportError {
@@ -755,7 +820,7 @@ fn map_write(e: &WriteError) -> TransportError {
         WriteError::Stopped(_) => TransportError::new(K::Reset, "stream stopped by peer"),
         WriteError::ConnectionLost(c) => map_conn(c),
         WriteError::ClosedStream => TransportError::new(K::Closed, "stream closed"),
-        _ => TransportError::new(K::Other, format!("write: {e}")),
+        _ => TransportError::new(K::Other, clean(&format!("write: {e}"))),
     }
 }
 
@@ -765,7 +830,7 @@ fn map_read(e: &ReadError) -> TransportError {
         ReadError::Reset(_) => TransportError::new(K::Reset, "stream reset by peer"),
         ReadError::ConnectionLost(c) => map_conn(c),
         ReadError::ClosedStream => TransportError::new(K::Closed, "stream closed"),
-        _ => TransportError::new(K::Other, format!("read: {e}")),
+        _ => TransportError::new(K::Other, clean(&format!("read: {e}"))),
     }
 }
 

@@ -150,6 +150,8 @@ Settings live in `settings.conf` in the settings folder (macOS `~/Library/Applic
 | `audit.file` | empty | `expose` appends one line per connection event (UTC time, full device ID, service, result, bytes) to this file. A relative path is inside the home folder. |
 | `audit.max_bytes` | `1048576` | At this size the audit file is renamed to `<file>.1` and a new one starts. |
 | `mem.reclaim_idle_secs` | `5` | After traffic stops for this many seconds, memory the agent no longer uses is handed back to the OS (`0` = never). |
+| `quic.receive_window_bytes` | `4194304` | How many received-but-unread bytes one connection may hold across all its streams (`0` = no limit). Bounds the memory a device that only completed the handshake can pin. |
+| `quic.max_streams` | `64` | How many streams the peer may have open at once on one connection (one TCP connection through the tunnel uses one stream). |
 | `net.bind` | empty | Local UDP addresses of the tunnel endpoint. |
 | `acl.recheck_secs` | `5` | How often open sessions are re-checked against the allow list. |
 | `acl.silent_deny` | `off` | `on` = a request that is not allowed gets no refusal reply; the stream is just cut. The peer cannot tell "not allowed" from a network failure. Still logged on this side. |

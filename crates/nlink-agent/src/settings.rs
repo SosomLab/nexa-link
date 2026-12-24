@@ -73,6 +73,10 @@ pub const KEY_NET_INITIAL_MTU: &str = "net.initial_mtu";
 pub const KEY_STREAM_WINDOW: &str = "quic.stream_window_bytes";
 /// 연결 하나의 송신 창 바이트(0 = 전송 기본값).
 pub const KEY_SEND_WINDOW: &str = "quic.send_window_bytes";
+/// 연결 하나의 수신 창 바이트(0 = 전송 기본값 = 상한 없음).
+pub const KEY_RECEIVE_WINDOW: &str = "quic.receive_window_bytes";
+/// 상대가 한 연결에 함께 열 수 있는 스트림 수.
+pub const KEY_MAX_STREAMS: &str = "quic.max_streams";
 /// 혼잡 제어 방식.
 pub const KEY_CONGESTION: &str = "quic.congestion";
 /// 상대가 조용할 때 연결을 끊기까지의 초.
@@ -148,6 +152,16 @@ pub const KEYS: &[KeyInfo] = &[
         key: KEY_STREAM_WINDOW,
         accepts: "0 | 16384..=16777216",
         about: "per-stream receive window in bytes (0 = transport default, 1.25 MB); smaller keeps less data queued inside the tunnel so input is delayed less behind bulk data and less memory is used, larger allows more throughput on long paths (one stream carries at most this many bytes per round trip)",
+    },
+    KeyInfo {
+        key: KEY_RECEIVE_WINDOW,
+        accepts: "0 | 65536..=1073741824",
+        about: "how many received-but-unread bytes one connection may hold across all its streams (0 = no limit); bounds the memory a device that merely completed the handshake can pin",
+    },
+    KeyInfo {
+        key: KEY_MAX_STREAMS,
+        accepts: "1..=1024",
+        about: "how many streams the peer may have open at once on one connection (one TCP connection through the tunnel uses one stream)",
     },
     KeyInfo {
         key: KEY_SEND_WINDOW,
@@ -264,6 +278,10 @@ pub struct Settings {
     pub stream_window_bytes: Option<u32>,
     /// 연결 송신 창(없으면 전송 기본값).
     pub send_window_bytes: Option<u64>,
+    /// 연결 수신 창(없으면 전송 기본값 = 상한 없음).
+    pub receive_window_bytes: Option<u32>,
+    /// 상대가 한 연결에 함께 열 수 있는 스트림 수.
+    pub max_streams: u32,
     /// 혼잡 제어 방식.
     pub congestion: Congestion,
     /// 상대가 조용할 때 연결을 끊기까지의 초.
@@ -308,6 +326,8 @@ impl Default for Settings {
             // docs/journal 2026-12-24 §16).
             stream_window_bytes: Some(524_288),
             send_window_bytes: None,
+            receive_window_bytes: Some(4_194_304),
+            max_streams: 64,
             // 대량 전송 중에도 작은 왕복이 덜 밀리는 쪽(A-5 · 실측은 docs/journal 2026-12-24 §17).
             congestion: Congestion::Bbr,
             idle_timeout_secs: 20,
@@ -424,6 +444,10 @@ impl Settings {
             KEY_SEND_WINDOW => {
                 window(value, 16_384, 134_217_728_u64).map(|v| self.send_window_bytes = v)
             }
+            KEY_RECEIVE_WINDOW => {
+                window(value, 65_536, 1_073_741_824_u32).map(|v| self.receive_window_bytes = v)
+            }
+            KEY_MAX_STREAMS => number(value, 1, 1024_u32).map(|v| self.max_streams = v),
             KEY_IDLE_TIMEOUT => number(value, 10, 300).map(|v| self.idle_timeout_secs = v),
             KEY_CONGESTION => match value {
                 "default" => Some(Congestion::TransportDefault),
@@ -524,6 +548,8 @@ impl Settings {
             KEY_NET_INITIAL_MTU => self.initial_mtu.to_string(),
             KEY_STREAM_WINDOW => self.stream_window_bytes.unwrap_or(0).to_string(),
             KEY_SEND_WINDOW => self.send_window_bytes.unwrap_or(0).to_string(),
+            KEY_RECEIVE_WINDOW => self.receive_window_bytes.unwrap_or(0).to_string(),
+            KEY_MAX_STREAMS => self.max_streams.to_string(),
             KEY_IDLE_TIMEOUT => self.idle_timeout_secs.to_string(),
             KEY_CONGESTION => match self.congestion {
                 Congestion::TransportDefault => "default",
@@ -626,6 +652,8 @@ mod tests {
             initial_mtu: 1300,
             stream_window_bytes: Some(262_144),
             send_window_bytes: None,
+            receive_window_bytes: None,
+            max_streams: 8,
             congestion: Congestion::Bbr,
             idle_timeout_secs: 45,
             port_tries: 3,

@@ -13,6 +13,8 @@ use nlink_agent::settings::{Settings, KEYS};
 /// 검토를 마친 설정 키. 새 키를 더할 때: 그 키가 상호 인증 · 암호화 · 허용 목록 · loopback 한정을
 /// 끄거나 느슨하게 만들 수 없는지 확인한 뒤 여기에 올린다.
 const REVIEWED_KEYS: &[&str] = &[
+    "quic.receive_window_bytes",
+    "quic.max_streams",
     "mem.reclaim_idle_secs",
     "path.policy",
     "path.direct_wait_secs",
