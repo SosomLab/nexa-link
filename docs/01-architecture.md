@@ -172,8 +172,8 @@ core의 순수 판정 함수가 `(정책, 경로 상태, 경과 시간)`에서 *
   | OS | 정의 | 도는 계정 | 실기 확인 |
   | --- | --- | --- | --- |
   | Linux | systemd 시스템 유닛 — `DynamicUser=yes` · `StateDirectory=nexa-link`(0700) · `ProtectSystem=strict` · `CapabilityBoundingSet=`(능력 없음) · `RestrictAddressFamilies` 등 | systemd가 만들어 주는 권한 없는 계정 | ✅ CI 러너에 실제 등록(`scripts/system-service-linux.sh`) |
-  | macOS | LaunchDaemon plist(라벨 `com.sosomlab.nexa-link.system`) | root — 전용 계정은 설치본 단계에서 | 문법만(`plutil -lint`) |
-  | Windows | 부팅 때 도는 작업 `schtasks /SC ONSTART /RU SYSTEM` + 방화벽 인바운드 UDP 규칙(`netsh`) | SYSTEM — 진짜 Windows 서비스(SCM)는 `unsafe` OS 호출이 필요해 보류 | 미확인 |
+  | macOS | LaunchDaemon plist(라벨 `com.sosomlab.nexa-link.system`) | root — 전용 계정은 설치본 단계에서 | ✅ CI 러너에 실제 등록(`scripts/system-service-macos.sh`) |
+  | Windows | 부팅 때 도는 작업 `schtasks /SC ONSTART /RU SYSTEM` + 방화벽 인바운드 UDP 규칙(`netsh`) + 공용 폴더를 SYSTEM · 관리자만 읽게 하는 `icacls` 줄 | SYSTEM — 진짜 Windows 서비스(SCM)는 `unsafe` OS 호출이 필요해 보류 | ✅ CI 러너에 실제 등록(`scripts/system-service-windows.sh`) |
 
   관리자가 쓴 파일의 소유 문제: 서비스 홈은 서비스 계정의 것인데 `sudo nexa-link --system allow`가 만든 파일은 root 소유 · 0600이라 서비스가 못 읽는다 → 새 파일을 **그것이 든 폴더의 주인에게 넘긴다**(`platform::hand_to_folder_owner` · 자기 폴더에서는 아무 일도 안 함).
 

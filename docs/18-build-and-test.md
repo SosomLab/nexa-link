@@ -105,7 +105,7 @@ FAIL 단계 아래의 발췌는 로그에서 `error[` · `error:` · `FAILED` ·
 | 단계 | `cargo fmt --all --check` → `cargo clippy --workspace --all-targets -- -D warnings` → `cargo test --workspace` → `cargo run -q -p nexa-link -- --smoke` |
 | 환경 | `CARGO_TERM_COLOR: always` · `RUSTFLAGS`를 두지 않는다(§1 정적 CRT) |
 
-- **시스템 서비스 실기**(`scripts/system-service-linux.sh` · 판정 줄 `★ SYSTEM-SERVICE OK`): CI의 Linux 작업만 돌린다 — sudo로 러너에 서비스를 실제 등록 · 기동 · 터널 왕복 · 정지한 뒤 치운다. 개인 PC에서 돌리지 않도록 `NLINK_CI_SYSTEM=1` 없이는 거절한다.
+- **시스템 서비스 실기**(`scripts/system-service-{linux,macos,windows}.sh` · 판정 줄 `★ SYSTEM-SERVICE OK`): CI의 각 OS 작업이 돌린다 — 관리자 권한으로 러너에 서비스를 실제 등록 · 기동 · 터널 왕복 · 정지한 뒤 치운다. 개인 PC에서 돌리지 않도록 `NLINK_CI_SYSTEM=1` 없이는 거절한다.
 - 로컬 게이트 통과는 CI 통과가 아니다(도구 체인 판 차이 · 로컬 교차 분석은 `nlink-core` · `nlink-agent` · `nlink-plat`만 — 실행 파일 · 전송 어댑터는 CI가 본다) — push 뒤 CI 결과를 확인해 journal에 적는다([15 §4](15-dev-methodology.md)).
 - M0 시점 CI는 아직 한 번도 돌지 않았다(미커밋 · 첫 push 대기 — [TODO](TODO.md) T-07).
 

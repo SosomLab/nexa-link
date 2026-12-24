@@ -4,6 +4,7 @@
 
 ## 2026-12-24
 
+- 12-24 48차 — **시스템 서비스 3-OS 실기**(CI 러너에 실제 등록 → 터널 왕복 → 치움): Linux · macOS(LaunchDaemon) · Windows(부팅 작업 + 방화벽 규칙) 모두 `★ SYSTEM-SERVICE OK` · Windows 공용 폴더가 모든 로컬 사용자에게 읽히는 결함을 등록 안내의 `icacls` 줄로 막음([journal §47](journal/2026-12-24.md)).
 - 12-24 47차 — **시스템 서비스 등록 첫 조각**(T-33 · 사용자 요청): `autostart --system`(systemd 시스템 유닛 = 권한 없는 계정 + 샌드박스 / LaunchDaemon / 부팅 작업 + 방화벽 규칙 — 출력만) · 기기 공용 폴더 `--system` · 관리자가 쓴 파일을 서비스 계정에 넘김 · Linux는 CI 러너에 실제 등록해 터널 왕복까지 확인(`★ SYSTEM-SERVICE OK` · 러너의 systemd는 서비스 폴더를 ID 매핑으로 붙임 — 프로세스 UID 64359 · 디스크 소유자 65534)([journal §46](journal/2026-12-24.md)).
 - 12-24 46차 — **현황 문서 정리**: MILESTONES의 M5 · M6 표를 실제 진행에 맞춤(낡은 ☐ 정리) · STATUS 시작점 머리말 · 릴리스 크기 4.08 MB · CLAUDE.md 현 단계 · docs/18 §3-3 제목 — 코드 변경 없음.
 - 12-24 45차 — **새벽 후반 마감**: CI 작업별 결과 표(Windows 빨강 네 커밋 → `1b6d1ae`부터 초록 · `262926d`는 `git add` 실패 뒤 파일 이동만 커밋된 내 실수 — 다음 커밋에서 복구) · 하지 않은 것(Windows 이름 있는 파이프 — 권한을 `unsafe` 없이 정할 수 없어 보류)([journal §45](journal/2026-12-24.md)).
