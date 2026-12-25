@@ -36,8 +36,25 @@ async fn read_exact(r: &mut impl RecvStream, buf: &mut [u8]) {
     }
 }
 
-/// 릴레이를 켠 끝점 둘을 만들고, A가 B를 **ID와 릴레이 주소만으로** 찾아 붙는다.
+/// 릴레이를 켠 끝점 둘을 만들고, A가 B를 **ID와 릴레이 주소만으로** 찾아 붙는다. 직접 경로까지 기다린다.
 async fn pair_via_relay(
+    relay: &str,
+    guard: DatagramGuard,
+) -> (IrohTransport, IrohTransport, IrohConnection, IrohConnection) {
+    let t0 = Instant::now();
+    let (a, b, ca, cb) = meet_via_relay(relay, guard).await;
+    timeout(Duration::from_secs(15), async {
+        wait_direct(&ca).await;
+        wait_direct(&cb).await;
+    })
+    .await
+    .expect("direct path must come up after meeting through the relay");
+    println!("relay: direct path after {:?}", t0.elapsed());
+    (a, b, ca, cb)
+}
+
+/// 위와 같되 붙자마자 돌려준다 — 직접 경로는 아직 없을 수 있다.
+async fn meet_via_relay(
     relay: &str,
     guard: DatagramGuard,
 ) -> (IrohTransport, IrohTransport, IrohConnection, IrohConnection) {
@@ -76,14 +93,46 @@ async fn pair_via_relay(
         ca.path_state(),
         cb.path_state()
     );
-    timeout(Duration::from_secs(15), async {
-        wait_direct(&ca).await;
-        wait_direct(&cb).await;
+    (a, b, ca, cb)
+}
+
+/// 릴레이로 만나자마자(직접 경로가 생기기 전에) 직접 경로에 묶은 스트림을 열고 머리말만 쓴 뒤 답을
+/// 기다려도 멈추지 않는다 — `proxy`가 하는 순서 그대로다. 전에는 머리말이 "막힘" 상태로 버퍼에만
+/// 담기고, 직접 경로가 생긴 뒤에도 다음 쓰기가 없어 영영 나가지 않았다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stream_opened_before_the_direct_path_is_not_stranded() {
+    timeout(LIMIT, async {
+        let (_map, url, _server) = iroh::test_utils::run_relay_server().await.unwrap();
+        let (a, b, ca, cb) = meet_via_relay(&url.to_string(), DatagramGuard::Strict).await;
+        println!("relay: opening at path a={:?}", ca.path_state());
+        let asked = async {
+            let (mut sa, mut ra) = ca.open_stream().await.unwrap();
+            sa.restrict_to_direct().unwrap();
+            sa.write_all(b"hello").await.unwrap();
+            let mut buf = [0u8; 5];
+            read_exact(&mut ra, &mut buf).await;
+            buf
+        };
+        let answered = async {
+            let (mut sb, mut rb) = cb.accept_stream().await.unwrap();
+            sb.restrict_to_direct().unwrap();
+            let mut buf = [0u8; 5];
+            read_exact(&mut rb, &mut buf).await;
+            sb.write_all(&buf).await.unwrap();
+        };
+        let (got, ()) = timeout(Duration::from_secs(20), async {
+            tokio::join!(asked, answered)
+        })
+        .await
+        .expect("the header was never sent after the direct path came up");
+        assert_eq!(&got, b"hello");
+        // 머리말은 직접 경로로 갔다(릴레이로 새지 않았다).
+        assert_eq!(ca.path_state(), PathState::Direct);
+        a.close().await;
+        b.close().await;
     })
     .await
-    .expect("direct path must come up after meeting through the relay");
-    println!("relay: direct path after {:?}", t0.elapsed());
-    (a, b, ca, cb)
+    .expect("timed out");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

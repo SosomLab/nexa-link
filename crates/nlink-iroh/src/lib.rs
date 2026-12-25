@@ -757,6 +757,20 @@ impl SendStream for IrohSend {
         while !rest.is_empty() {
             self.refresh_affinity()?;
             let pinned = self.pinned;
+            if pinned.is_none() {
+                // 직접 경로가 아직 없다 — 바이트를 noq에 넘기지 않고 기다린다. noq의 `write`는 보낼 수
+                // 없어도(`Block`) 버퍼에 담고 곧바로 끝나므로, 넘겨 버리면 고정을 다시 맞출 다음 쓰기가
+                // 없는 흐름(머리말을 쓰고 답을 기다리는 `open_service`)에서 그 바이트가 영영 나가지 않는다
+                // — 릴레이로 만난 직후에 스트림을 여는 `proxy`가 직접 경로가 생긴 뒤에도 멈춰 있던 까닭.
+                let mut stream = self.conn.paths_stream();
+                if stream.wait_any(|p| p.is_ip()).await.is_none() {
+                    return Err(self.conn.close_reason().map_or_else(
+                        || TransportError::new(TransportErrorKind::Closed, "connection closed"),
+                        |e| map_conn(&e),
+                    ));
+                }
+                continue;
+            }
             // noq `write`는 취소 안전하다(끝나지 않으면 한 바이트도 쓰지 않았다).
             let mut write = pin!(self.inner.write(rest));
             let mut stale = pin!(affinity_stale(&self.conn, pinned));
