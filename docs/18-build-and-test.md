@@ -41,7 +41,7 @@ push 전에 돌린다. 빨강이면 push하지 않는다(DR-5). 단계를 순차
 | 5 | `test` | `cargo test --workspace --quiet` | ● | ● |
 | 6 | `smoke` | `cargo run -q -p nexa-link -- --smoke` | ● | ● |
 | 6-1 | `ui` | `crates/nlink-ui`에서 `cargo fmt --check` · clippy · 시험 + 실제 `expose`를 띄워 `--dump`로 읽는 시험(`NLINK_BIN` · `1 passed` 확인) — 창은 띄우지 않는다 · 형제 `../nexa-ui`가 없으면 실패 · 빌드 폴더 `target/ui`(12-26 · `76129d6`) | ● | ● |
-| 6-2 | `relay` | `cargo test -p nlink-iroh --features relay-test --test relay`(+ 같은 기능으로 clippy) — 이 PC에 시험용 릴레이를 띄워 릴레이로 만나 직접 경로로 옮겨 가는 흐름 · 빌드 폴더 `target/relay` · 이어서 실제 실행 파일 둘(`NLINK_BIN`)로 릴레이만 되는 망에서 양쪽의 `cause:` 줄(`-- --ignored two_real_programs` · `1 passed` 확인 · IPv6 loopback 필요) | | ● |
+| 6-2 | `relay` | `cargo test -p nlink-iroh --features relay-test --test relay`(+ 같은 기능으로 clippy) — 이 PC에 시험용 릴레이를 띄워 릴레이로 만나 직접 경로로 옮겨 가는 흐름 · 빌드 폴더 `target/relay` · 이어서 실제 실행 파일 둘(`NLINK_BIN`)로 ① 릴레이만 되는 망에서 양쪽의 `cause:` 줄 ② 되는 길 — 릴레이로 만난 `proxy`가 서비스까지 닿고 코드 0으로 끝나는지(12-26 `b8ebc5c`)(`-- --ignored two_real_programs` · `1 passed` 확인 · IPv6 loopback 필요) | | ● |
 | 7 | `release-size` | `scripts/release-build.sh`(홈 경로가 남거나 Windows 정적 CRT가 풀리면 실패) → `size <파일> <바이트> bytes` 한 줄 | | ● |
 | 8 | `budget` | `scripts/measure.sh` — 측정 뒤 `scripts/budget.conf`의 이 환경 구획과 대조(넘으면 실패 · 항목별 `budget …` 줄) | | ● |
 
