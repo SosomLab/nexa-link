@@ -179,7 +179,9 @@ jobs:
         run: |
           EXE=""; [ "$RUNNER_OS" = Windows ] && EXE=".exe"
           UI="../../target/ui/debug/nexa-link-ui$EXE"
-          HOME_DIR="$PWD/../../target/ui/window-home"; mkdir -p "$HOME_DIR"
+          # 홈은 짧은 경로에 둔다 — 유닉스 소켓 경로에는 길이 상한이 있어, 길면 "not running"이 아니라
+          # "경로가 너무 길다"가 그려진다(일회용 러너의 임시 폴더).
+          HOME_DIR="${RUNNER_TEMP:-/tmp}/nlink-ui-home"; mkdir -p "$HOME_DIR"
           if [ "$RUNNER_OS" = Linux ]; then
             Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
             XVFB=$!

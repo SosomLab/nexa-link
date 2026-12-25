@@ -369,6 +369,12 @@ fn unreachable_agent(e: &std::io::Error) -> Agent {
         ErrorKind::Unsupported => {
             Agent::Unknown("the control channel is not available on this OS yet".to_owned())
         }
+        // 유닉스 소켓 경로의 길이 상한을 넘었다(OS의 오류 글은 "path must be shorter than SUN_LEN" —
+        // 사용자가 읽을 글이 아니다). 에이전트도 같은 까닭으로 통로를 열지 못했을 것이다.
+        ErrorKind::InvalidInput => Agent::Unknown(
+            "the settings folder path is too long for the control channel; use a shorter --home"
+                .to_owned(),
+        ),
         _ => Agent::Unknown(format!("could not reach the agent: {e}")),
     }
 }
@@ -496,9 +502,16 @@ mod tests {
             (K::PermissionDenied, false),
             (K::TimedOut, false),
             (K::Unsupported, false),
+            (K::InvalidInput, false),
         ] {
             let model = Model::load(Path::new("/home"), |_| Err(kind.into()));
             let dump = model.dump();
+            assert!(!dump.contains("SUN_LEN"), "{dump}");
+            assert_eq!(
+                dump.contains("use a shorter --home"),
+                kind == K::InvalidInput,
+                "{dump}"
+            );
             assert_eq!(
                 dump.contains("! not running\n"),
                 not_running,

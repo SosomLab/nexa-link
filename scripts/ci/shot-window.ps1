@@ -23,9 +23,16 @@ public static class NlinkShot {
 }
 "@
 
-$h = [NlinkShot]::FindWindowW($null, $Title)
+# 클래스 이름 자리에 $null을 주면 PowerShell이 빈 문자열로 바꿔 넘긴다(그러면 늘 못 찾는다) — 진짜 null을 준다.
+$h = [NlinkShot]::FindWindowW([NullString]::Value, $Title)
 if ($h -eq [IntPtr]::Zero) {
-    Write-Output "window '$Title': not found"
+    Write-Output "window '$Title': not found. windows that have a title:"
+    Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object {
+        Write-Output ("  {0} (pid {1}) handle={2} title='{3}'" -f $_.ProcessName, $_.Id, $_.MainWindowHandle, $_.MainWindowTitle)
+    }
+    Get-Process -Name 'nexa-link-ui' -ErrorAction SilentlyContinue | ForEach-Object {
+        Write-Output ("  nexa-link-ui pid {0}: MainWindowHandle={1} title='{2}' session={3}" -f $_.Id, $_.MainWindowHandle, $_.MainWindowTitle, $_.SessionId)
+    }
     exit 1
 }
 $r = New-Object NlinkShot+RECT
