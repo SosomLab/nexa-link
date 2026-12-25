@@ -79,10 +79,10 @@ cargo build --release          # needs the sibling repository ../nexa-ui next to
 ```
 
 - Shows whether the agent is running, its ID, relays, open sessions and the allow list, refreshed every 2 seconds. The mouse wheel scrolls.
-- **Stop** ends the agent; **Revoke** beside an allow-list line takes back the services of that line (open sessions of that device are cut, as with `nexa-link revoke`). A button acts on the second press: the first press turns it into `Stop?` / `Revoke?`, and pressing anywhere else or `Esc` takes it back. The result appears as the first line.
+- **Stop** ends the agent; **Revoke** beside an allow-list line takes back the services of that line (that device's open sessions for those services are cut, as with `nexa-link revoke`). A button acts on the second press: the first press turns it into `Stop?` / `Revoke?`, and pressing anywhere else or `Esc` takes it back. The result appears as the first line.
 - `--dump` prints the same lines as text and exits without opening a window.
 
-It is not in the packages or the portable bundle yet, and has no tray icon. Adding a device still needs the command line (`nexa-link allow …`). So far it has been checked by tests that draw into an off-screen buffer and drive a real agent; it has not been tried by hand on each OS.
+It is not in the packages or the portable bundle yet, and has no tray icon. Adding a device still needs the command line (`nexa-link allow …`). So far it has been checked by tests that draw into an off-screen buffer and drive a real agent; the window itself has not been opened by hand on any OS yet.
 
 ## Quick start
 
