@@ -169,7 +169,8 @@ jobs:
       # 창을 실제로 띄워 몇 장 그리고 스스로 끝나게 한다(일회용 러너 — 개인 PC에서는 창을 띄우지 않는다).
       # 창 · 그릴 면 · 화면에 올리기 가운데 하나라도 안 되면 0이 아닌 코드로 끝난다. Linux는 화면이 없어 가상
       # 화면(Xvfb)에서 돈다. 장 수는 에이전트의 첫 답이 온 뒤부터 센다 — 떠 있는 에이전트가 없으므로 "not running"
-      # 화면이다. 이 단계가 보는 것은 "오류 없이 올렸다"까지다 — 무엇이 보였는지는 아래에서 화면을 찍어 올린
+      # 화면이다. 창은 다 그린 뒤 떠 있다가(최대 120초) 홈 폴더에 ui-hold-done 파일이 생기면 끝난다.
+      # 이 단계가 보는 것은 "오류 없이 올렸다"까지다 — 무엇이 보였는지는 아래에서 화면을 찍어 올린
       # 그림(artifact)을 사람이 본다(찍기가 안 되는 러너에서는 그림 없이 넘어간다).
       - name: display (linux)
         if: runner.os == 'Linux'
@@ -186,7 +187,7 @@ jobs:
             sleep 2
           fi
           set +e
-          "$UI" --frames 3 --hold-secs 8 --home "$HOME_DIR" > window.log 2>&1 &
+          "$UI" --frames 3 --hold-secs 120 --home "$HOME_DIR" > window.log 2>&1 &
           PID=$!
           for _ in $(seq 1 60); do
             grep -q 'frames presented' window.log && break
@@ -202,6 +203,10 @@ jobs:
               Windows) powershell -NoProfile -ExecutionPolicy Bypass -File ../../scripts/ci/shot-window.ps1 -Title "Nexa Link" -Out window-windows.png ;;
             esac
             ls -l window-*.png 2>/dev/null || echo "no screenshot on this runner"
+            # 찍는 동안 창이 떠 있었는지 적는다(닫힌 뒤에 찍은 그림은 증거가 아니다).
+            if kill -0 "$PID" 2>/dev/null; then echo "the window was still open after the screenshot"; else echo "the window had already closed before the screenshot finished"; fi
+            # 다 찍었다는 신호 — 창은 이 파일을 보고 끝난다(시간으로 맞추지 않는다).
+            touch "$HOME_DIR/ui-hold-done"
           fi
           for _ in $(seq 1 30); do kill -0 "$PID" 2>/dev/null || break; sleep 1; done
           if kill -0 "$PID" 2>/dev/null; then kill "$PID"; echo "the window did not finish in time"; cat window.log; exit 1; fi

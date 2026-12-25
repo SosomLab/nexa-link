@@ -109,6 +109,35 @@ impl Controls {
 /// 창 제목.
 pub(crate) const TITLE: &str = "Nexa Link";
 
+/// 넓이 `max_w`에 들어가지 않는 글은 가운데를 `...`으로 줄인다 — 앞(무슨 줄인지)과 뒤(경로의 마지막
+/// 폴더 · 기기 ID의 끝)가 함께 남게 뒤쪽을 더 많이 남긴다.
+fn fit<'a>(dc: &mut dyn DrawCtx, text: &'a str, max_w: i32) -> std::borrow::Cow<'a, str> {
+    if dc.text_width(text) <= max_w {
+        return text.into();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let shortened = |keep: usize| -> String {
+        let head = keep / 3;
+        let tail = keep - head;
+        chars[..head]
+            .iter()
+            .chain("...".chars().collect::<Vec<_>>().iter())
+            .chain(chars[chars.len() - tail..].iter())
+            .collect()
+    };
+    // 들어가는 가장 긴 것을 찾는다(남기는 글자 수로 이분).
+    let (mut lo, mut hi) = (0, chars.len().saturating_sub(1));
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if dc.text_width(&shortened(mid)) <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    shortened(lo).into()
+}
+
 /// 그릴 자리.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Frame {
@@ -239,15 +268,19 @@ pub(crate) fn paint(
             .as_ref()
             .and_then(|action| controls.buttons.iter_mut().find(|(a, _)| a == action));
         match button {
-            None => dc.text(pad + indent, y, full, text, color),
+            None => {
+                let text = fit(dc, text, w - pad - (pad + indent));
+                dc.text(pad + indent, y, full, &text, color);
+            }
             Some((_, button)) => {
                 // 글은 버튼 앞에서 자른다(긴 기기 ID가 버튼 밑으로 들어가지 않게).
                 let x = w - pad - button_w;
+                let text = fit(dc, text, x - px(8.0) - (pad + indent));
                 dc.text(
                     pad + indent,
                     y,
                     Rect::new(0, 0, x - px(8.0), h),
-                    text,
+                    &text,
                     color,
                 );
                 button.set_bounds(
@@ -652,5 +685,32 @@ mod tests {
         assert!(!end.wheel(-0.9));
         end.hidden = 5;
         assert!(end.wheel(1.0));
+    }
+
+    /// 넘치는 글은 가운데가 줄고 앞뒤가 남는다 · 들어가는 글은 그대로다.
+    #[test]
+    fn a_line_too_wide_keeps_its_start_and_its_end() {
+        let mut dc = Recorder::default();
+        // 가짜의 글자 넓이 = 7.
+        assert_eq!(fit(&mut dc, "short", 35), "short");
+        let long = "folder  /a/very/long/path/that/does/not/fit/nexa-link-data";
+        let cut = fit(&mut dc, long, 30 * 7);
+        assert_eq!(cut.chars().count(), 30);
+        assert!(cut.starts_with("folder  /"), "{cut}");
+        assert!(cut.ends_with("fit/nexa-link-data"), "{cut}");
+        assert!(cut.contains("..."), "{cut}");
+        // 아주 좁아도 넘치지 않는다.
+        assert_eq!(fit(&mut dc, long, 21), "...");
+        assert_eq!(fit(&mut dc, long, 28), "...a");
+
+        let mut dc = Recorder::default();
+        let rows = vec![Row::new(Tone::Dim, long)];
+        paint(&mut dc, &Theme::dark(), &rows, 200, 300, 1.0);
+        let drawn = dc.texts[1].0.clone();
+        assert!(
+            drawn.contains("...") && drawn.ends_with("nexa-link-data"),
+            "{drawn}"
+        );
+        assert!(dc.text_width(&drawn) <= 200 - 14 - 24);
     }
 }

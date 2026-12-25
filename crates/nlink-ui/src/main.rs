@@ -62,8 +62,8 @@ fn parse(args: &[&str]) -> Result<Args, String> {
                 out.hold_secs = s
                     .parse()
                     .ok()
-                    .filter(|s| *s <= 60)
-                    .ok_or_else(|| format!("'{s}' is not a number of seconds (0 to 60)"))?;
+                    .filter(|s| *s <= 300)
+                    .ok_or_else(|| format!("'{s}' is not a number of seconds (0 to 300)"))?;
             }
             // 시험용 — 배포 빌드에는 없다(덤프와 누름 사이에 목록이 바뀌면 n번째가 다른 줄이 된다).
             "--press" if cfg!(debug_assertions) => {
@@ -216,7 +216,7 @@ mod tests {
             Ok(5)
         );
         assert!(parse(&["--hold-secs", "5"]).is_err());
-        assert!(parse(&["--frames", "2", "--hold-secs", "61"]).is_err());
+        assert!(parse(&["--frames", "2", "--hold-secs", "301"]).is_err());
         assert!(parse(&["--frames", "2", "--hold-secs"]).is_err());
     }
 }

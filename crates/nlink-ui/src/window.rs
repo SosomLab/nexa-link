@@ -5,7 +5,7 @@
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nexa_ctl::event::InputEvent;
 use nexa_ctl::raster::RasterCtx;
@@ -73,6 +73,8 @@ struct App {
     loaded: bool,
     /// 다 그린 뒤 끝내기 전에 창을 띄워 둘 시간(`--hold-secs` · 시험용 — 그동안 화면을 찍는다).
     hold: Duration,
+    /// 띄워 두기가 끝나는 때(다 그린 뒤에 정해진다).
+    hold_until: Option<Instant>,
     /// 창을 띄우거나 그릴 면을 얻지 못한 까닭 — 있으면 `run`이 실패로 끝난다(빈 창 · 종료 코드 0으로 남지 않게).
     error: Option<String>,
 }
@@ -145,6 +147,10 @@ impl ApplicationHandler<Msg> for App {
         }
     }
 
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        self.check_hold(el);
+    }
+
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => el.exit(),
@@ -206,13 +212,14 @@ impl ApplicationHandler<Msg> for App {
                 // 평소에는 한 장을 못 그려도 다음 장을 기다린다(창을 줄여 넓이가 0인 때 등).
                 Err(_) => {}
                 Ok(()) => {
-                    if let (Some(left), true) = (&mut self.frames_left, self.loaded) {
-                        *left = left.saturating_sub(1);
+                    if let (Some(left @ 1..), true) = (&mut self.frames_left, self.loaded) {
+                        *left -= 1;
                         if *left == 0 {
-                            // 시험 스크립트가 이 줄을 보고 화면을 찍는다. 기다리는 동안 창은 마지막 장을 보인다.
+                            // 시험 스크립트가 이 줄을 보고 화면을 찍는다. 띄워 두는 동안에도 이벤트 루프는 돈다
+                            // (멈춰 있으면 창을 찍는 쪽이 답을 못 받고, 마지막 장이 화면에 오르지 않는 OS도 있다)
+                            // — 끝은 `about_to_wait`가 본다.
                             eprintln!("frames presented");
-                            std::thread::sleep(self.hold);
-                            el.exit();
+                            self.hold_until = Some(Instant::now() + self.hold);
                         } else {
                             self.request_redraw();
                         }
@@ -224,7 +231,24 @@ impl ApplicationHandler<Msg> for App {
     }
 }
 
+/// 띄워 두는 동안 이 파일이 홈 폴더에 생기면 바로 끝낸다(시험 스크립트가 화면을 다 찍었다는 신호 —
+/// 시간으로 맞추면 찍기 전에 창이 닫힐 수 있다).
+const HOLD_DONE_FILE: &str = "ui-hold-done";
+
 impl App {
+    /// 띄워 두기(`--hold-secs`)가 끝났는지 본다. 아직이면 잠깐 뒤에 다시 깨어난다.
+    fn check_hold(&self, el: &ActiveEventLoop) {
+        let Some(until) = self.hold_until else {
+            return;
+        };
+        let now = Instant::now();
+        if now >= until || self.home.join(HOLD_DONE_FILE).exists() {
+            el.exit();
+        } else {
+            el.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(200)));
+        }
+    }
+
     /// 창을 쓸 수 없게 됐다 — 까닭을 남기고 끝낸다.
     fn fail(&mut self, el: &ActiveEventLoop, why: String) {
         self.error = Some(why);
@@ -335,6 +359,7 @@ pub(crate) fn run(home: PathBuf, frames: Option<u32>, hold: Duration) -> Result<
         frames_left: frames,
         loaded: false,
         hold,
+        hold_until: None,
         error: None,
     };
     refresher(home, el.create_proxy());
