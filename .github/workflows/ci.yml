@@ -99,7 +99,11 @@ jobs:
       - name: measure (windows)
         if: runner.os == 'Windows'
         shell: bash
-        run: NLINK_MEASURE_NO_BUDGET=1 bash scripts/measure.sh
+        run: |
+          NLINK_MEASURE_NO_BUDGET=1 bash scripts/measure.sh
+          # 유휴 반납을 끈 것과 견준다(DR-17 — 힙 반납이 Windows에서 실제로 줄이는가). 메모리 줄만 남긴다.
+          NLINK_MEASURE_NO_BUDGET=1 NLINK_MEASURE_SETTINGS="mem.reclaim_idle_secs=0" bash scripts/measure.sh > no-reclaim.log 2>&1 || { cat no-reclaim.log; exit 1; }
+          echo "# without reclaim (mem.reclaim_idle_secs=0)"; grep -E '_kb=|^settings=|★' no-reclaim.log
       - name: upload packages
         uses: actions/upload-artifact@v4
         with:

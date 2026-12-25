@@ -19,12 +19,12 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 # Windows인가(Git Bash · MSYS). 프로세스 수치는 PowerShell로 읽는다 — `$!`는 MSYS 번호라 Windows 번호로 바꾼다.
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WIN=1 ;; *) WIN=0 ;; esac
-# win_proc <pid> <항목>: ws = 작업 집합 · private = 남과 나누지 않는 작업 집합(파일 쪽 제외) · cpu = CPU 시간(ms).
+# win_proc <pid> <항목>: ws = 작업 집합 · private = 이 프로세스만의 확정 메모리(private bytes) · cpu = CPU 시간(ms).
 win_proc() {
   local wp; wp="$(cat "/proc/$1/winpid" 2>/dev/null)" || return 1
   case "$2" in
     ws) powershell -NoProfile -Command "[int]((Get-Process -Id ${wp}).WorkingSet64 / 1KB)" ;;
-    private) powershell -NoProfile -Command "[int]((Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter 'IDProcess=${wp}').WorkingSetPrivate / 1KB)" ;;
+    private) powershell -NoProfile -Command "[int]((Get-Process -Id ${wp}).PrivateMemorySize64 / 1KB)" ;;
     cpu) powershell -NoProfile -Command "[int]((Get-Process -Id ${wp}).TotalProcessorTime.TotalMilliseconds)" ;;
   esac 2>/dev/null | tr -d '\r '
 }
@@ -47,8 +47,9 @@ rss_kb() { if [ "${WIN}" = 1 ]; then win_proc "$1" ws; else ps -o rss= -p "$1" 2
 # 실제 점유 — OS가 이 프로세스 몫으로 치는 메모리. macOS의 ps RSS는 할당기가 "다시 써도 된다"고 돌려준
 # 쪽까지 세므로(반납해도 줄지 않는다) physical footprint를 읽는다. Linux의 RSS는 실행 파일 · libc의 파일
 # 쪽까지 세고(반납은 힙만 돌려준다) 값도 어림이라, 파일에 기대지 않는 쪽(smaps_rollup의 Anonymous)을 읽는다 —
-# 두 OS에서 같은 뜻("이 프로세스가 스스로 잡은 메모리")이 되게. Windows는 같은 뜻으로 남과 나누지 않는
-# 작업 집합을 읽는다. 그 밖의 OS는 RSS로 대신한다.
+# 두 OS에서 같은 뜻("이 프로세스가 스스로 잡은 메모리")이 되게. Windows는 같은 뜻으로 private bytes를 읽는다 —
+# 작업 집합 쪽 값은 쓰지 않는다: 반납이 작업 집합을 통째로 비워서(SetProcessWorkingSetSize) 잡아 둔 메모리가
+# 줄었는지와 무관하게 늘 작게 나온다(b165f8b의 첫 측정). 그 밖의 OS는 RSS로 대신한다.
 mem_kb() {
   if [ "${WIN}" = 1 ]; then
     win_proc "$1" private
