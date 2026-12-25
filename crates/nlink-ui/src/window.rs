@@ -15,7 +15,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
-use crate::model::Model;
+use crate::model::{Agent, Model, Tone};
 use crate::view;
 
 /// 상태를 다시 묻는 간격. 창이 떠 있는 동안에만 돈다.
@@ -23,19 +23,23 @@ const REFRESH: Duration = Duration::from_secs(2);
 
 struct App {
     window: Option<Rc<Window>>,
-    // 버퍼보다 먼저 버려지면 안 된다 — 필드 순서대로 버려지므로 surface를 앞에 둔다.
+    // 필드는 적힌 순서대로 버려진다 — 그리는 면(surface)을 그것이 기대는 ctx보다 먼저 버리려고 앞에 둔다.
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
     ctx: Option<softbuffer::Context<Rc<Window>>>,
     font: Font,
     theme: Theme,
     scale: f32,
-    model: Model,
+    /// 지금 화면에 올라 있는 줄. 새 상태가 와도 이 줄들이 같으면 다시 그리지 않는다.
+    lines: Vec<(Tone, String)>,
+    /// 창을 띄우거나 그릴 면을 얻지 못한 까닭 — 있으면 `run`이 실패로 끝난다(빈 창 · 종료 코드 0으로 남지 않게).
+    error: Option<String>,
 }
 
 impl std::fmt::Debug for App {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("App")
-            .field("model", &self.model)
+            .field("lines", &self.lines)
+            .field("error", &self.error)
             .finish_non_exhaustive()
     }
 }
@@ -48,33 +52,34 @@ impl ApplicationHandler<Model> for App {
         let attrs = Window::default_attributes()
             .with_title(view::TITLE)
             .with_inner_size(winit::dpi::LogicalSize::new(520.0, 560.0));
-        let Ok(win) = el.create_window(attrs) else {
-            eprintln!("nexa-link-ui: cannot open a window");
-            el.exit();
-            return;
+        let win = match el.create_window(attrs) {
+            Ok(win) => win,
+            Err(e) => return self.fail(el, format!("cannot open a window: {e}")),
         };
         let win = Rc::new(win);
         #[allow(clippy::cast_possible_truncation)]
         {
             self.scale = win.scale_factor() as f32;
         }
-        match softbuffer::Context::new(win.clone()) {
-            Ok(ctx) => {
-                match softbuffer::Surface::new(&ctx, win.clone()) {
-                    Ok(s) => self.surface = Some(s),
-                    Err(e) => eprintln!("nexa-link-ui: cannot draw into the window: {e}"),
-                }
-                self.ctx = Some(ctx);
-            }
-            Err(e) => eprintln!("nexa-link-ui: cannot draw into the window: {e}"),
+        let ctx = match softbuffer::Context::new(win.clone()) {
+            Ok(ctx) => ctx,
+            Err(e) => return self.fail(el, format!("cannot draw into the window: {e}")),
+        };
+        match softbuffer::Surface::new(&ctx, win.clone()) {
+            Ok(s) => self.surface = Some(s),
+            Err(e) => return self.fail(el, format!("cannot draw into the window: {e}")),
         }
+        self.ctx = Some(ctx);
         self.window = Some(win);
+        self.request_redraw();
     }
 
     fn user_event(&mut self, _el: &ActiveEventLoop, model: Model) {
-        // 바뀐 것이 없으면 다시 그리지 않는다(유휴에는 아무 일도 하지 않게).
-        if self.model != model {
-            self.model = model;
+        // 화면에 오를 줄이 같으면 다시 그리지 않는다(유휴에는 아무 일도 하지 않게). 모델째 견주면 켜진 시간이
+        // 초 단위로 달라 늘 다르다 — 줄에는 분 단위로만 오른다.
+        let lines = model.lines();
+        if self.lines != lines {
+            self.lines = lines;
             self.request_redraw();
         }
     }
@@ -95,6 +100,8 @@ impl ApplicationHandler<Model> for App {
             {
                 el.exit();
             }
+            // 크기가 바뀌면 버퍼가 새로 잡힌다 — OS가 다시 그리라고 하지 않는 곳에서도 그린다.
+            WindowEvent::Resized(_) => self.request_redraw(),
             WindowEvent::RedrawRequested => self.paint(),
             _ => {}
         }
@@ -102,6 +109,12 @@ impl ApplicationHandler<Model> for App {
 }
 
 impl App {
+    /// 창을 쓸 수 없게 됐다 — 까닭을 남기고 끝낸다.
+    fn fail(&mut self, el: &ActiveEventLoop, why: String) {
+        self.error = Some(why);
+        el.exit();
+    }
+
     fn request_redraw(&self) {
         if let Some(w) = &self.window {
             w.request_redraw();
@@ -128,7 +141,7 @@ impl App {
             view::paint(
                 &mut dc,
                 &self.theme,
-                &self.model,
+                &self.lines,
                 i32::try_from(size.width).unwrap_or(i32::MAX),
                 i32::try_from(size.height).unwrap_or(i32::MAX),
                 self.scale,
@@ -138,14 +151,14 @@ impl App {
     }
 }
 
-/// 상태를 주기적으로 물어 창에 넘긴다. 창이 닫혀 받는 쪽이 사라지면 끝난다.
+/// 상태를 주기적으로 물어 창에 넘긴다(첫 물음은 바로). 창이 닫혀 받는 쪽이 사라지면 끝난다.
 fn refresher(home: PathBuf, proxy: EventLoopProxy<Model>) {
     std::thread::spawn(move || loop {
-        std::thread::sleep(REFRESH);
         let model = crate::load(&home);
         if proxy.send_event(model).is_err() {
             break;
         }
+        std::thread::sleep(REFRESH);
     });
 }
 
@@ -166,9 +179,16 @@ pub(crate) fn run(home: PathBuf) -> Result<(), String> {
         font,
         theme: Theme::dark(),
         scale: 1.0,
-        model: crate::load(&home),
+        // 첫 물음도 화면 스레드에서 하지 않는다(답이 늦으면 창이 그만큼 늦게 뜬다).
+        lines: Model {
+            home: home.clone(),
+            agent: Agent::Loading,
+        }
+        .lines(),
+        error: None,
     };
     refresher(home, el.create_proxy());
     el.run_app(&mut app)
-        .map_err(|e| format!("the window system stopped: {e}"))
+        .map_err(|e| format!("the window system stopped: {e}"))?;
+    app.error.map_or(Ok(()), Err)
 }

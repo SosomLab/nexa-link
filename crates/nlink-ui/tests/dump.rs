@@ -69,14 +69,20 @@ fn the_dump_follows_the_real_agent_through_the_control_channel() {
         .expect("spawn expose");
     let stdout = child.stdout.take().expect("stdout");
     let agent = Killed(child);
-    let mut ready = false;
-    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-        if line == "ready" {
-            ready = true;
-            break;
+    // 읽기는 따로 도는 스레드가 한다 — `ready`가 끝내 안 나와도 시험이 매달리지 않게 기다림에 끝을 둔다.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if line == "ready" {
+                let _ = tx.send(());
+                break;
+            }
         }
-    }
-    assert!(ready, "expose did not get ready");
+    });
+    assert!(
+        rx.recv_timeout(Duration::from_secs(30)).is_ok(),
+        "expose did not get ready in 30 seconds"
+    );
     // 제어 통로는 `ready` 뒤에 열린다 — 잠깐 다시 물을 수 있다.
     let until = Instant::now() + Duration::from_secs(10);
     let running = loop {

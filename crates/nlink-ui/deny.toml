@@ -1,0 +1,18 @@
+# 의존 crate의 공개 보안 권고 대조(DR-21) — UI 크레이트는 자기 Cargo.lock을 가지므로 따로 본다
+# (scripts/gate.sh full의 ui-advisories 단계: 이 폴더에서 `cargo deny check advisories`).
+[graph]
+targets = [
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+
+[advisories]
+ignore = [
+    # ttf-parser: 관리 중단 알림(취약점 아님 · 고친 판 없음). 글자 그리기(nexa-gfx -> ab_glyph)와 Linux 창틀
+    # (winit -> sctk-adwaita -> ab_glyph)이 끌어온다. 이 프로그램이 읽는 글꼴은 이 기기의 시스템 글꼴뿐이다
+    # (남이 준 글꼴 파일을 열지 않는다). 바꾸는 일은 형제 저장소 nexa-ui의 몫이라 그쪽이 옮길 때 다시 본다.
+    { id = "RUSTSEC-2026-0192", reason = "unmaintained notice, not a vulnerability; transitive via nexa-gfx -> ab_glyph and winit -> sctk-adwaita; only this device's system fonts are parsed; revisit when nexa-ui replaces its font parser" },
+]

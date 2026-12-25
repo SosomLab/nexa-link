@@ -9,8 +9,13 @@ use nlink_core::wire::Kind;
 /// 에이전트의 상태.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Agent {
-    /// 이 홈으로 떠 있는 에이전트가 없다(또는 답하지 않는다). 안의 글 = 까닭.
+    /// 아직 묻지 않았다(창이 막 떴다).
+    Loading,
+    /// 이 홈으로 떠 있는 에이전트가 없다. 안의 글 = 까닭.
     NotRunning(String),
+    /// 떠 있는지 알 수 없다 — 닿긴 했는데 답을 못 받았거나(시간 초과 · 권한) 읽지 못했다. "떠 있지 않다"고
+    /// 말하지 않는다(떠 있는 에이전트를 다시 띄우라고 안내하지 않게).
+    Unknown(String),
     /// 떠 있다 — 상태와 허용 목록(읽지 못했으면 까닭).
     Running {
         status: Status,
@@ -44,9 +49,9 @@ impl Model {
     /// 제어 통로에 물어 상태를 만든다. `ask(요청 한 줄) -> 답 전체`는 주입한다(시험은 가짜를 넣는다).
     pub(crate) fn load(home: &Path, ask: impl Fn(&str) -> std::io::Result<String>) -> Self {
         let agent = match ask(&Request::Status.encode()) {
-            Err(e) => Agent::NotRunning(not_running(&e)),
+            Err(e) => unreachable_agent(&e),
             Ok(reply) => match Status::parse(&reply) {
-                Err(e) => Agent::NotRunning(format!(
+                Err(e) => Agent::Unknown(format!(
                     "the agent answered in a way this window cannot read: {e}"
                 )),
                 Ok(status) => {
@@ -70,6 +75,11 @@ impl Model {
             (Tone::Dim, format!("folder  {}", self.home.display())),
         ];
         match &self.agent {
+            Agent::Loading => out.push((Tone::Dim, "asking the agent...".to_owned())),
+            Agent::Unknown(why) => {
+                out.push((Tone::Bad, "cannot tell whether it is running".to_owned()));
+                out.push((Tone::Dim, why.clone()));
+            }
             Agent::NotRunning(why) => {
                 out.push((Tone::Bad, "not running".to_owned()));
                 out.push((Tone::Dim, why.clone()));
@@ -163,15 +173,22 @@ impl Model {
     }
 }
 
-/// 에이전트에 닿지 못한 까닭을 사람이 읽는 글로.
-fn not_running(e: &std::io::Error) -> String {
+/// 에이전트에 닿지 못했을 때의 상태. 통로 자체가 없을 때만 "떠 있지 않다"이고, 그 밖(시간 초과 · 권한 거부 ·
+/// 지원하지 않는 OS)은 "알 수 없다"다.
+fn unreachable_agent(e: &std::io::Error) -> Agent {
     use std::io::ErrorKind;
     match e.kind() {
         ErrorKind::NotFound | ErrorKind::ConnectionRefused => {
-            "no running 'nexa-link expose' answers for this folder".to_owned()
+            Agent::NotRunning("no running 'nexa-link expose' answers for this folder".to_owned())
         }
-        ErrorKind::Unsupported => "the control channel is not available on this OS yet".to_owned(),
-        _ => format!("could not reach the agent: {e}"),
+        ErrorKind::PermissionDenied => Agent::Unknown(
+            "this user may not talk to that agent (the device-wide agent needs an administrator)"
+                .to_owned(),
+        ),
+        ErrorKind::Unsupported => {
+            Agent::Unknown("the control channel is not available on this OS yet".to_owned())
+        }
+        _ => Agent::Unknown(format!("could not reach the agent: {e}")),
     }
 }
 
@@ -279,8 +296,39 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_this_window_cannot_read_is_not_shown_as_running() {
+    fn a_reply_this_window_cannot_read_is_neither_running_nor_not_running() {
         let model = Model::load(Path::new("/home"), |_| Ok("garbage\n".to_owned()));
-        assert!(matches!(model.agent, Agent::NotRunning(_)));
+        assert!(matches!(model.agent, Agent::Unknown(_)));
+    }
+
+    /// 닿지 못한 까닭마다의 상태(분기 전부): 통로가 없을 때만 "떠 있지 않다" + 띄우는 법 안내.
+    #[test]
+    fn only_a_missing_channel_counts_as_not_running() {
+        use std::io::ErrorKind as K;
+        for (kind, not_running) in [
+            (K::NotFound, true),
+            (K::ConnectionRefused, true),
+            (K::PermissionDenied, false),
+            (K::TimedOut, false),
+            (K::Unsupported, false),
+        ] {
+            let model = Model::load(Path::new("/home"), |_| Err(kind.into()));
+            let dump = model.dump();
+            assert_eq!(
+                dump.contains("! not running\n"),
+                not_running,
+                "{kind:?}: {dump}"
+            );
+            assert_eq!(
+                dump.contains("start it with"),
+                not_running,
+                "{kind:?}: {dump}"
+            );
+            assert_eq!(
+                dump.contains("! cannot tell whether it is running\n"),
+                !not_running,
+                "{kind:?}: {dump}"
+            );
+        }
     }
 }

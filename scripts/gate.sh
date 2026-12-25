@@ -67,6 +67,11 @@ advisories_check() {
   command -v cargo-deny >/dev/null 2>&1 || { echo "cargo-deny is not installed (cargo install cargo-deny)"; return 1; }
   cargo deny check advisories
 }
+# UI 크레이트의 Cargo.lock은 루트와 따로다 — 권고 대조도 따로 한다(crates/nlink-ui/deny.toml).
+ui_advisories() {
+  command -v cargo-deny >/dev/null 2>&1 || { echo "cargo-deny is not installed (cargo install cargo-deny)"; return 1; }
+  (cd crates/nlink-ui && cargo deny check advisories)
+}
 release_size() {
   bash scripts/release-build.sh || return 1
   local f="target/release/nexa-link"
@@ -89,6 +94,7 @@ if [ "${LEVEL}" = full ]; then
   flow_step budget bash scripts/measure.sh
   flow_step package package_host
   flow_step advisories advisories_check
+  flow_step ui-advisories ui_advisories
   grep -h '^size ' "${FLOW_OUT}"/*-release-size.log >> "${FLOW_SUMMARY}" 2>/dev/null
 fi
 flow_end "${LEVEL}"
