@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use nlink_core::control::{self, Changes, Request, Status};
+use nlink_core::control::{self, Changes, ControlError, Request, Status};
 use nlink_core::id::PeerId;
 use nlink_core::service::Service;
 use nlink_core::wire::Kind;
@@ -64,22 +64,40 @@ impl Action {
         }
     }
 
-    /// 제어 통로로 요청을 보내고 답을 사람이 읽는 한 줄로 돌려준다(`Err` = 해내지 못한 까닭).
+    /// 제어 통로로 요청을 보내고 답을 사람이 읽는 한 줄로 돌려준다(`Err` = 되지 않았거나 됐는지 알 수 없다).
+    ///
+    /// 되지 않은 것과 알 수 없는 것을 가른다: 통로가 없거나 에이전트가 거절했으면 "되지 않았다", 요청이 닿은
+    /// 뒤일 수 있는 실패(시간 초과 · 끊긴 답 · 읽지 못한 답)는 "확인하지 못했다"로 적는다 — 이미 거둬졌을 수 있는
+    /// 것을 "거두지 않았다"고 말하지 않는다.
     pub(crate) fn perform(
         &self,
         ask: impl Fn(&str) -> std::io::Result<String>,
     ) -> Result<String, String> {
-        let reply =
-            ask(&self.request().encode()).map_err(|e| format!("could not reach the agent: {e}"))?;
+        use std::io::ErrorKind;
+        let reply = ask(&self.request().encode()).map_err(|e| match e.kind() {
+            ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::PermissionDenied => {
+                format!("not done; could not reach the agent: {e}")
+            }
+            _ => format!("could not confirm ({e}); check the list above"),
+        })?;
+        let failed = |e: ControlError| match e {
+            ControlError::Refused(why) => format!("not done; the agent answered: {why}"),
+            other => format!("could not confirm ({other}); check the list above"),
+        };
         match self {
             Self::Stop => control::parse_ack(&reply)
                 .map(|()| "the agent is stopping".to_owned())
-                .map_err(|e| format!("the agent did not stop: {e}")),
-            Self::Revoke { .. } => match Changes::parse(&reply) {
-                Err(e) => Err(format!("nothing was revoked: {e}")),
-                Ok(c) if c.whole_peer || !c.services.is_empty() => Ok("revoked".to_owned()),
-                Ok(_) => Ok("nothing to revoke (it was already gone)".to_owned()),
-            },
+                .map_err(failed),
+            Self::Revoke { peer, .. } => {
+                let changed = Changes::parse(&reply).map_err(failed)?;
+                let names: Vec<String> = changed.services.iter().map(ToString::to_string).collect();
+                let who = peer.short();
+                Ok(match (names.is_empty(), changed.whole_peer) {
+                    (false, _) => format!("revoked {} for {who}", names.join(",")),
+                    (true, true) => format!("revoked everything for {who}"),
+                    (true, false) => format!("nothing to revoke for {who} (it was already gone)"),
+                })
+            }
         }
     }
 }
@@ -108,7 +126,7 @@ impl Row {
 
 /// 허용 목록의 한 줄(`allow <기기> <서비스들> [until=<초>]`)을 화면의 줄로 — 서비스를 앞에 둔다(기기 ID가
 /// 길어 뒤가 잘려도 무엇을 허용했는지는 보이게). 읽지 못한 줄은 그대로 보여 주고 버튼을 달지 않는다.
-fn rule_row(line: &str) -> Row {
+fn rule_row(line: &str, now: u64) -> Row {
     let mut words = line.split_whitespace();
     let parsed = match (words.next(), words.next(), words.next()) {
         (Some("allow"), Some(peer), Some(names)) => peer.parse::<PeerId>().ok().and_then(|peer| {
@@ -120,9 +138,22 @@ fn rule_row(line: &str) -> Row {
     let Some((peer, names, services)) = parsed else {
         return Row::new(Tone::Text, line);
     };
+    // 기한은 남은 시간으로(명령줄 `allowed`처럼). 읽지 못한 기한은 적힌 그대로 둔다.
     let text = match words.next() {
-        Some(expiry) => format!("{names}  {expiry}  {peer}"),
         None => format!("{names}  {peer}"),
+        Some(expiry) => {
+            let left = expiry
+                .strip_prefix("until=")
+                .and_then(|t| t.parse::<u64>().ok())
+                .map_or_else(
+                    || expiry.to_owned(),
+                    |until| match until.checked_sub(now) {
+                        None | Some(0) => "expired".to_owned(),
+                        Some(secs) => format!("{} left", duration(secs)),
+                    },
+                );
+            format!("{names}  {left}  {peer}")
+        }
     };
     Row {
         tone: Tone::Text,
@@ -171,7 +202,12 @@ impl Model {
 
     /// 화면과 덤프가 함께 쓰는 줄 목록.
     pub(crate) fn rows(&self) -> Vec<Row> {
-        let (lines, mut actions) = self.build();
+        self.rows_at(nlink_core::acl::unix_now())
+    }
+
+    /// `now`(유닉스 초) 기준의 줄 목록 — 기한의 남은 시간이 여기에 달렸다.
+    pub(crate) fn rows_at(&self, now: u64) -> Vec<Row> {
+        let (lines, mut actions) = self.build(now);
         lines
             .into_iter()
             .enumerate()
@@ -187,7 +223,7 @@ impl Model {
     }
 
     /// 줄 목록과, 동작이 붙는 줄(줄 번호 · 동작).
-    fn build(&self) -> (Vec<(Tone, String)>, Marks) {
+    fn build(&self, now: u64) -> (Vec<(Tone, String)>, Marks) {
         let mut actions = Vec::new();
         let mut out = vec![
             (Tone::Head, "Agent".to_owned()),
@@ -268,7 +304,7 @@ impl Model {
                             ));
                         }
                         for line in rows {
-                            let row = rule_row(line);
+                            let row = rule_row(line, now);
                             if let Some(action) = row.action {
                                 actions.push((out.len(), action));
                             }
@@ -284,8 +320,13 @@ impl Model {
     /// 글 덤프 — 줄마다 성격 글자 하나 + 내용(시험과 `--dump`가 본다). 버튼이 붙는 줄은 끝에
     /// `[<차례> <버튼 글>]`을 단다(차례 = `--press`에 주는 수).
     pub(crate) fn dump(&self) -> String {
+        self.dump_at(nlink_core::acl::unix_now())
+    }
+
+    /// `now` 기준의 글 덤프.
+    pub(crate) fn dump_at(&self, now: u64) -> String {
         let mut nth = 0;
-        self.rows()
+        self.rows_at(now)
             .into_iter()
             .map(|Row { tone, text, action }| {
                 let text = match action {
@@ -402,7 +443,7 @@ mod tests {
                 Ok(control::encode_rules(&acl))
             }
         });
-        let dump = model.dump();
+        let dump = model.dump_at(4_102_444_800 - 7200);
         assert!(dump.contains("+ running  1h2m  [1 Stop]\n"), "{dump}");
         assert!(
             dump.contains("# Relays (1)\n! refused  https://relay.example/\n"),
@@ -414,7 +455,7 @@ mod tests {
         );
         assert!(
             dump.contains(&format!(
-                "# Allowed devices (2)\n  rdp,ssh  {peer}  [2 Revoke]\n  tcp:8080  until=4102444800  {peer}  [3 Revoke]\n"
+                "# Allowed devices (2)\n  rdp,ssh  {peer}  [2 Revoke]\n  tcp:8080  2h left  {peer}  [3 Revoke]\n"
             )),
             "{dump}"
         );
@@ -475,7 +516,7 @@ mod tests {
     #[test]
     fn an_allow_line_carries_the_button_that_revokes_just_that_line() {
         let peer = PeerId::from_bytes([9; 32]);
-        let row = rule_row(&format!("allow {peer} rdp,ssh"));
+        let row = rule_row(&format!("allow {peer} rdp,ssh"), 0);
         assert_eq!(row.text, format!("rdp,ssh  {peer}"));
         assert_eq!(
             row.action,
@@ -484,8 +525,17 @@ mod tests {
                 services: vec![Service::Rdp, Service::Ssh]
             })
         );
-        let timed = rule_row(&format!("allow {peer} tcp:8080 until=4102444800"));
-        assert_eq!(timed.text, format!("tcp:8080  until=4102444800  {peer}"));
+        let line = format!("allow {peer} tcp:8080 until=4102444800");
+        let timed = rule_row(&line, 4_102_444_800 - 90);
+        assert_eq!(timed.text, format!("tcp:8080  1m left  {peer}"));
+        for now in [4_102_444_800, 4_102_444_801] {
+            assert_eq!(
+                rule_row(&line, now).text,
+                format!("tcp:8080  expired  {peer}")
+            );
+        }
+        let odd = rule_row(&format!("allow {peer} ssh until=soon"), 0);
+        assert_eq!(odd.text, format!("ssh  until=soon  {peer}"));
         assert_eq!(
             timed.action,
             Some(Action::Revoke {
@@ -499,7 +549,7 @@ mod tests {
             format!("deny {peer} rdp"),
             format!("allow {peer}"),
         ] {
-            assert_eq!(rule_row(&odd), Row::new(Tone::Text, odd.clone()));
+            assert_eq!(rule_row(&odd, 0), Row::new(Tone::Text, odd.clone()));
         }
     }
 
@@ -523,17 +573,29 @@ mod tests {
             Action::Stop.perform(answer(control::encode_ack())),
             Ok("the agent is stopping".to_owned())
         );
-        let changed = Changes {
-            whole_peer: false,
-            services: vec![Service::Ssh],
-        };
-        assert_eq!(
-            revoke.perform(answer(changed.encode())),
-            Ok("revoked".to_owned())
-        );
+        let who = peer.short();
+        for (changes, want) in [
+            (
+                Changes {
+                    whole_peer: false,
+                    services: vec![Service::Ssh],
+                },
+                format!("revoked ssh for {who}"),
+            ),
+            (
+                Changes {
+                    whole_peer: true,
+                    services: vec![],
+                },
+                format!("revoked everything for {who}"),
+            ),
+        ] {
+            assert_eq!(revoke.perform(answer(changes.encode())), Ok(want));
+        }
+        asked.borrow_mut().truncate(2);
         assert_eq!(
             revoke.perform(answer(Changes::default().encode())),
-            Ok("nothing to revoke (it was already gone)".to_owned())
+            Ok(format!("nothing to revoke for {who} (it was already gone)"))
         );
         assert_eq!(
             *asked.borrow(),
@@ -551,18 +613,30 @@ mod tests {
                 .encode(),
             ]
         );
-        // 거절 · 끊긴 답 · 닿지 못함은 모두 실패다.
+        // 되지 않은 것(거절 · 통로 없음)과 됐는지 알 수 없는 것(끊긴 답 · 시간 초과)을 가른다.
         let refused = control::encode_failure("the allow list is locked");
         for action in [&Action::Stop, &revoke] {
             let e = action
                 .perform(answer(refused.clone()))
                 .expect_err("refused");
-            assert!(e.contains("the allow list is locked"), "{e}");
-            assert!(action.perform(answer("ok".to_owned())).is_err());
-            let e = action
-                .perform(|_| Err(std::io::ErrorKind::NotFound.into()))
-                .expect_err("unreachable");
-            assert!(e.starts_with("could not reach the agent"), "{e}");
+            assert_eq!(e, "not done; the agent answered: the allow list is locked");
+            let e = action.perform(answer("ok".to_owned())).expect_err("cut");
+            assert!(e.starts_with("could not confirm ("), "{e}");
+            for (kind, sure) in [
+                (std::io::ErrorKind::NotFound, true),
+                (std::io::ErrorKind::ConnectionRefused, true),
+                (std::io::ErrorKind::PermissionDenied, true),
+                (std::io::ErrorKind::TimedOut, false),
+                (std::io::ErrorKind::UnexpectedEof, false),
+            ] {
+                let e = action.perform(|_| Err(kind.into())).expect_err("no answer");
+                assert_eq!(
+                    e.starts_with("not done; could not reach the agent"),
+                    sure,
+                    "{e}"
+                );
+                assert_eq!(e.starts_with("could not confirm ("), !sure, "{e}");
+            }
         }
     }
 

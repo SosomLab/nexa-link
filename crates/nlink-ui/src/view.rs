@@ -9,10 +9,12 @@ use nexa_ctl::widget::{Invalidations, Widget};
 
 use crate::model::{Action, Row, Tone};
 
-/// 두 번째 누름을 기다리는 버튼에 적는 글.
-const CONFIRM: &str = "Confirm";
+/// 두 번째 누름을 기다리는 버튼에 적는 글 — 무엇을 확인하는지 남긴다(`Stop?` · `Revoke?`).
+fn confirm(action: &Action) -> String {
+    format!("{}?", action.label())
+}
 
-/// 줄에 붙은 버튼들. 버튼은 **두 번 눌러야** 동작한다 — 첫 누름은 그 버튼을 "Confirm"으로 바꾸기만 하고,
+/// 줄에 붙은 버튼들. 버튼은 **두 번 눌러야** 동작한다 — 첫 누름은 그 버튼을 `Stop?`처럼 되묻는 글로 바꾸기만 하고,
 /// 같은 버튼을 다시 눌러야 동작을 낸다(끝내기 · 거두기는 열린 세션을 끊는다). 다른 곳을 누르면 물린다.
 #[derive(Debug, Default)]
 pub(crate) struct Controls {
@@ -48,7 +50,11 @@ impl Controls {
     fn relabel(&mut self) {
         for (action, button) in &mut self.buttons {
             let armed = self.armed.as_ref() == Some(action);
-            button.set_label(if armed { CONFIRM } else { action.label() });
+            button.set_label(if armed {
+                confirm(action)
+            } else {
+                action.label().to_owned()
+            });
             button.set_tone(if armed {
                 ButtonTone::Danger
             } else {
@@ -392,9 +398,9 @@ mod tests {
         assert!(dc.texts.iter().any(|(t, _, _)| t == "Revoke"));
         let (x, y) = screen.center(1);
         assert_eq!(screen.click(x, y), None);
-        assert_eq!(screen.labels(), ["Stop", CONFIRM]);
+        assert_eq!(screen.labels(), ["Stop", "Revoke?"]);
         let dc = screen.draw(600);
-        assert!(dc.texts.iter().any(|(t, _, _)| t == CONFIRM));
+        assert!(dc.texts.iter().any(|(t, _, _)| t == "Revoke?"));
         assert_eq!(
             screen.click(x, y),
             Some(rows_with_buttons()[2].action.clone().expect("action"))
@@ -407,7 +413,7 @@ mod tests {
         let (mut screen, _) = Screen::new(600);
         let (x, y) = screen.center(0);
         assert_eq!(screen.click(x, y), None);
-        assert_eq!(screen.labels(), [CONFIRM, "Revoke"]);
+        assert_eq!(screen.labels(), ["Stop?", "Revoke"]);
         // 빈 곳.
         assert_eq!(screen.click(5, 5), None);
         assert_eq!(screen.labels(), ["Stop", "Revoke"]);
@@ -415,9 +421,9 @@ mod tests {
         assert_eq!(screen.click(x, y), None);
         let (x2, y2) = screen.center(1);
         assert_eq!(screen.click(x2, y2), None);
-        assert_eq!(screen.labels(), ["Stop", CONFIRM]);
+        assert_eq!(screen.labels(), ["Stop", "Revoke?"]);
         assert_eq!(screen.click(x, y), None);
-        assert_eq!(screen.labels(), [CONFIRM, "Revoke"]);
+        assert_eq!(screen.labels(), ["Stop?", "Revoke"]);
         assert!(screen.controls.disarm());
         assert!(!screen.controls.disarm());
     }
@@ -455,7 +461,7 @@ mod tests {
         screen.click(x, y);
         let same = rows_with_buttons();
         screen.controls.sync(&same);
-        assert_eq!(screen.labels(), ["Stop", CONFIRM]);
+        assert_eq!(screen.labels(), ["Stop", "Revoke?"]);
         screen.rows.truncate(2);
         let rows = screen.rows.clone();
         screen.controls.sync(&rows);

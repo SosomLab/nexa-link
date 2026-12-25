@@ -6,7 +6,7 @@
 //!
 //!   nexa-link-ui [--home <dir> | --system]     창을 띄운다
 //!   nexa-link-ui --dump [--home <dir> | --system]   창 없이 같은 내용을 글로 찍고 끝난다(시험 · 스크립트용)
-//!   nexa-link-ui --press <n> [--home <dir> | --system]   창 없이 덤프의 n번째 버튼이 하는 일을 한다(시험용)
+//!   nexa-link-ui --press <n> [--home <dir> | --system]   창 없이 덤프의 n번째 버튼이 하는 일을 한다(시험용 · debug 빌드에만)
 // Windows에서 까만 콘솔 창을 함께 띄우지 않는다(표준 출력을 다른 곳으로 돌리면 `--dump`는 그대로 찍힌다).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -19,11 +19,9 @@ use std::process::ExitCode;
 
 use nlink_plat::{home, platform};
 
-const USAGE: &str = "usage: nexa-link-ui [--dump | --press <n>] [--home <dir> | --system]
+const USAGE: &str = "usage: nexa-link-ui [--dump] [--home <dir> | --system]
 
   --dump         print what the window would show and exit (no window)
-  --press <n>    do what button <n> of the dump does and exit (no window,
-                 no confirmation; the dump marks buttons as '[<n> <label>]')
   --home <dir>   settings folder of the agent to watch
                  (default: NLINK_HOME, then a 'nexa-link-data' folder beside
                  this program, then the per-user folder)
@@ -46,7 +44,8 @@ fn parse(args: &[&str]) -> Result<Args, String> {
         match *arg {
             "--dump" => out.dump = true,
             "--system" => out.system = true,
-            "--press" => {
+            // 시험용 — 배포 빌드에는 없다(덤프와 누름 사이에 목록이 바뀌면 n번째가 다른 줄이 된다).
+            "--press" if cfg!(debug_assertions) => {
                 let nth = it.next().ok_or("--press needs a button number")?;
                 let nth: usize = nth
                     .parse()

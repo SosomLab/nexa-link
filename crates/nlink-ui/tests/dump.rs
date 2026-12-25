@@ -114,7 +114,11 @@ fn the_dump_follows_the_real_agent_through_the_control_channel() {
         running.contains(&format!("  ssh  {id}  [2 Revoke]\n")),
         "{running}"
     );
-    assert_eq!(press(&home_text, "2"), "Revoke: revoked\n");
+    let short: String = id.chars().take(10).collect();
+    assert_eq!(
+        press(&home_text, "2"),
+        format!("Revoke: revoked ssh for {short}\n")
+    );
     let revoked = dump(&home_text);
     assert!(revoked.contains("# Allowed devices (0)\n"), "{revoked}");
     assert!(!revoked.contains("Revoke"), "{revoked}");

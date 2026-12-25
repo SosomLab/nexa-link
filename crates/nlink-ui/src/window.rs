@@ -32,21 +32,19 @@ pub(crate) enum Msg {
     Done(&'static str, Result<String, String>),
 }
 
-/// 화면에 올릴 줄 = 상태의 줄 + (있으면) 마지막으로 시킨 일의 결과.
+/// 화면에 올릴 줄 = (있으면) 마지막으로 시킨 일의 결과 + 상태의 줄. 결과를 맨 위에 둔다 — 목록이 창보다
+/// 길어도 실패가 아래에 묻히지 않게.
 fn compose(model: &Model, notice: Option<&Row>) -> Vec<Row> {
-    let mut rows = model.rows();
-    if let Some(notice) = notice {
-        rows.push(Row::new(Tone::Head, "Last action"));
-        rows.push(notice.clone());
-    }
+    let mut rows: Vec<Row> = notice.cloned().into_iter().collect();
+    rows.extend(model.rows());
     rows
 }
 
 /// 시킨 일의 결과를 한 줄로.
 fn notice(label: &str, result: Result<String, String>) -> Row {
     match result {
-        Ok(what) => Row::new(Tone::Good, format!("{label}: {what}")),
-        Err(why) => Row::new(Tone::Bad, format!("{label}: {why}")),
+        Ok(what) => Row::new(Tone::Good, format!("Last action - {label}: {what}")),
+        Err(why) => Row::new(Tone::Bad, format!("Last action - {label}: {why}")),
     }
 }
 
@@ -295,7 +293,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_result_of_the_last_action_is_shown_under_the_status() {
+    fn the_result_of_the_last_action_is_shown_above_the_status() {
         let model = Model {
             home: "/home".into(),
             agent: Agent::Loading,
@@ -303,14 +301,17 @@ mod tests {
         assert_eq!(compose(&model, None), model.rows());
         let done = notice("Stop", Ok("the agent is stopping".to_owned()));
         let rows = compose(&model, Some(&done));
-        assert_eq!(rows.len(), model.rows().len() + 2);
-        assert_eq!(rows[rows.len() - 2], Row::new(Tone::Head, "Last action"));
+        assert_eq!(rows.len(), model.rows().len() + 1);
         assert_eq!(
-            rows[rows.len() - 1],
-            Row::new(Tone::Good, "Stop: the agent is stopping")
+            rows[0],
+            Row::new(Tone::Good, "Last action - Stop: the agent is stopping")
         );
+        assert_eq!(rows[1..], model.rows());
         let failed = notice("Revoke", Err("could not reach the agent: gone".to_owned()));
         assert_eq!(failed.tone, Tone::Bad);
-        assert_eq!(failed.text, "Revoke: could not reach the agent: gone");
+        assert_eq!(
+            failed.text,
+            "Last action - Revoke: could not reach the agent: gone"
+        );
     }
 }
