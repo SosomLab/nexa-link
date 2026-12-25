@@ -67,8 +67,12 @@ struct App {
     /// 마우스 자리(창 안 · 픽셀).
     cursor: (i32, i32),
     scroll: view::Scroll,
-    /// 이만큼 그리고 나면 스스로 끝낸다(`--frames` · 시험용). 없으면 닫을 때까지 돈다.
+    /// 이만큼 그리고 나면 스스로 끝낸다(`--frames` · 시험용). 없으면 닫을 때까지 돈다. 에이전트의 첫 답이
+    /// 온 뒤(`loaded`)에 그린 것만 센다 — "asking the agent..."만 그리고 끝나지 않게.
     frames_left: Option<u32>,
+    loaded: bool,
+    /// 다 그린 뒤 끝내기 전에 창을 띄워 둘 시간(`--hold-secs` · 시험용 — 그동안 화면을 찍는다).
+    hold: Duration,
     /// 창을 띄우거나 그릴 면을 얻지 못한 까닭 — 있으면 `run`이 실패로 끝난다(빈 창 · 종료 코드 0으로 남지 않게).
     error: Option<String>,
 }
@@ -114,7 +118,13 @@ impl ApplicationHandler<Msg> for App {
 
     fn user_event(&mut self, _el: &ActiveEventLoop, msg: Msg) {
         match msg {
-            Msg::Model(model) => self.model = model,
+            Msg::Model(model) => {
+                self.model = model;
+                if !self.loaded {
+                    self.loaded = true;
+                    self.request_redraw();
+                }
+            }
             Msg::Done(label, result) => {
                 self.notice = Some(notice(label, result));
                 // 결과는 맨 위 줄이다 — 굴려 둔 채면 보이지 않으니 처음으로 돌아간다(줄이 앞과 같아도 그린다).
@@ -196,9 +206,12 @@ impl ApplicationHandler<Msg> for App {
                 // 평소에는 한 장을 못 그려도 다음 장을 기다린다(창을 줄여 넓이가 0인 때 등).
                 Err(_) => {}
                 Ok(()) => {
-                    if let Some(left) = &mut self.frames_left {
+                    if let (Some(left), true) = (&mut self.frames_left, self.loaded) {
                         *left = left.saturating_sub(1);
                         if *left == 0 {
+                            // 시험 스크립트가 이 줄을 보고 화면을 찍는다. 기다리는 동안 창은 마지막 장을 보인다.
+                            eprintln!("frames presented");
+                            std::thread::sleep(self.hold);
                             el.exit();
                         } else {
                             self.request_redraw();
@@ -288,8 +301,9 @@ fn refresher(home: PathBuf, proxy: EventLoopProxy<Msg>) {
     });
 }
 
-/// 창을 띄우고 닫힐 때까지 돈다. `frames` = 이만큼 그리고 스스로 끝낸다(시험용 — 한 장도 못 그리면 실패).
-pub(crate) fn run(home: PathBuf, frames: Option<u32>) -> Result<(), String> {
+/// 창을 띄우고 닫힐 때까지 돈다. `frames` = 이만큼 그리고(그 뒤 `hold`만큼 띄워 둔 채) 스스로 끝낸다
+/// (시험용 — 한 장도 못 그리면 실패).
+pub(crate) fn run(home: PathBuf, frames: Option<u32>, hold: Duration) -> Result<(), String> {
     let found = nexa_font::system_ui_font().ok_or("cannot find a system font to draw text with")?;
     let font = Font::from_static(found.data, found.index)
         .map_err(|e| format!("cannot load the system font {}: {e:?}", found.name))?;
@@ -319,6 +333,8 @@ pub(crate) fn run(home: PathBuf, frames: Option<u32>) -> Result<(), String> {
         cursor: (0, 0),
         scroll: view::Scroll::default(),
         frames_left: frames,
+        loaded: false,
+        hold,
         error: None,
     };
     refresher(home, el.create_proxy());

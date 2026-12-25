@@ -6,7 +6,7 @@
 //!
 //!   nexa-link-ui [--home <dir> | --system]     창을 띄운다
 //!   nexa-link-ui --dump [--home <dir> | --system]   창 없이 같은 내용을 글로 찍고 끝난다(시험 · 스크립트용)
-//!   nexa-link-ui --frames <n> [--home <dir> | --system]   창을 띄워 n장을 그리고 스스로 끝난다(시험용 · debug 빌드에만
+//!   nexa-link-ui --frames <n> [--hold-secs <s>] [--home <dir> | --system]   창을 띄워 n장을 그리고(s초 띄워 둔 뒤) 스스로 끝난다(시험용 · debug 빌드에만
 //!                                                          — 일회용 CI 러너에서 창이 실제로 뜨고 그려지는지 본다)
 //!   nexa-link-ui --press <n> [--home <dir> | --system]   창 없이 덤프의 n번째 버튼이 하는 일을 한다(시험용 · debug 빌드에만)
 // Windows에서 까만 콘솔 창을 함께 띄우지 않는다(표준 출력을 다른 곳으로 돌리면 `--dump`는 그대로 찍힌다).
@@ -36,6 +36,7 @@ struct Args {
     dump: bool,
     press: Option<usize>,
     frames: Option<u32>,
+    hold_secs: u64,
     home: Option<String>,
     system: bool,
 }
@@ -56,6 +57,14 @@ fn parse(args: &[&str]) -> Result<Args, String> {
                     .ok_or_else(|| format!("'{n}' is not a number of frames (1 or more)"))?;
                 out.frames = Some(n);
             }
+            "--hold-secs" if cfg!(debug_assertions) => {
+                let s = it.next().ok_or("--hold-secs needs a number")?;
+                out.hold_secs = s
+                    .parse()
+                    .ok()
+                    .filter(|s| *s <= 60)
+                    .ok_or_else(|| format!("'{s}' is not a number of seconds (0 to 60)"))?;
+            }
             // 시험용 — 배포 빌드에는 없다(덤프와 누름 사이에 목록이 바뀌면 n번째가 다른 줄이 된다).
             "--press" if cfg!(debug_assertions) => {
                 let nth = it.next().ok_or("--press needs a button number")?;
@@ -75,6 +84,9 @@ fn parse(args: &[&str]) -> Result<Args, String> {
     }
     if u8::from(out.dump) + u8::from(out.press.is_some()) + u8::from(out.frames.is_some()) > 1 {
         return Err("--dump, --press and --frames cannot be used together".to_owned());
+    }
+    if out.hold_secs > 0 && out.frames.is_none() {
+        return Err("--hold-secs needs --frames".to_owned());
     }
     if out.system && out.home.is_some() {
         return Err("--home and --system cannot be used together".to_owned());
@@ -155,7 +167,11 @@ fn main() -> ExitCode {
             }
         };
     }
-    match window::run(home, args.frames) {
+    match window::run(
+        home,
+        args.frames,
+        std::time::Duration::from_secs(args.hold_secs),
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("nexa-link-ui: {e}");
@@ -177,6 +193,7 @@ mod tests {
                 dump: true,
                 press: None,
                 frames: None,
+                hold_secs: 0,
                 home: Some("/x".to_owned()),
                 system: false
             })
@@ -194,5 +211,12 @@ mod tests {
         assert!(parse(&["--frames", "0"]).is_err());
         assert!(parse(&["--frames", "2", "--dump"]).is_err());
         assert!(parse(&["--frames", "2", "--press", "1"]).is_err());
+        assert_eq!(
+            parse(&["--frames", "2", "--hold-secs", "5"]).map(|a| a.hold_secs),
+            Ok(5)
+        );
+        assert!(parse(&["--hold-secs", "5"]).is_err());
+        assert!(parse(&["--frames", "2", "--hold-secs", "61"]).is_err());
+        assert!(parse(&["--frames", "2", "--hold-secs"]).is_err());
     }
 }

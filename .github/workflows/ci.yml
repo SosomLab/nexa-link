@@ -168,25 +168,54 @@ jobs:
           grep -q 'test result: ok. 1 passed' dump.log
       # 창을 실제로 띄워 몇 장 그리고 스스로 끝나게 한다(일회용 러너 — 개인 PC에서는 창을 띄우지 않는다).
       # 창 · 그릴 면 · 화면에 올리기 가운데 하나라도 안 되면 0이 아닌 코드로 끝난다. Linux는 화면이 없어 가상
-      # 화면(Xvfb)에서 돈다. 떠 있는 에이전트가 없으므로 "not running" 화면이 그려진다.
+      # 화면(Xvfb)에서 돈다. 장 수는 에이전트의 첫 답이 온 뒤부터 센다 — 떠 있는 에이전트가 없으므로 "not running"
+      # 화면이다. 이 단계가 보는 것은 "오류 없이 올렸다"까지다 — 무엇이 보였는지는 아래에서 화면을 찍어 올린
+      # 그림(artifact)을 사람이 본다(찍기가 안 되는 러너에서는 그림 없이 넘어간다).
       - name: display (linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get install -y -q xvfb libxkbcommon-x11-0
+        run: sudo apt-get install -y -q xvfb libxkbcommon-x11-0 x11-apps imagemagick
       - name: open the window for real
         run: |
           EXE=""; [ "$RUNNER_OS" = Windows ] && EXE=".exe"
           UI="../../target/ui/debug/nexa-link-ui$EXE"
           HOME_DIR="$PWD/../../target/ui/window-home"; mkdir -p "$HOME_DIR"
-          RUN=""; [ "$RUNNER_OS" = Linux ] && RUN="xvfb-run -a"
+          if [ "$RUNNER_OS" = Linux ]; then
+            Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
+            XVFB=$!
+            export DISPLAY=:99
+            sleep 2
+          fi
           set +e
-          $RUN "$UI" --frames 3 --home "$HOME_DIR" > window.log 2>&1 &
+          "$UI" --frames 3 --hold-secs 8 --home "$HOME_DIR" > window.log 2>&1 &
           PID=$!
-          for _ in $(seq 1 60); do kill -0 "$PID" 2>/dev/null || break; sleep 1; done
-          if kill -0 "$PID" 2>/dev/null; then kill "$PID"; echo "the window did not finish 3 frames in 60 seconds"; cat window.log; exit 1; fi
+          for _ in $(seq 1 60); do
+            grep -q 'frames presented' window.log && break
+            kill -0 "$PID" 2>/dev/null || break
+            sleep 1
+          done
+          if grep -q 'frames presented' window.log; then
+            sleep 1
+            case "$RUNNER_OS" in
+              Linux) xwd -root -silent | convert xwd:- window-linux.png ;;
+              macOS) screencapture -x window-macos.png ;;
+              Windows) powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \$b=[System.Windows.Forms.SystemInformation]::VirtualScreen; \$bmp=New-Object System.Drawing.Bitmap \$b.Width,\$b.Height; \$g=[System.Drawing.Graphics]::FromImage(\$bmp); \$g.CopyFromScreen(\$b.Left,\$b.Top,0,0,\$bmp.Size); \$bmp.Save('window-windows.png')" ;;
+            esac
+            ls -l window-*.png 2>/dev/null || echo "no screenshot on this runner"
+          fi
+          for _ in $(seq 1 30); do kill -0 "$PID" 2>/dev/null || break; sleep 1; done
+          if kill -0 "$PID" 2>/dev/null; then kill "$PID"; echo "the window did not finish in time"; cat window.log; exit 1; fi
           wait "$PID"; CODE=$?
+          [ -n "${XVFB:-}" ] && kill "$XVFB"
           cat window.log
           echo "window exit code: $CODE"
           [ "$CODE" = 0 ]
+      - name: upload the screenshot
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-window-${{ matrix.os }}
+          path: nexa-link/crates/nlink-ui/window-*.png
+          if-no-files-found: ignore
       - name: release size
         run: |
           cargo build --release
