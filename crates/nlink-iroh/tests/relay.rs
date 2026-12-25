@@ -157,13 +157,13 @@ async fn a_stream_opened_before_the_direct_path_is_not_stranded() {
 async fn a_stream_survives_its_pinned_direct_path_closing() {
     use std::sync::atomic::Ordering;
     // 갈고리가 "고정한 경로가 닫힌 뒤에 바이트를 넘기는" 틈을 일부러 벌린다. 틈이 생긴 회차는 지켜 주는 것이
-    // 없으면 멈춘다(협업 세션 실측: 수정 전 60회 중 닫힌 54회 모두 멈춤 · 수정 뒤 60회 모두 정상). 다만 직접
-    // 경로가 둘 생기지 않는 회차도 있어(이 시험에서 지킴이를 끄고 4회씩 2번 → 1번만 실패) 여러 번 돌린다.
+    // 없으면 멈춘다(협업 세션 실측: 수정 전 60회 중 닫힌 54회 모두 멈춤 · 수정 뒤 60회 모두 정상). 틈이
+    // 생기지 않는 회차도 있어 여러 번 돌린다(지킴이를 끄면 20회 중 19회 멈춤 — 협업 세션 실측).
     // 더 돌려 보려면 `NLINK_TEST_ROUNDS`.
     let rounds: usize = std::env::var("NLINK_TEST_ROUNDS")
         .ok()
         .and_then(|n| n.parse().ok())
-        .unwrap_or(6);
+        .unwrap_or(4);
     let (_map, url, _server) = iroh::test_utils::run_relay_server().await.unwrap();
     let url = url.to_string();
     nlink_iroh::PIN_UNSELECTED_FOR_TEST.store(true, Ordering::Relaxed);

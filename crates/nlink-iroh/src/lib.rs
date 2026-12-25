@@ -740,11 +740,12 @@ impl IrohSend {
     /// 다시 맞추지 않고 바이트를 넘긴다. 그 뒤 옮겨 주는 것은 `keep_direct` · `finish`뿐이다.
     async fn write_into_a_closing_path(&mut self, buf: &[u8]) -> TransportResult<()> {
         let tick = std::time::Duration::from_millis(1);
-        for _ in 0..100 {
-            if self.conn.paths().iter().filter(|p| p.is_ip()).count() >= 2 {
-                break;
-            }
-            tokio::time::sleep(tick).await;
+        // 둘째 직접 경로는 1ms쯤만 살아 있다 — 잠들면 그 사이에 지나가므로 양보만 하며 본다.
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(100);
+        while self.conn.paths().iter().filter(|p| p.is_ip()).count() < 2
+            && std::time::Instant::now() < until
+        {
+            tokio::task::yield_now().await;
         }
         // 이미 (닫히지 않을) 선택된 경로에 묶여 있으면 그대로 두므로, 고정을 잊고 다시 고르게 한다.
         self.pinned = None;
