@@ -2,7 +2,7 @@
 
 > 현황의 원본(CLAUDE.md 현 단계는 여기를 가리킨다). 최신 위 · 같은 날 여러 건이면 "N차"로 쌓는다. 상세는 [journal](journal/), 요약은 [DEVLOG](DEVLOG.md), 결정은 [10](10-decision-record.md).
 
-## ▶ 다음 세션 시작점(12-25 · [journal 12-24](journal/2026-12-24.md) · 새벽 묶음 요약 = §70 · 최신 = §71 `proxy` 원인 안내 · §72 포터블(Intel Mac 포함) · §73 실행 파일의 빌드 경로 제거 · §74 `net.external_addr` · §75 양쪽 원인 안내 · §76 릴레이 실제 기동 · §77 경로 MTU · §78 `net.relay_quic_port` · §79 실행 파일 둘의 릴레이 시험을 게이트에)
+## ▶ 다음 세션 시작점(12-25 · [journal 12-24](journal/2026-12-24.md) · 새벽 묶음 요약 = §70 · 최신 = §71 `proxy` 원인 안내 · §72 포터블(Intel Mac 포함) · §73 실행 파일의 빌드 경로 제거 · §74 `net.external_addr` · §75 양쪽 원인 안내 · §76 릴레이 실제 기동 · §77 경로 MTU · §78 `net.relay_quic_port` · §79 실행 파일 둘의 릴레이 시험을 게이트에 · §80 Linux 첫 측정)
 
 **12-25 한 장 그림**
 - **끝난 것**: 보안 검토 지적 처리 — 높음 H-1 · H-2 / 중간 M-1(등록 명령 쪽) · M-3 · M-4 · M-5 · M-2는 문서화 / 낮음 L-1~L-8(L-1의 읽기 쪽 등은 까닭을 적고 고치지 않음 · L-6은 라이브러리 한계라 문서화) · macOS 서비스는 root가 아니라 전용 계정(DR-22 · macOS CI에서 설치 확인) · Windows ARM64 실험 작업(CI에서 빌드 · 시험 · 설치 성공) · 포터블(설치 없이 실행 파일 + 옆 폴더 · 3-OS 묶음 · T-50 · CI에서 묶음 실행 확인) · 직접 경로를 못 뚫었을 때의 원인 안내가 `connect` · `proxy` · `expose` 모두에(T-43) · 개발 · 협업 두 세션 분담([15 §7](15-dev-methodology.md)).
@@ -22,7 +22,7 @@
   - 의존 crate 공개 권고 대조 = 게이트 full의 `advisories`(12-24 첫 결과 취약점 0건) · 개인정보 안내문 = [PRIVACY.md](../PRIVACY.md)(영어 원본 · [한국어](../PRIVACY.ko.md)).
 - **보호 옵션**(DR-15 · 전부 기본 끔 · 기본선 위에 더하는 것만): 인증 전 무응답 `acl.silent_deny` · 기한부 허가 `allow --for` · 감사 기록 파일 `audit.file` · 릴레이 접근 토큰 `net.relay_token` · 안전번호 대조 `verify`도 구현. 접속 시간대 제한 `acl.hours`도 구현 · 남은 것 = 리스너 접근 제한(OS별) · 접속 승인(UI).
 - **릴레이**: 운영 문서 = [19](19-relay-operations.md)(실제 기동은 **미확인** · §7 체크리스트) · 붙으면 `relay ready <url>` · 거절 · 10초 미연결은 경고. 시험은 이 PC의 시험용 릴레이(토큰 접근 제어 포함)로만 했다.
-- **실측**(loopback · [18 §7](18-build-and-test.md)): 릴리스 4.11 MB(4,113,760바이트 · 12-25 · 예산 4.5 MB) · 유휴 RSS 3.7 MB · 부하 뒤 11.5 MB(RSS · 12-24) — **조용해지면 실제 점유 1.7 MB로 되돌아온다**(유휴 1.2 MB · 부하 직후 8.0 MB(수신 창 상한을 넣기 전 10.6) · `mem.reclaim_idle_secs` · DR-17 · macOS 실측 · Windows · Linux 수치는 미측정) · 더해진 왕복 지연 p50 약 170µs(20 Mbps 부하 중에도 같음 · 포화 전송 중 2~5ms) · 처리량 약 450 Mbps · 릴레이 구성에서 전송 중 릴레이 경유 0~4.3 KB(탐침 추정 · 세션 데이터 아님) — 예산 게이트(`scripts/budget.conf`)가 지킨다.
+- **실측**(loopback · [18 §7](18-build-and-test.md)): 릴리스 4.11 MB(4,113,760바이트 · 12-25 · 예산 4.5 MB) · 유휴 RSS 3.7 MB · 부하 뒤 11.5 MB(RSS · 12-24) — **조용해지면 실제 점유 1.7 MB로 되돌아온다**(유휴 1.2 MB · 부하 직후 8.0 MB(수신 창 상한을 넣기 전 10.6) · `mem.reclaim_idle_secs` · DR-17 · macOS 실측 · Linux는 CI 러너 1회: 유휴 RSS 7.6 MB · 실행 파일 5.37 MB, 조용해진 뒤는 재는 기준이 달라 미판정 — [journal §80](journal/2026-12-24.md) · Windows 수치는 미측정) · 더해진 왕복 지연 p50 약 170µs(20 Mbps 부하 중에도 같음 · 포화 전송 중 2~5ms) · 처리량 약 450 Mbps · 릴레이 구성에서 전송 중 릴레이 경유 0~4.3 KB(탐침 추정 · 세션 데이터 아님) — 예산 게이트(`scripts/budget.conf`)가 지킨다.
 - **망 흉내 실측**(왕복 50ms · 50 Mbps · `scripts/netem.sh`): 처리량 35 Mbps · 대량 전송 중 작은 왕복 초과분 +1.5ms(기본 BBR — CUBIC이면 46 Mbps · +38ms) · 손실에 민감하다: 0.1% 23 · 0.3% 9 · 1% 4~5 Mbps(원인 = 전송의 BBRv3 고정 문턱 · 설정으로 못 푼다 · A-18 미채택 · [journal §31](journal/2026-12-24.md)).
 - **가장 큰 미해결** = ① 실제 릴레이 서버(운영 주체 · 주소 · 공인 인증서)와 서로 다른 NAT 뒤 2대 실측(R-1~R-8) — 코드로 더 줄일 수 없는 불확실성이 여기 몰려 있다 ② **사용자 결정 대기** — 릴레이 구성에서 UDP를 살릴지(`udp.direct_guard` 기본 `strict` → `selected` · [10 §2](10-decision-record.md)) ③ 시스템 서비스의 재부팅 뒤 로그인 전 접속 확인(실제 PC 필요 · 등록과 기동은 3-OS CI로 확인).
 - **구조**: `nlink-core` · `nlink-agent` · `nlink-iroh` · **`nlink-plat`**(12-24 분리 — OS 결합: 홈 폴더 · 권한 · 제어 통로 · 신호 · 자동 시작) · `nexa-link`(bin). **OS 분기는 `nlink-plat`에만 둔다** — 게이트가 Windows · Linux 대상으로 교차 분석하는 범위가 거기까지다([journal §38~§39](journal/2026-12-24.md)).
