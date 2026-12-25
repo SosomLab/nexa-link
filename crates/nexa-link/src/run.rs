@@ -588,6 +588,45 @@ fn via_agent(
     }
 }
 
+/// 서비스를 제어 통로의 한 요청이 싣는 수(`control::MAX_SERVICES`)씩 나눠 시킨다 — 한꺼번에 보내면
+/// 떠 있는 에이전트가 "malformed control message"로 거절한다(파일을 직접 고칠 때는 되던 명령이
+/// 에이전트가 떠 있다는 까닭만으로 안 되면 안 된다). 조각마다 에이전트에 먼저 묻고(`ask`), 에이전트가
+/// 없으면 직접 한다(`direct`). 빈 목록(기기를 통째로)은 요청 하나다. 도중에 실패하면 거기서 멈추고
+/// 그때까지 된 것은 그대로 남는다 — 다시 돌려도 결과는 같다.
+fn in_parts(
+    services: &[Service],
+    ask: impl Fn(&[Service]) -> Option<Result<control::Changes, String>>,
+    direct: impl Fn(&[Service]) -> Result<control::Changes, String>,
+) -> Result<control::Changes, String> {
+    let mut all = control::Changes {
+        whole_peer: false,
+        services: Vec::new(),
+    };
+    let mut parts: Vec<&[Service]> = services.chunks(control::MAX_SERVICES).collect();
+    if parts.is_empty() {
+        parts.push(&[]);
+    }
+    for part in parts {
+        let done = match ask(part) {
+            Some(done) => done,
+            None => direct(part),
+        };
+        let done = done.map_err(|why| {
+            if all.services.is_empty() {
+                why
+            } else {
+                format!(
+                    "only partly done ({} of them); then: {why}",
+                    all.services.len()
+                )
+            }
+        })?;
+        all.whole_peer |= done.whole_peer;
+        all.services.extend(done.services);
+    }
+    Ok(all)
+}
+
 /// `allow` — 허용 목록에 기기 × 서비스를 더한다. `for_secs`를 주면 지금부터 그 초만큼만 허용한다
 /// (기한부 허가). 떠 있는 `expose`가 있으면 제어 통로로 시키고, 없으면 파일을 직접 고친다.
 pub(crate) fn allow(
@@ -596,15 +635,18 @@ pub(crate) fn allow(
     services: &[Service],
     for_secs: Option<u64>,
 ) -> Result<(), String> {
-    let request = control::Request::Allow {
-        peer,
-        services: services.to_vec(),
-        for_secs,
-    };
-    let changes = match via_agent(home_dir, &request) {
-        Some(done) => done?,
-        None => apply_allow(home_dir, peer, services, for_secs, true)?,
-    };
+    let changes = in_parts(
+        services,
+        |part| {
+            let request = control::Request::Allow {
+                peer,
+                services: part.to_vec(),
+                for_secs,
+            };
+            via_agent(home_dir, &request)
+        },
+        |part| apply_allow(home_dir, peer, part, for_secs, true),
+    )?;
     for service in &changes.services {
         match for_secs {
             None => println!("allowed {} {service}", peer.short()),
@@ -620,14 +662,17 @@ pub(crate) fn allow(
 
 /// `revoke` — 허용 목록에서 뺀다. 서비스를 주지 않으면 그 기기를 통째로 뺀다.
 pub(crate) fn revoke(home_dir: &Path, peer: PeerId, services: &[Service]) -> Result<(), String> {
-    let request = control::Request::Revoke {
-        peer,
-        services: services.to_vec(),
-    };
-    let changes = match via_agent(home_dir, &request) {
-        Some(done) => done?,
-        None => apply_revoke(home_dir, peer, services, true)?,
-    };
+    let changes = in_parts(
+        services,
+        |part| {
+            let request = control::Request::Revoke {
+                peer,
+                services: part.to_vec(),
+            };
+            via_agent(home_dir, &request)
+        },
+        |part| apply_revoke(home_dir, peer, part, true),
+    )?;
     if changes.whole_peer {
         println!("revoked {}", peer.short());
     }
@@ -1220,8 +1265,78 @@ pub(crate) fn proxy(
 
 #[cfg(test)]
 mod tests {
-    use super::routable;
+    use super::{control, Service};
+    use super::{in_parts, routable};
+    use std::cell::RefCell;
     use std::net::SocketAddr;
+
+    fn services(n: u16) -> Vec<Service> {
+        (0..n)
+            .map(|i| format!("tcp:{}", 9000 + i).parse().expect("service"))
+            .collect()
+    }
+
+    fn echo(part: &[Service]) -> control::Changes {
+        control::Changes {
+            whole_peer: part.is_empty(),
+            services: part.to_vec(),
+        }
+    }
+
+    /// 서비스가 한 요청의 상한보다 많으면 나눠 시키고 결과를 합친다 · 빈 목록(통째로)은 요청 하나.
+    #[test]
+    fn in_parts_splits_by_the_request_limit_and_merges() {
+        let asked = RefCell::new(Vec::new());
+        let ask = |part: &[Service]| {
+            asked.borrow_mut().push(part.len());
+            Some(Ok(echo(part)))
+        };
+        let never = |_: &[Service]| -> Result<control::Changes, String> { panic!("direct") };
+        let many = services(control::MAX_SERVICES as u16 * 2 + 1);
+        let done = in_parts(&many, ask, never).expect("done");
+        assert_eq!(done.services, many);
+        assert!(!done.whole_peer);
+        assert_eq!(
+            *asked.borrow(),
+            [control::MAX_SERVICES, control::MAX_SERVICES, 1]
+        );
+        asked.borrow_mut().clear();
+        let done = in_parts(&[], ask, never).expect("done");
+        assert!(done.whole_peer && done.services.is_empty());
+        assert_eq!(*asked.borrow(), [0]);
+    }
+
+    /// 에이전트가 없으면(답 없음) 조각마다 직접 한다 · 도중의 거절은 그때까지 된 수와 함께 알린다.
+    #[test]
+    fn in_parts_falls_back_per_part_and_reports_partial_work() {
+        let many = services(control::MAX_SERVICES as u16 + 2);
+        let done = in_parts(&many, |_| None, |part| Ok(echo(part))).expect("done");
+        assert_eq!(done.services, many);
+        let calls = RefCell::new(0);
+        let err = in_parts(
+            &many,
+            |part| {
+                *calls.borrow_mut() += 1;
+                Some(if *calls.borrow() == 1 {
+                    Ok(echo(part))
+                } else {
+                    Err("no".to_owned())
+                })
+            },
+            |_| panic!("direct"),
+        )
+        .expect_err("refused");
+        assert_eq!(
+            err,
+            format!(
+                "only partly done ({} of them); then: no",
+                control::MAX_SERVICES
+            )
+        );
+        let err = in_parts(&many, |_| Some(Err("no".to_owned())), |_| panic!("direct"))
+            .expect_err("refused");
+        assert_eq!(err, "no");
+    }
 
     fn addrs(list: &[&str]) -> Vec<SocketAddr> {
         list.iter().map(|a| a.parse().expect("addr")).collect()

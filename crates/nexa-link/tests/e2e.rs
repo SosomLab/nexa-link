@@ -707,6 +707,19 @@ fn control_channel_edits_and_lists_the_allow_list() {
         "{out}"
     );
 
+    // 서비스가 한 요청의 상한(8개)보다 많아도 명령줄은 나눠 시킨다 — 에이전트가 떠 있다고 거절되지 않는다.
+    let many: Vec<String> = (0..9).map(|i| format!("tcp:{}", 9100 + i)).collect();
+    let list = many.join(",");
+    let out = run_ok(&["allow", &peer, &list, "--home", home.path()]);
+    assert_eq!(out.lines().count(), 9, "{out}");
+    let listed = ask("nlctl 1 allowed\n".to_owned());
+    for service in &many {
+        assert!(listed.contains(service.as_str()), "{service}: {listed}");
+    }
+    let out = run_ok(&["revoke", &peer, &list, "--home", home.path()]);
+    assert_eq!(out.lines().count(), 9, "{out}");
+    assert!(!ask("nlctl 1 allowed\n".to_owned()).contains("tcp:91"));
+
     // 통째로 빼기 · 다시 빼면 바뀐 것이 없다.
     let drop_all = format!("nlctl 1 revoke {peer}\n");
     assert_eq!(ask(drop_all.clone()), "ok 1\nchanged *\nend\n");
