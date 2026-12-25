@@ -37,11 +37,7 @@ CARGO_DIR="$(native "${CARGO_HOME:-${HOME}/.cargo}")"
 RUSTUP_DIR="$(native "${RUSTUP_HOME:-${HOME}/.rustup}")"
 SRC_DIR="$(native "${ROOT}")"
 # TOML의 작은따옴표 문자열은 글자 그대로다(Windows 경로의 `\`를 그대로 넘긴다).
-EXTRA=""
-# Linux: 되감기 표(.eh_frame)를 만들지 않는다 — 릴리스는 panic = "abort"라 되감지 않는데 ELF는 표를 그대로
-# 실어 macOS보다 0.68 MB 컸다(T-53 · 구역별 비교). 표준 라이브러리 몫은 이미 지어진 것이라 남는다.
-case "${TRIPLE}" in *-linux-*) EXTRA=",'-Cforce-unwind-tables=no'" ;; esac
-FLAGS="['--remap-path-prefix=${CARGO_DIR}=/cargo','--remap-path-prefix=${RUSTUP_DIR}=/rustup','--remap-path-prefix=${SRC_DIR}=/nexa-link'${EXTRA}]"
+FLAGS="['--remap-path-prefix=${CARGO_DIR}=/cargo','--remap-path-prefix=${RUSTUP_DIR}=/rustup','--remap-path-prefix=${SRC_DIR}=/nexa-link']"
 cd "${ROOT}" || exit 1
 # shellcheck disable=SC2086
 cargo build --release -p nexa-link ${CROSS} --config "target.${TRIPLE}.rustflags=${FLAGS}" "$@" || exit 1
