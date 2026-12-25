@@ -1,0 +1,52 @@
+# nlink-ui — UI(DR-8 · DR-9 · DR-18): 에이전트의 제어 통로로만 동작하는 창. 형제 저장소 `../nexa-ui`의
+# 크레이트를 path 의존으로 쓴다(clone 시 `../nexa-ui`를 나란히 둔다).
+#
+# ★ 이 크레이트는 저장소의 작업 공간에 들지 않는다(루트 Cargo.toml의 `exclude`): 터널 본체의 빌드 · 시험 ·
+#   교차 정적 분석이 창 쪽 의존(winit 등)과 형제 저장소에 기대지 않게 한다(DR-7 ④ 기능별 분리).
+#   그래서 판 · 린트 · 릴리스 프로필을 여기에 다시 적는다 — 루트와 같은 값으로 둔다.
+[package]
+name = "nlink-ui"
+description = "Nexa Link window: shows the running agent through its control channel."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
+authors = ["Sangyong Bae"]
+repository = "https://github.com/SosomLab/nexa-link"
+homepage = "https://sosomlab.com"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "nexa-link-ui"
+path = "src/main.rs"
+
+[lints.rust]
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unsafe_code = "deny"
+
+[lints.clippy]
+redundant_clone = "warn"
+inefficient_to_string = "warn"
+unwrap_used = "warn"
+
+[dependencies]
+nlink-core = { path = "../nlink-core" }
+nlink-plat = { path = "../nlink-plat" }
+# 그리기 · 컨트롤 · 시스템 글꼴 — 형제 저장소 nexa-ui(DR-9).
+nexa-gfx = { path = "../../../nexa-ui/crates/nexa-gfx" }
+nexa-ctl = { path = "../../../nexa-ui/crates/nexa-ctl" }
+nexa-font = { path = "../../../nexa-ui/crates/nexa-font" }
+# 창 · 입력(winit) + CPU 픽셀 제출(softbuffer) — nexa-ui에는 창 층이 없어 소비하는 앱이 직접 쓴다
+# (형제 nexa-clip · nexa-beep와 같은 판 · Linux는 런타임 dlopen이라 시스템 라이브러리를 링크하지 않는다).
+winit = { version = "0.30", features = ["wayland-dlopen"] }
+softbuffer = { version = "0.4", features = ["wayland-dlopen"] }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

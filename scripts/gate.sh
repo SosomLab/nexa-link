@@ -35,6 +35,23 @@ relay_test() {
   printf '%s\n' "$out"
   [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -q 'test result: ok. 1 passed'
 }
+# UI(창) 크레이트 — 작업 공간 밖이라 따로 돈다(crates/nlink-ui · 형제 저장소 ../nexa-ui가 있어야 한다).
+# 창은 띄우지 않는다: 형식 · 정적 분석 · 시험(화면 밖 그리기 포함) + 실제 에이전트의 상태를 `--dump`로 읽는 시험.
+ui_check() {
+  [ -d ../nexa-ui/crates/nexa-gfx ] || { echo "nexa-ui not found beside this repository (../nexa-ui)"; return 1; }
+  cargo build --quiet -p nexa-link || return 1
+  local bin; bin="$PWD/target/debug/nexa-link"
+  (
+    cd crates/nlink-ui || exit 1
+    cargo fmt --check || exit 1
+    cargo clippy --all-targets -- -D warnings || exit 1
+    cargo test --quiet || exit 1
+    # 이름이 바뀌거나 #[ignore]가 빠지면 0개를 돌리고도 통과하므로 "1 passed"를 확인한다.
+    out="$(NLINK_BIN="${bin}" cargo test --quiet --test dump -- --ignored 2>&1)"; rc=$?
+    printf '%s\n' "${out}"
+    [ "${rc}" -eq 0 ] && printf '%s\n' "${out}" | grep -q 'test result: ok. 1 passed'
+  )
+}
 # 이 OS의 설치본을 만든다(도구가 없으면 SKIP). 설치는 하지 않는다 — 실제 설치 검증은 CI 러너의 몫.
 package_host() {
   case "$(uname -s)" in
@@ -64,6 +81,7 @@ flow_step clippy-windows cross_clippy x86_64-pc-windows-msvc
 flow_step clippy-linux   cross_clippy x86_64-unknown-linux-gnu
 flow_step test           cargo test --workspace --quiet
 flow_step smoke          cargo run -q -p nexa-link -- --smoke
+flow_step ui             ui_check
 if [ "${LEVEL}" = full ]; then
   flow_step e2e-ssh bash scripts/e2e-ssh.sh
   flow_step relay relay_test

@@ -1,0 +1,100 @@
+//! 실제 에이전트(`nexa-link expose`)를 띄우고 창 없이(`--dump`) 같은 내용을 읽는다 — 제어 통로를 거쳐
+//! 화면에 오를 값이 맞는지 본다. 격리 홈 · loopback · 내가 띄운 프로세스만 끝낸다.
+//!
+//! 터널 실행 파일은 다른 작업 공간의 것이라 게이트가 `NLINK_BIN`으로 경로를 준다(`scripts/gate.sh`의 ui 단계가
+//! `--ignored`로 부른다 — 경로 없이 부르면 실패한다).
+
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const UI: &str = env!("CARGO_BIN_EXE_nexa-link-ui");
+
+struct Killed(Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn dump(home: &str) -> String {
+    let out = Command::new(UI)
+        .args(["--dump", "--home", home])
+        .env_remove("NLINK_HOME")
+        .output()
+        .expect("run nexa-link-ui");
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).expect("utf-8")
+}
+
+#[test]
+#[ignore = "needs NLINK_BIN (scripts/gate.sh runs it)"]
+fn the_dump_follows_the_real_agent_through_the_control_channel() {
+    let bin = std::env::var("NLINK_BIN").expect("set NLINK_BIN to the nexa-link program");
+    // 유닉스 소켓 경로에는 길이 상한이 있다(약 100자) — `..`을 풀고 이름을 짧게 둔다.
+    let tmp = std::fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).expect("target tmp dir");
+    let home: PathBuf = tmp.join(format!("u{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let home_text = home.to_str().expect("utf-8 path").to_owned();
+    let run = |args: &[&str]| {
+        let out = Command::new(&bin)
+            .args(args)
+            .env_remove("NLINK_HOME")
+            .output()
+            .expect("run nexa-link");
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout)
+            .expect("utf-8")
+            .trim()
+            .to_owned()
+    };
+
+    // 떠 있는 에이전트가 없을 때.
+    let id = run(&["id", "--home", &home_text]);
+    let before = dump(&home_text);
+    assert!(before.contains("! not running\n"), "{before}");
+
+    // 띄운 뒤 — 같은 홈의 상태 · 허용 목록이 보인다.
+    run(&["allow", &id, "ssh", "--home", &home_text]);
+    let mut child = Command::new(&bin)
+        .args(["expose", "--home", &home_text, "--bind", "127.0.0.1:0"])
+        .env_remove("NLINK_HOME")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn expose");
+    let stdout = child.stdout.take().expect("stdout");
+    let agent = Killed(child);
+    let mut ready = false;
+    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        if line == "ready" {
+            ready = true;
+            break;
+        }
+    }
+    assert!(ready, "expose did not get ready");
+    // 제어 통로는 `ready` 뒤에 열린다 — 잠깐 다시 물을 수 있다.
+    let until = Instant::now() + Duration::from_secs(10);
+    let running = loop {
+        let text = dump(&home_text);
+        if text.contains("+ running") || Instant::now() > until {
+            break text;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(running.contains("+ running"), "{running}");
+    assert!(running.contains(&format!("  id  {id}\n")), "{running}");
+    assert!(running.contains("# Sessions (0)\n"), "{running}");
+    assert!(running.contains("# Allowed devices (1)\n"), "{running}");
+    assert!(running.contains(&id), "{running}");
+
+    // 끝낸 뒤 — 다시 "떠 있지 않다".
+    drop(agent);
+    let after = dump(&home_text);
+    assert!(after.contains("! not running\n"), "{after}");
+    let _ = std::fs::remove_dir_all(&home);
+}

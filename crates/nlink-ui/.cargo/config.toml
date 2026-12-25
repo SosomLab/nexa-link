@@ -1,0 +1,4 @@
+# 산출물은 저장소의 target/ 아래 한 폴더에 둔다(터널 본체의 빌드 캐시와 섞이지 않게 이름을 따로).
+# 저장소 루트의 .cargo/config.toml(Windows 정적 CRT)도 함께 적용된다 — cargo가 위 폴더의 설정을 합친다.
+[build]
+target-dir = "../../target/ui"

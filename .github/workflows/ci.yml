@@ -118,3 +118,56 @@ jobs:
             target/packaging/*.tar.gz
           if-no-files-found: error
           retention-days: 14
+
+  # UI(창) 크레이트 — 작업 공간 밖이라 작업을 따로 둔다(crates/nlink-ui). 형제 저장소 nexa-ui를 path 의존으로
+  # 쓰므로 둘을 나란히 체크아웃한다(형제 nexa-clip의 CI와 같은 방식). 창은 띄우지 않는다.
+  ui:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: nexa-link/crates/nlink-ui
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: nexa-link
+      - uses: actions/checkout@v4
+        with:
+          repository: SosomLab/nexa-ui
+          path: nexa-ui
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            nexa-link -> target
+            nexa-link/crates/nlink-ui -> ../../target/ui
+      # 화면 밖 그리기 시험이 시스템 글꼴을 쓴다 — 러너에 없을 수 있어 하나를 둔다(일회용 러너).
+      - name: font (linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q fonts-dejavu-core
+      - name: fmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: test
+        run: cargo test
+      # 실제 에이전트를 띄워 창 없이(--dump) 상태를 읽는다. "1 passed"를 확인한다(0개를 돌리고 통과하지 않게).
+      - name: dump against a real agent
+        run: |
+          (cd ../.. && cargo build -p nexa-link)
+          EXE=""; [ "$RUNNER_OS" = Windows ] && EXE=".exe"
+          BIN="$PWD/../../target/debug/nexa-link$EXE"
+          if command -v cygpath >/dev/null 2>&1; then BIN="$(cygpath -w "$BIN")"; fi
+          NLINK_BIN="$BIN" cargo test --test dump -- --ignored 2>&1 | tee dump.log
+          grep -q 'test result: ok. 1 passed' dump.log
+      - name: release size
+        run: |
+          cargo build --release
+          EXE=""; [ "$RUNNER_OS" = Windows ] && EXE=".exe"
+          echo "ui_size_bytes=$(wc -c < ../../target/ui/release/nexa-link-ui$EXE | tr -d ' ')"
