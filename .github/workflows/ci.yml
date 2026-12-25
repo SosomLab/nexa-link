@@ -232,7 +232,8 @@ jobs:
           UI="../../target/ui/release/nexa-link-ui$EXE"
           for args in "--press 1" "--frames 1" "--frames 1 --hold-secs 1"; do
             # shellcheck disable=SC2086
-            "$UI" $args > /dev/null 2>&1; CODE=$?
+            # 이 셸은 -e로 돈다 — 기대한 코드 2에 스크립트가 끝나지 않게 받는다.
+            CODE=0; "$UI" $args > /dev/null 2>&1 || CODE=$?
             echo "nexa-link-ui $args -> exit $CODE"
             [ "$CODE" = 2 ] || exit 1
           done
