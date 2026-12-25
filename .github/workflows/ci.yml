@@ -79,12 +79,13 @@ jobs:
           test -n "$PKG"
           NLINK_CI_SYSTEM=1 NLINK_PKG="$PKG" bash scripts/system-service-windows.sh
           bash packaging/portable/build-portable.sh
-      # 측정(R-6 · DR-3): 이 OS에서의 상주 메모리 · 크기 · 추가 지연을 로그에 남긴다. 예산은 개발 PC(macOS)
-      # 수치로 잡은 잠정값이라 러너에서는 판정하지 않는다 — 흐름이 도는지와 수치만 본다.
+      # 측정(R-6 · DR-3): 이 OS에서의 상주 메모리 · 크기 · 추가 지연을 로그에 남긴다. 예산은
+      # 크기 · 메모리만 판정한다(scripts/budget.conf의 이 환경 구획 · 사용자 확정 2026-12-26) — 지연 · 처리량 ·
+      # CPU는 러너마다 크게 흔들려 판정하지 않는다. 구획에 없는 항목(Windows · macOS arm64의 메모리)은 수치만 남는다.
       - name: measure (linux · macos)
         if: runner.os == 'Linux' || runner.os == 'macOS'
         run: |
-          NLINK_MEASURE_NO_BUDGET=1 NLINK_MEASURE_VMMAP=1 bash scripts/measure.sh
+          NLINK_MEASURE_BUDGET_ONLY='^size_bytes$|_mem_kb$|_rss_kb$' NLINK_MEASURE_VMMAP=1 bash scripts/measure.sh
           # 세션이 없어진 뒤 무엇이 메모리를 붙들고 있는지(macOS · 영역별 요약 — Apple Silicon에서 반납이 듣지 않는 원인 조사).
           if [ -f target/measure/latest/vmmap-released.txt ]; then
             sw_vers | tr '\n' ' '; echo
@@ -100,7 +101,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          NLINK_MEASURE_NO_BUDGET=1 bash scripts/measure.sh
+          NLINK_MEASURE_BUDGET_ONLY='^size_bytes$|_mem_kb$|_rss_kb$' bash scripts/measure.sh
           # 유휴 반납을 끈 것과 견준다(DR-17 — 힙 반납이 Windows에서 실제로 줄이는가). 메모리 줄만 남긴다.
           NLINK_MEASURE_NO_BUDGET=1 NLINK_MEASURE_SETTINGS="mem.reclaim_idle_secs=0" bash scripts/measure.sh > no-reclaim.log 2>&1 || { cat no-reclaim.log; exit 1; }
           echo "# without reclaim (mem.reclaim_idle_secs=0)"; grep -E '_kb=|^settings=|★' no-reclaim.log

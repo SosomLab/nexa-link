@@ -36,11 +36,12 @@ OS 기본 원격 프로그램은 스스로 홀펀칭을 할 수 없으므로 **�
 | DR-20 | **Windows 제어 통로 = 이름 있는 파이프** — `unsafe`는 권한을 정하는 `nlink-plat/src/winpipe.rs` 한 파일만(DR-17과 같은 방식 · 사용자 확정 2026-12-24) |
 | DR-21 | ★ **알려진 보안 취약점 점검 · 네트워크 정보 유출 방지** — 의존 crate 공개 권고를 게이트에서 대조 · 기능마다 독립 보안 검토 · "누구에게 무엇을 내보내는가" 목록을 설계 문서에 두고 설정하지 않은 제3자에게는 아무것도 보내지 않는다(사용자 확정 2026-12-24) |
 | DR-22 | **macOS 시스템 서비스 = 전용 역할 계정 + root만 쓰는 설치 자리** — 데몬은 `_nexalink`로 돈다(root 아님 · Linux의 DynamicUser와 같은 수준) · 실행 파일은 `/opt/nexa-link`(Homebrew Mac에서 일반 사용자의 폴더인 `/usr/local/bin`에는 명령줄용 연결만)(사용자 확정 2026-12-25) |
+| DR-23 | **예산은 OS별 · 유휴 메모리는 "스스로 잡은 메모리"로 · CI는 크기와 메모리만 판정** — `scripts/budget.conf`를 대상(triple) 구획으로 나누고 상한은 [docs/18 §8-1](docs/18-build-and-test.md) 초안대로 · 유휴는 rss 대신 mem(macOS physical footprint · Linux Anonymous · Windows private bytes) · CI 러너는 지연 · 처리량 · CPU를 판정하지 않는다 · Windows · macOS arm64의 메모리 상한은 측정이 쌓인 뒤(사용자 확정 2026-12-26) |
 | DR-5 | **commit · push = 설계/기능 단위**(게이트 통과 → commit → push · 태그는 별도 승인 · 사용자 확정 2026-12-24) |
 | DR-6 | **개발 방식 = 스크립트 우선 · 입출력 토큰 최소** · 조사 · 문서는 에이전트(심도 작업이 아니면 Opus)(사용자 확정 2026-12-24) |
 | DR-4 | **경로 정책** — 기본 개발 · 테스트는 `direct-only`(원격 데이터는 PC 간 직접 경로로만 · 없으면 연결 안 함) · `limited`(속도 제한 릴레이)는 설계에서 확장 지점으로만 고려(사용자 확정 2026-12-24) |
 
-**확정 대기**([docs/10 §2](docs/10-decision-record.md) — 권장안으로 진행 중): Windows에서 등록 없이 `--system`을 쓸 때의 홈 폴더 검사(OS 호출이 필요 — `unsafe` 세 번째 예외를 둘지) · 기술 스택(Rust + `iroh` — 구현 · 실측까지 이 안으로 진행됨) · **자체 화면 프로토콜을 범위에 넣을지**(권장 = 터널 먼저) · **릴레이 구성에서 UDP를 살릴지**(`udp.direct_guard` 기본 `strict` → `selected` 권고) · 예산 수치(`scripts/budget.conf` 잠정값).
+**확정 대기**([docs/10 §2](docs/10-decision-record.md) — 권장안으로 진행 중): Windows에서 등록 없이 `--system`을 쓸 때의 홈 폴더 검사(OS 호출이 필요 — `unsafe` 세 번째 예외를 둘지) · 기술 스택(Rust + `iroh` — 구현 · 실측까지 이 안으로 진행됨) · **자체 화면 프로토콜을 범위에 넣을지**(권장 = 터널 먼저) · **릴레이 구성에서 UDP를 살릴지**(`udp.direct_guard` 기본 `strict` → `selected` 권고) · 예산 수치 가운데 Windows · macOS arm64의 메모리 상한(측정이 쌓인 뒤 · DR-23).
 규칙 차용에서 **세 저장소가 서로 달라 이 저장소 값을 정한 것**은 [15 §6](docs/15-dev-methodology.md) 표(사용자 확정 전까지 보수적 값).
 
 ## 3. 작업 규약 (요지 · 원문 = 링크)

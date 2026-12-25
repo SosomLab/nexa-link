@@ -8,7 +8,9 @@
 #   direct  = 측정 도구 ↔ 메아리 서버 직접
 #   tunnel  = 측정 도구 ↔ connect(접속 측) ↔ QUIC ↔ expose(제공 측) ↔ 메아리 서버
 # 예산 판정: scripts/budget.conf의 값을 넘으면 실패한다(각 항목은 "budget ..." 줄로 남는다).
+#   구획은 `[all]`과 이 환경의 `[<triple>]`(rustc의 host · NLINK_MEASURE_TRIPLE로 바꿀 수 있다)만 본다.
 #   NLINK_MEASURE_NO_BUDGET=1 이면 판정하지 않는다(빌드 옵션 · 설정값 비교처럼 일부러 벗어나 볼 때).
+#   NLINK_MEASURE_BUDGET_ONLY=<정규식> 이면 이름이 맞는 항목만 판정한다(CI 러너 — 크기 · 메모리만).
 # 격리 홈 · 내가 띄운 프로세스만 끝낸다 · 산출물은 target/measure/ 한 폴더.
 set -u
 cd "$(dirname "$0")/.."
@@ -197,7 +199,10 @@ PY
 
 # 예산 판정 — 넘은 항목 이름을 모아 한 줄로 실패시킨다.
 if [ -z "${NLINK_MEASURE_NO_BUDGET:-}" ]; then
-  OVER="$(python3 - "${SUM}" scripts/budget.conf <<'PY'
+  TRIPLE="${NLINK_MEASURE_TRIPLE:-$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')}"
+  [ -n "${TRIPLE}" ] || fail "budget: cannot tell the target (set NLINK_MEASURE_TRIPLE)"
+  echo "budget_target=${TRIPLE}${NLINK_MEASURE_BUDGET_ONLY:+ only=${NLINK_MEASURE_BUDGET_ONLY}}" >> "${SUM}"
+  OVER="$(python3 - "${SUM}" scripts/budget.conf "${TRIPLE}" "${NLINK_MEASURE_BUDGET_ONLY:-}" <<'PY'
 import re, sys
 vals = {}
 for line in open(sys.argv[1], encoding='utf-8'):
@@ -218,11 +223,23 @@ for line in open(sys.argv[1], encoding='utf-8'):
 over = []
 num = lambda v: '%d' % v if v == int(v) else '%.3f' % v
 out = open(sys.argv[1], 'a', encoding='utf-8')
+# 구획: [all]과 이 환경의 [<triple>]만 본다. 이 환경의 구획이 아예 없으면 실패한다 — 예산 없이 통과로 보이지 않게.
+triple, only = sys.argv[3], sys.argv[4]
+section, seen = 'all', False
 for line in open(sys.argv[2], encoding='utf-8'):
     parts = line.split('#')[0].split()
     if not parts:
         continue
+    if len(parts) == 1 and parts[0].startswith('[') and parts[0].endswith(']'):
+        section = parts[0][1:-1]
+        seen = seen or section == triple
+        continue
+    if section not in ('all', triple):
+        continue
     name, op, limit = parts[0], parts[1], float(parts[2])
+    # NLINK_MEASURE_BUDGET_ONLY = 판정할 이름의 정규식(러너에서 흔들리는 항목을 빼려고).
+    if only and not re.search(only, name):
+        continue
     if name not in vals:
         out.write('budget %s MISSING\n' % name)
         over.append(name)
@@ -231,6 +248,9 @@ for line in open(sys.argv[2], encoding='utf-8'):
     out.write('budget %s %s %s %s %s\n' % (name, num(vals[name]), op, num(limit), 'ok' if ok else 'OVER'))
     if not ok:
         over.append(name)
+if not seen:
+    out.write('budget section [%s] MISSING\n' % triple)
+    over.append('no-section-for-' + triple)
 print(' '.join(over))
 PY
 )" || fail "budget check"
