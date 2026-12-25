@@ -91,6 +91,21 @@ jobs:
             sw_vers | tr '\n' ' '; echo
             sed -n '/^REGION TYPE/,$p' target/measure/latest/vmmap-released.txt | cut -c1-140
           fi
+          # 반납 호출 탐침(T-54 · macOS): 할당기의 반납이 이 러너에서 실제로 메모리를 돌려주는가 — 반납을 부른 것
+          # (_null · _zone)과 부르지 않은 것(_none)의 before_kb → after_1s_kb를 견준다. 실행마다 흔들려 여러 번 돈다.
+          if [ "$(uname -s)" = Darwin ]; then
+            show() { grep -E 'before_kb|after_1s_kb|^arch|^os|^rosetta|page_bytes'; }
+            mkdir -p target/probe
+            clang -O1 -Wall -o target/probe/reclaim_probe scripts/lib/reclaim_probe.c
+            for i in 1 2 3 4 5; do echo "# probe arm64 run $i"; target/probe/reclaim_probe | show; done
+            if clang -O1 -Wall -arch x86_64 -o target/probe/reclaim_probe_x64 scripts/lib/reclaim_probe.c && arch -x86_64 /usr/bin/true 2>/dev/null; then
+              for i in 1 2 3; do echo "# probe x86_64 (Rosetta) run $i"; target/probe/reclaim_probe_x64 | show; done
+            fi
+            for i in 1 2 3; do echo "# probe arm64 MallocAggressiveMadvise=1 run $i"; MallocAggressiveMadvise=1 target/probe/reclaim_probe | show; done
+            # 같은 환경 변수를 준 제품 측정 — 반납이 듣게 되는지와 처리량 · 지연의 값을 함께 본다.
+            MallocAggressiveMadvise=1 NLINK_MEASURE_NO_BUDGET=1 bash scripts/measure.sh > madvise.log 2>&1 || { cat madvise.log; exit 1; }
+            echo "# measure with MallocAggressiveMadvise=1"; grep -E '_mem_kb=|^tunnel |^added |★' madvise.log
+          fi
           # 유휴 반납을 끈 것과 견준다(DR-17 — 반납이 이 OS에서 실제로 줄이는가). 메모리 줄만 남긴다.
           NLINK_MEASURE_NO_BUDGET=1 NLINK_MEASURE_SETTINGS="mem.reclaim_idle_secs=0" bash scripts/measure.sh > no-reclaim.log 2>&1 || { cat no-reclaim.log; exit 1; }
           echo "# without reclaim (mem.reclaim_idle_secs=0)"; grep -E '_kb=|^settings=|★' no-reclaim.log
