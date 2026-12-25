@@ -74,15 +74,20 @@ impl Action {
         ask: impl Fn(&str) -> std::io::Result<String>,
     ) -> Result<String, String> {
         use std::io::ErrorKind;
+        // 결과 줄은 맨 위에 오른다 — 확인할 곳은 그 아래다.
+        let where_ = match self {
+            Self::Stop => "status",
+            Self::Revoke { .. } => "list",
+        };
         let reply = ask(&self.request().encode()).map_err(|e| match e.kind() {
             ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::PermissionDenied => {
                 format!("not done; could not reach the agent: {e}")
             }
-            _ => format!("could not confirm ({e}); check the list above"),
+            _ => format!("could not confirm ({e}); check the {where_} below"),
         })?;
         let failed = |e: ControlError| match e {
             ControlError::Refused(why) => format!("not done; the agent answered: {why}"),
-            other => format!("could not confirm ({other}); check the list above"),
+            other => format!("could not confirm ({other}); check the {where_} below"),
         };
         match self {
             Self::Stop => control::parse_ack(&reply)
@@ -621,7 +626,15 @@ mod tests {
                 .expect_err("refused");
             assert_eq!(e, "not done; the agent answered: the allow list is locked");
             let e = action.perform(answer("ok".to_owned())).expect_err("cut");
-            assert!(e.starts_with("could not confirm ("), "{e}");
+            let below = if *action == Action::Stop {
+                "); check the status below"
+            } else {
+                "); check the list below"
+            };
+            assert!(
+                e.starts_with("could not confirm (") && e.ends_with(below),
+                "{e}"
+            );
             for (kind, sure) in [
                 (std::io::ErrorKind::NotFound, true),
                 (std::io::ErrorKind::ConnectionRefused, true),

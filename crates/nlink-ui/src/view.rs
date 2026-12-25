@@ -122,13 +122,43 @@ pub(crate) struct Frame {
     pub(crate) skip: usize,
 }
 
-/// 휠을 굴린 뒤의 `skip`. `lines` > 0 = 아래로. 아래로는 가려진 줄(`hidden`)이 있는 만큼만 간다.
-pub(crate) fn scrolled(skip: usize, hidden: usize, lines: i32) -> usize {
-    let by = usize::try_from(lines.unsigned_abs()).unwrap_or(usize::MAX);
-    if lines > 0 {
-        skip + by.min(hidden)
-    } else {
-        skip.saturating_sub(by)
+/// 굴린 상태.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Scroll {
+    /// 위에서 건너뛸 줄 수.
+    pub(crate) skip: usize,
+    /// 아래로 가려진 줄 수 — 그릴 때마다 `paint`가 알려 준다.
+    pub(crate) hidden: usize,
+    /// 한 줄이 못 된 나머지. 터치패드는 한 번에 한 줄보다 적게 보낸다 — 버리면 천천히 굴릴 때 움직이지 않는다.
+    frac: f64,
+}
+
+impl Scroll {
+    /// 휠 입력(`lines` > 0 = 아래로 · 소수 가능). 화면이 움직였으면 `true`.
+    ///
+    /// 아래로는 가려진 줄이 있는 만큼만 간다. 다시 그리기 전에 입력이 거듭 와도 끝을 지나치지 않게, 내려간
+    /// 만큼 가려진 줄 수도 바로 줄인다.
+    pub(crate) fn wheel(&mut self, lines: f64) -> bool {
+        self.frac += lines;
+        let whole = self.frac.trunc();
+        self.frac -= whole;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let by = whole.abs() as usize;
+        let before = self.skip;
+        if whole > 0.0 {
+            let by = by.min(self.hidden);
+            self.skip += by;
+            self.hidden -= by;
+        } else {
+            let by = by.min(self.skip);
+            self.skip -= by;
+            self.hidden += by;
+        }
+        // 끝에 닿았으면 나머지도 버린다(끝에서 모아 둔 것이 반대로 굴릴 때 먹히지 않게).
+        if (whole > 0.0 && self.hidden == 0) || (whole < 0.0 && self.skip == 0) {
+            self.frac = 0.0;
+        }
+        self.skip != before
     }
 }
 
@@ -545,16 +575,17 @@ mod tests {
         assert_eq!(texts[2], "line 5");
         assert!(hidden_after < hidden);
 
-        // 끝까지: 가려진 만큼씩 내려가면 마지막 줄이 보이고 더 내려가지 않는다.
-        let mut skip = 0;
+        // 끝까지: 그릴 때마다 가려진 줄 수를 받아 내려가면 마지막 줄이 보이고 더 내려가지 않는다.
+        let mut scroll = Scroll::default();
         for _ in 0..40 {
-            let (hidden, _) = draw(skip);
-            skip = scrolled(skip, hidden, 3);
+            scroll.hidden = draw(scroll.skip).0;
+            scroll.wheel(3.0);
         }
-        let (hidden, texts) = draw(skip);
+        let (hidden, texts) = draw(scroll.skip);
         assert_eq!(hidden, 0);
         assert_eq!(texts.last().map(String::as_str), Some("line 29"));
-        assert_eq!(scrolled(skip, hidden, 3), skip);
+        scroll.hidden = hidden;
+        assert!(!scroll.wheel(3.0));
         // 너무 큰 값은 마지막 줄에서 멈춘다(빈 화면이 되지 않는다).
         let (_, texts) = draw(1000);
         assert_eq!(texts.last().map(String::as_str), Some("line 29"));
@@ -562,12 +593,56 @@ mod tests {
 
     #[test]
     fn the_wheel_moves_within_what_is_hidden() {
-        assert_eq!(scrolled(0, 10, 3), 3);
-        assert_eq!(scrolled(0, 2, 3), 2);
-        assert_eq!(scrolled(0, 0, 3), 0);
-        assert_eq!(scrolled(5, 0, -3), 2);
-        assert_eq!(scrolled(2, 9, -3), 0);
-        assert_eq!(scrolled(4, 9, 0), 4);
-        assert_eq!(scrolled(4, 9, i32::MIN), 0);
+        let at = |skip, hidden| Scroll {
+            skip,
+            hidden,
+            frac: 0.0,
+        };
+        let after = |mut s: Scroll, lines: f64| {
+            let moved = s.wheel(lines);
+            (s.skip, moved)
+        };
+        assert_eq!(after(at(0, 10), 3.0), (3, true));
+        assert_eq!(after(at(0, 2), 3.0), (2, true));
+        assert_eq!(after(at(0, 0), 3.0), (0, false));
+        assert_eq!(after(at(5, 0), -3.0), (2, true));
+        assert_eq!(after(at(2, 9), -3.0), (0, true));
+        assert_eq!(after(at(4, 9), 0.0), (4, false));
+        assert_eq!(after(at(4, 9), f64::NEG_INFINITY), (0, true));
+        assert_eq!(after(at(4, 9), f64::NAN), (4, false));
+    }
+
+    /// 다시 그리기 전에 휠이 거듭 와도 끝을 지나치지 않는다(가려진 줄 수를 스스로 줄인다).
+    #[test]
+    fn several_wheel_turns_before_a_redraw_do_not_run_past_the_end() {
+        let mut scroll = Scroll {
+            hidden: 4,
+            ..Scroll::default()
+        };
+        assert!(scroll.wheel(3.0));
+        assert!(scroll.wheel(3.0));
+        assert!(!scroll.wheel(3.0));
+        assert_eq!((scroll.skip, scroll.hidden), (4, 0));
+        // 바로 위로 굴리면 곧바로 움직인다.
+        assert!(scroll.wheel(-1.0));
+        assert_eq!(scroll.skip, 3);
+    }
+
+    /// 한 줄이 못 되는 입력(터치패드)은 모여서 한 줄이 된다.
+    #[test]
+    fn small_wheel_steps_add_up_to_a_line() {
+        let mut scroll = Scroll {
+            hidden: 10,
+            ..Scroll::default()
+        };
+        let moved: Vec<bool> = (0..5).map(|_| scroll.wheel(0.4)).collect();
+        assert_eq!(moved, [false, false, true, false, true]);
+        assert_eq!(scroll.skip, 2);
+        // 끝에서 모인 나머지는 버린다 — 반대로 굴릴 때 먹히지 않는다.
+        let mut end = Scroll::default();
+        assert!(!end.wheel(-0.9));
+        assert!(!end.wheel(-0.9));
+        end.hidden = 5;
+        assert!(end.wheel(1.0));
     }
 }
