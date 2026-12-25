@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+# 작업은 저장소를 읽기만 한다(쓰기 · 릴리스 · 이슈 권한을 주지 않는다).
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -214,8 +218,21 @@ jobs:
           name: ui-window-${{ matrix.os }}
           path: nexa-link/crates/nlink-ui/window-*.png
           if-no-files-found: ignore
+          retention-days: 14
       - name: release size
         run: |
           cargo build --release
           EXE=""; [ "$RUNNER_OS" = Windows ] && EXE=".exe"
           echo "ui_size_bytes=$(wc -c < ../../target/ui/release/nexa-link-ui$EXE | tr -d ' ')"
+      # 시험용 옵션(확인 단계 없는 --press · --frames · --hold-secs)은 배포 빌드에 없어야 한다 — 모르는 인자로
+      # 거절(코드 2)되는지 본다. 막는 것이 cfg!(debug_assertions) 하나라, 릴리스 프로필이 바뀌면 조용히 들어온다.
+      - name: test-only options are not in the release build
+        run: |
+          EXE=""; [ "$RUNNER_OS" = Windows ] && EXE=".exe"
+          UI="../../target/ui/release/nexa-link-ui$EXE"
+          for args in "--press 1" "--frames 1" "--frames 1 --hold-secs 1"; do
+            # shellcheck disable=SC2086
+            "$UI" $args > /dev/null 2>&1; CODE=$?
+            echo "nexa-link-ui $args -> exit $CODE"
+            [ "$CODE" = 2 ] || exit 1
+          done
