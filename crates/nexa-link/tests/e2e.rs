@@ -1319,13 +1319,21 @@ fn allow_list_file_pairs_devices_and_expose_honours_it() {
         "--home",
         home_b.path(),
     ]);
+    // 서비스 이름은 기기 ID를 뺀 글에서 찾는다 — ID는 무작위 글자라 그 안에 우연히 "ssh"가 들어 있을 수 있다
+    // (그러면 거둔 뒤에도 "ssh"가 보여 이 시험이 드물게 실패했다).
     let listed = run_ok(&["allowed", "--home", home_b.path()]);
+    let services = listed.replace(&id_a, "");
     assert!(
-        listed.contains(&id_a) && listed.contains(&service) && listed.contains("ssh"),
+        listed.contains(&id_a) && services.contains(&service) && services.contains("ssh"),
         "{listed}"
     );
     run_ok(&["revoke", &id_a, "ssh", "--home", home_b.path()]);
-    assert!(!run_ok(&["allowed", "--home", home_b.path()]).contains("ssh"));
+    let listed = run_ok(&["allowed", "--home", home_b.path()]);
+    let services = listed.replace(&id_a, "");
+    assert!(
+        listed.contains(&id_a) && services.contains(&service) && !services.contains("ssh"),
+        "{listed}"
+    );
 
     // expose는 --allow 없이 파일만으로 연다.
     let mut exposer = Agent::spawn(&["expose", "--home", home_b.path(), "--bind", "127.0.0.1:0"]);
