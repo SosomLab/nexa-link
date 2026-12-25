@@ -109,20 +109,43 @@ impl Controls {
 /// 창 제목.
 pub(crate) const TITLE: &str = "Nexa Link";
 
-/// 화면 한 장을 그린다. `rows` = 모델의 줄 목록 · `w` · `h` = 그릴 넓이(픽셀) · `scale` = 화면 배율.
-/// 버튼의 자리는 여기서 정한다(그려지지 않은 줄의 버튼은 자리가 없어 눌리지 않는다).
+/// 그릴 자리.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Frame {
+    /// 넓이(픽셀).
+    pub(crate) w: i32,
+    /// 높이(픽셀).
+    pub(crate) h: i32,
+    /// 화면 배율.
+    pub(crate) scale: f32,
+    /// 위에서 건너뛸 줄 수(굴린 만큼).
+    pub(crate) skip: usize,
+}
+
+/// 휠을 굴린 뒤의 `skip`. `lines` > 0 = 아래로. 아래로는 가려진 줄(`hidden`)이 있는 만큼만 간다.
+pub(crate) fn scrolled(skip: usize, hidden: usize, lines: i32) -> usize {
+    let by = usize::try_from(lines.unsigned_abs()).unwrap_or(usize::MAX);
+    if lines > 0 {
+        skip + by.min(hidden)
+    } else {
+        skip.saturating_sub(by)
+    }
+}
+
+/// 화면 한 장을 그린다. `rows` = 모델의 줄 목록. 버튼의 자리는 여기서 정한다(그려지지 않은 줄의 버튼은
+/// 자리가 없어 눌리지 않는다). 돌려주는 것 = 아래로 가려져 그리지 못한 줄 수(굴릴 수 있는 만큼).
 ///
-/// 창보다 긴 내용은 아직 굴릴 수 없다 — 다 그리지 못하면 마지막 줄 자리에 남은 줄 수를 적는다(잘린 것을
-/// 모르고 지나치지 않게).
+/// 다 그리지 못하면 마지막 줄 자리에 남은 줄 수를, 굴려서 위가 가려졌으면 첫 줄 자리에 가려진 줄 수를 적는다
+/// (잘린 것을 모르고 지나치지 않게).
 pub(crate) fn paint(
     dc: &mut dyn DrawCtx,
     theme: &Theme,
     rows: &[Row],
     controls: &mut Controls,
-    w: i32,
-    h: i32,
-    scale: f32,
-) {
+    frame: Frame,
+) -> usize {
+    let Frame { w, h, scale, skip } = frame;
+    let skip = skip.min(rows.len().saturating_sub(1));
     #[allow(clippy::cast_possible_truncation)]
     let px = |v: f32| (v * scale).round() as i32;
     let full = Rect::new(0, 0, w, h);
@@ -141,17 +164,25 @@ pub(crate) fn paint(
     }
     let button_w = px(84.0);
     let mut y = header_h + px(6.0);
-    for (i, row) in rows.iter().enumerate() {
+    if skip > 0 {
+        let above = format!("... {skip} lines above (scroll up)");
+        dc.text(pad, y, full, &above, theme.text_dim);
+        y += line_h;
+    }
+    let mut hidden = 0;
+    for (i, row) in rows.iter().enumerate().skip(skip) {
         let (tone, text) = (&row.tone, &row.text);
         // 이 줄 다음에도 줄이 남는데 다음 줄이 들어갈 자리가 없으면, 이 자리에 남은 줄 수를 적고 끝낸다.
         let gap = if *tone == Tone::Head { px(8.0) } else { 0 };
         let last_slot = y + gap + 2 * line_h > h;
         if last_slot && i + 1 < rows.len() {
-            let more = format!("... {} more lines (make the window taller)", rows.len() - i);
+            hidden = rows.len() - i;
+            let more = format!("... {hidden} more lines (scroll down)");
             dc.text(pad, y, full, &more, theme.text_dim);
             break;
         }
         if y + gap + line_h > h {
+            hidden = rows.len() - i;
             break;
         }
         let (color, indent) = match tone {
@@ -195,6 +226,7 @@ pub(crate) fn paint(
         }
         y += line_h;
     }
+    hidden
 }
 
 #[cfg(test)]
@@ -236,7 +268,13 @@ mod tests {
     }
 
     fn paint(dc: &mut dyn DrawCtx, theme: &Theme, rows: &[Row], w: i32, h: i32, scale: f32) {
-        super::paint(dc, theme, rows, &mut Controls::default(), w, h, scale);
+        let frame = Frame {
+            w,
+            h,
+            scale,
+            skip: 0,
+        };
+        super::paint(dc, theme, rows, &mut Controls::default(), frame);
     }
 
     #[test]
@@ -298,10 +336,7 @@ mod tests {
         let last = &dc.texts.last().expect("something is drawn").0;
         assert_eq!(
             last,
-            &format!(
-                "... {} more lines (make the window taller)",
-                all.len() - shown
-            )
+            &format!("... {} more lines (scroll down)", all.len() - shown)
         );
     }
 
@@ -356,14 +391,18 @@ mod tests {
         }
         fn draw(&mut self, h: i32) -> Recorder {
             let mut dc = Recorder::default();
+            let frame = Frame {
+                w: 480,
+                h,
+                scale: 1.0,
+                skip: 0,
+            };
             super::paint(
                 &mut dc,
                 &Theme::dark(),
                 &self.rows,
                 &mut self.controls,
-                480,
-                h,
-                1.0,
+                frame,
             );
             dc
         }
@@ -467,5 +506,68 @@ mod tests {
         screen.controls.sync(&rows);
         assert_eq!(screen.labels(), ["Stop"]);
         assert!(!screen.controls.disarm());
+    }
+
+    /// 굴리면 위 줄을 건너뛰고(건너뛴 수를 적는다), 가려진 줄이 없어질 때까지만 내려간다.
+    #[test]
+    fn scrolling_skips_lines_at_the_top_and_stops_at_the_end() {
+        let rows: Vec<Row> = (0..30)
+            .map(|i| Row::new(Tone::Text, format!("line {i}")))
+            .collect();
+        let draw = |skip: usize| {
+            let mut dc = Recorder::default();
+            let frame = Frame {
+                w: 480,
+                h: 200,
+                scale: 1.0,
+                skip,
+            };
+            let hidden = super::paint(
+                &mut dc,
+                &Theme::dark(),
+                &rows,
+                &mut Controls::default(),
+                frame,
+            );
+            let texts: Vec<String> = dc.texts.into_iter().map(|(t, _, _)| t).collect();
+            (hidden, texts)
+        };
+        let (hidden, texts) = draw(0);
+        assert!(hidden > 0);
+        assert_eq!(texts[1], "line 0");
+        assert_eq!(
+            texts.last().map(String::as_str),
+            Some(format!("... {hidden} more lines (scroll down)").as_str())
+        );
+
+        let (hidden_after, texts) = draw(5);
+        assert_eq!(texts[1], "... 5 lines above (scroll up)");
+        assert_eq!(texts[2], "line 5");
+        assert!(hidden_after < hidden);
+
+        // 끝까지: 가려진 만큼씩 내려가면 마지막 줄이 보이고 더 내려가지 않는다.
+        let mut skip = 0;
+        for _ in 0..40 {
+            let (hidden, _) = draw(skip);
+            skip = scrolled(skip, hidden, 3);
+        }
+        let (hidden, texts) = draw(skip);
+        assert_eq!(hidden, 0);
+        assert_eq!(texts.last().map(String::as_str), Some("line 29"));
+        assert_eq!(scrolled(skip, hidden, 3), skip);
+        // 너무 큰 값은 마지막 줄에서 멈춘다(빈 화면이 되지 않는다).
+        let (_, texts) = draw(1000);
+        assert_eq!(texts.last().map(String::as_str), Some("line 29"));
+    }
+
+    #[test]
+    fn the_wheel_moves_within_what_is_hidden() {
+        assert_eq!(scrolled(0, 10, 3), 3);
+        assert_eq!(scrolled(0, 2, 3), 2);
+        assert_eq!(scrolled(0, 0, 3), 0);
+        assert_eq!(scrolled(5, 0, -3), 2);
+        assert_eq!(scrolled(2, 9, -3), 0);
+        assert_eq!(scrolled(4, 9, 0), 4);
+        assert_eq!(scrolled(4, 9, i32::MIN), 0);
     }
 }

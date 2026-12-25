@@ -12,7 +12,7 @@ use nexa_ctl::raster::RasterCtx;
 use nexa_ctl::theme::Theme;
 use nexa_gfx::{Font, Surface};
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
@@ -66,6 +66,9 @@ struct App {
     controls: view::Controls,
     /// 마우스 자리(창 안 · 픽셀).
     cursor: (i32, i32),
+    /// 굴린 만큼(위에서 건너뛸 줄 수)과, 마지막으로 그렸을 때 아래로 가려진 줄 수.
+    skip: usize,
+    hidden: usize,
     /// 창을 띄우거나 그릴 면을 얻지 못한 까닭 — 있으면 `run`이 실패로 끝난다(빈 창 · 종료 코드 0으로 남지 않게).
     error: Option<String>,
 }
@@ -112,13 +115,18 @@ impl ApplicationHandler<Msg> for App {
     fn user_event(&mut self, _el: &ActiveEventLoop, msg: Msg) {
         match msg {
             Msg::Model(model) => self.model = model,
-            Msg::Done(label, result) => self.notice = Some(notice(label, result)),
+            Msg::Done(label, result) => {
+                self.notice = Some(notice(label, result));
+                // 결과는 맨 위 줄이다 — 굴려 둔 채면 보이지 않으니 처음으로 돌아간다.
+                self.skip = 0;
+            }
         }
         // 화면에 오를 줄이 같으면 다시 그리지 않는다(유휴에는 아무 일도 하지 않게). 모델째 견주면 켜진 시간이
         // 초 단위로 달라 늘 다르다 — 줄에는 초를 싣지 않는다(`model::duration`).
         let rows = compose(&self.model, self.notice.as_ref());
         if self.rows != rows {
             self.controls.sync(&rows);
+            self.skip = self.skip.min(rows.len().saturating_sub(1));
             self.rows = rows;
             self.request_redraw();
         }
@@ -166,6 +174,21 @@ impl ApplicationHandler<Msg> for App {
                     },
                     ElementState::Released => InputEvent::MouseUp { x, y },
                 });
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                // 휠 한 칸 = 3줄 · 터치패드(픽셀)는 줄 높이 어림(20 논리 픽셀)으로 나눈다. 위로 굴리면 양수가 온다.
+                #[allow(clippy::cast_possible_truncation)]
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => (-y * 3.0).round() as i32,
+                    MouseScrollDelta::PixelDelta(p) => {
+                        (-p.y / (20.0 * f64::from(self.scale))).round() as i32
+                    }
+                };
+                let skip = view::scrolled(self.skip, self.hidden, lines);
+                if skip != self.skip {
+                    self.skip = skip;
+                    self.request_redraw();
+                }
             }
             // 크기가 바뀌면 버퍼가 새로 잡힌다 — OS가 다시 그리라고 하지 않는 곳에서도 그린다.
             WindowEvent::Resized(_) => self.request_redraw(),
@@ -226,15 +249,13 @@ impl App {
         {
             let mut gfx = Surface::new(&mut buf, size.width as usize, size.height as usize);
             let mut dc = RasterCtx::new(&mut gfx, &self.font, self.scale);
-            view::paint(
-                &mut dc,
-                &self.theme,
-                &self.rows,
-                &mut self.controls,
-                i32::try_from(size.width).unwrap_or(i32::MAX),
-                i32::try_from(size.height).unwrap_or(i32::MAX),
-                self.scale,
-            );
+            let frame = view::Frame {
+                w: i32::try_from(size.width).unwrap_or(i32::MAX),
+                h: i32::try_from(size.height).unwrap_or(i32::MAX),
+                scale: self.scale,
+                skip: self.skip,
+            };
+            self.hidden = view::paint(&mut dc, &self.theme, &self.rows, &mut self.controls, frame);
         }
         let _ = buf.present();
     }
@@ -280,6 +301,8 @@ pub(crate) fn run(home: PathBuf) -> Result<(), String> {
         notice: None,
         controls: view::Controls::default(),
         cursor: (0, 0),
+        skip: 0,
+        hidden: 0,
         error: None,
     };
     refresher(home, el.create_proxy());
