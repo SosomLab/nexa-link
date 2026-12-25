@@ -225,7 +225,7 @@ num = lambda v: '%d' % v if v == int(v) else '%.3f' % v
 out = open(sys.argv[1], 'a', encoding='utf-8')
 # 구획: [all]과 이 환경의 [<triple>]만 본다. 이 환경의 구획이 아예 없으면 실패한다 — 예산 없이 통과로 보이지 않게.
 triple, only = sys.argv[3], sys.argv[4]
-section, seen = 'all', False
+section, seen, judged = 'all', False, 0
 for line in open(sys.argv[2], encoding='utf-8'):
     parts = line.split('#')[0].split()
     if not parts:
@@ -240,6 +240,7 @@ for line in open(sys.argv[2], encoding='utf-8'):
     # NLINK_MEASURE_BUDGET_ONLY = 판정할 이름의 정규식(러너에서 흔들리는 항목을 빼려고).
     if only and not re.search(only, name):
         continue
+    judged += 1
     if name not in vals:
         out.write('budget %s MISSING\n' % name)
         over.append(name)
@@ -251,6 +252,10 @@ for line in open(sys.argv[2], encoding='utf-8'):
 if not seen:
     out.write('budget section [%s] MISSING\n' % triple)
     over.append('no-section-for-' + triple)
+# 고르는 식이 아무 항목과도 맞지 않으면 0개를 판정하고 통과로 보인다 — 실패로 한다.
+if judged == 0:
+    out.write('budget judged 0 items\n')
+    over.append('nothing-judged')
 print(' '.join(over))
 PY
 )" || fail "budget check"
