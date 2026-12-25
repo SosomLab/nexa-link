@@ -138,9 +138,13 @@ impl ApplicationHandler<Msg> for App {
         }
         // 화면에 오를 줄이 같으면 다시 그리지 않는다(유휴에는 아무 일도 하지 않게). 모델째 견주면 켜진 시간이
         // 초 단위로 달라 늘 다르다 — 줄에는 초를 싣지 않는다(`model::duration`).
+        // 확인을 기다린 지 오래된 버튼은 물린다(갱신 때마다 본다).
+        if self.controls.expire(Instant::now()) {
+            self.request_redraw();
+        }
         let rows = compose(&self.model, self.notice.as_ref());
         if self.rows != rows {
-            self.controls.sync(&rows);
+            self.controls.sync(&rows, Instant::now());
             self.scroll.skip = self.scroll.skip.min(rows.len().saturating_sub(1));
             self.rows = rows;
             self.request_redraw();
@@ -202,6 +206,14 @@ impl ApplicationHandler<Msg> for App {
                     MouseScrollDelta::PixelDelta(p) => -p.y / (20.0 * f64::from(self.scale)),
                 };
                 if self.scroll.wheel(lines) {
+                    // 굴리면 버튼의 자리가 바뀐다 — 확인을 기다리던 것은 물린다.
+                    self.controls.disarm();
+                    self.request_redraw();
+                }
+            }
+            // 창을 떠나면 확인을 물린다(돌아와서 한 번 누른 것이 동작하지 않게).
+            WindowEvent::Focused(false) => {
+                if self.controls.disarm() {
                     self.request_redraw();
                 }
             }
@@ -263,7 +275,7 @@ impl App {
 
     /// 마우스 입력을 버튼에 넘기고, 확인까지 끝난 동작이 있으면 시킨다.
     fn input(&mut self, ev: &InputEvent) {
-        let (redraw, fire) = self.controls.on_event(ev);
+        let (redraw, fire) = self.controls.on_event(ev, Instant::now());
         if redraw {
             self.request_redraw();
         }

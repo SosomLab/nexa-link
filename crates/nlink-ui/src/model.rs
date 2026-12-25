@@ -54,13 +54,18 @@ impl Action {
         }
     }
 
-    fn request(&self) -> Request {
+    /// 보낼 요청들. 요청 하나가 실을 수 있는 서비스 수에는 상한이 있다(`control::MAX_SERVICES`) — 허용 목록의
+    /// 한 줄은 그보다 길 수 있으므로(같은 기한의 서비스가 모두 한 줄에 모인다) 나눠 보낸다.
+    fn requests(&self) -> Vec<Request> {
         match self {
-            Self::Stop => Request::Stop,
-            Self::Revoke { peer, services } => Request::Revoke {
-                peer: *peer,
-                services: services.clone(),
-            },
+            Self::Stop => vec![Request::Stop],
+            Self::Revoke { peer, services } => services
+                .chunks(control::MAX_SERVICES)
+                .map(|part| Request::Revoke {
+                    peer: *peer,
+                    services: part.to_vec(),
+                })
+                .collect(),
         }
     }
 
@@ -79,25 +84,50 @@ impl Action {
             Self::Stop => "status",
             Self::Revoke { .. } => "list",
         };
-        let reply = ask(&self.request().encode()).map_err(|e| match e.kind() {
-            ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::PermissionDenied => {
-                format!("not done; could not reach the agent: {e}")
-            }
-            _ => format!("could not confirm ({e}); check the {where_} below"),
-        })?;
+        let send = |request: &Request| {
+            ask(&request.encode()).map_err(|e| match e.kind() {
+                ErrorKind::NotFound
+                | ErrorKind::ConnectionRefused
+                | ErrorKind::PermissionDenied => {
+                    format!("not done; could not reach the agent: {e}")
+                }
+                _ => format!("could not confirm ({e}); check the {where_} below"),
+            })
+        };
         let failed = |e: ControlError| match e {
             ControlError::Refused(why) => format!("not done; the agent answered: {why}"),
             other => format!("could not confirm ({other}); check the {where_} below"),
         };
         match self {
-            Self::Stop => control::parse_ack(&reply)
-                .map(|()| "the agent is stopping".to_owned())
-                .map_err(failed),
+            Self::Stop => {
+                let reply = send(&Request::Stop)?;
+                control::parse_ack(&reply)
+                    .map(|()| "the agent is stopping".to_owned())
+                    .map_err(failed)
+            }
             Self::Revoke { peer, .. } => {
-                let changed = Changes::parse(&reply).map_err(failed)?;
-                let names: Vec<String> = changed.services.iter().map(ToString::to_string).collect();
                 let who = peer.short();
-                Ok(match (names.is_empty(), changed.whole_peer) {
+                let mut names: Vec<String> = Vec::new();
+                let mut whole_peer = false;
+                for request in self.requests() {
+                    let step =
+                        send(&request).and_then(|reply| Changes::parse(&reply).map_err(failed));
+                    match step {
+                        Ok(changed) => {
+                            whole_peer |= changed.whole_peer;
+                            names.extend(changed.services.iter().map(ToString::to_string));
+                        }
+                        // 앞 요청이 이미 거둔 것이 있으면 그것도 적는다("되지 않았다"만 적으면 거짓이 된다).
+                        Err(why) if names.is_empty() => return Err(why),
+                        Err(why) => {
+                            return Err(format!(
+                                "only partly done (revoked {} for {who}); then: {why}",
+                                names.join(",")
+                            ))
+                        }
+                    }
+                }
+                Ok(match (names.is_empty(), whole_peer) {
                     (false, _) => format!("revoked {} for {who}", names.join(",")),
                     (true, true) => format!("revoked everything for {who}"),
                     (true, false) => format!("nothing to revoke for {who} (it was already gone)"),
@@ -107,7 +137,22 @@ impl Action {
     }
 }
 
-/// 동작이 붙는 줄들(줄 번호 · 동작).
+/// 창이 다루는 줄 수의 상한. 에이전트의 답은 믿을 수 없는 입력이다(답의 크기는 1 MiB까지) — 망가지거나 가짜인
+/// 통로가 수만 줄을 보내도 창이 버벅이지 않게 한다. 넘으면 넘은 줄 수를 적는다.
+const MAX_ROWS: usize = 2000;
+
+/// 한 줄의 글자 수 상한(같은 까닭 — 아주 긴 줄은 그릴 때마다 넓이를 재느라 느려진다).
+const MAX_LINE_CHARS: usize = 512;
+
+/// 너무 긴 글은 앞을 남기고 자른다.
+fn capped(text: String) -> String {
+    match text.char_indices().nth(MAX_LINE_CHARS) {
+        None => text,
+        Some((at, _)) => format!("{}...", &text[..at]),
+    }
+}
+
+/// 동작이 붙는 줄들(줄 번호 · 동작 · 줄 번호가 커지는 차례).
 type Marks = Vec<(usize, Action)>;
 
 /// 화면의 한 줄.
@@ -212,19 +257,29 @@ impl Model {
 
     /// `now`(유닉스 초) 기준의 줄 목록 — 기한의 남은 시간이 여기에 달렸다.
     pub(crate) fn rows_at(&self, now: u64) -> Vec<Row> {
-        let (lines, mut actions) = self.build(now);
-        lines
+        let (lines, actions) = self.build(now);
+        let total = lines.len();
+        // 동작은 줄 번호가 커지는 차례로 쌓인다 — 줄마다 처음부터 찾지 않는다.
+        let mut actions = actions.into_iter().peekable();
+        let mut rows: Vec<Row> = lines
             .into_iter()
             .enumerate()
             .map(|(i, (tone, text))| Row {
                 tone,
-                text,
+                text: capped(text),
                 action: actions
-                    .iter()
-                    .position(|(at, _)| *at == i)
-                    .map(|found| actions.swap_remove(found).1),
+                    .next_if(|(at, _)| *at == i)
+                    .map(|(_, action)| action),
             })
-            .collect()
+            .take(MAX_ROWS)
+            .collect();
+        if total > MAX_ROWS {
+            rows.push(Row::new(
+                Tone::Bad,
+                format!("... {} more lines are not shown", total - MAX_ROWS),
+            ));
+        }
+        rows
     }
 
     /// 줄 목록과, 동작이 붙는 줄(줄 번호 · 동작).
@@ -681,5 +736,91 @@ mod tests {
         ] {
             assert_eq!(duration(secs), want, "{secs}");
         }
+    }
+
+    /// 한 줄의 서비스가 요청 하나의 상한(8개)보다 많으면 나눠 보낸다 — 그대로 보내면 에이전트가 거절해
+    /// 그 줄은 창에서 거둘 수 없다(독립 보안 검토 M-1).
+    #[test]
+    fn a_line_with_more_services_than_one_request_carries_is_revoked_in_parts() {
+        let peer = PeerId::from_bytes([9; 32]);
+        let names: Vec<String> = (1..=9).map(|n| format!("tcp:{n}")).collect();
+        let row = rule_row(&format!("allow {peer} {}", names.join(",")), 0);
+        let action = row.action.expect("a revoke button");
+        let asked = std::cell::RefCell::new(Vec::new());
+        // 에이전트처럼 답한다: 받은 서비스를 그대로 "바뀜"으로 · 9개 이상이면 거절.
+        let agent = |request: &str| {
+            asked.borrow_mut().push(request.to_owned());
+            Ok(match Request::parse(request.trim_end()) {
+                Ok(Request::Revoke { services, .. }) => Changes {
+                    whole_peer: false,
+                    services,
+                }
+                .encode(),
+                other => control::encode_failure(&format!("{other:?}")),
+            })
+        };
+        assert_eq!(
+            action.perform(agent),
+            Ok(format!("revoked {} for {}", names.join(","), peer.short()))
+        );
+        let sizes: Vec<usize> = asked
+            .borrow()
+            .iter()
+            .map(|r| match Request::parse(r.trim_end()) {
+                Ok(Request::Revoke { services, .. }) => services.len(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(sizes, [8, 1]);
+
+        // 둘째 요청이 안 되면 첫 요청이 거둔 것을 숨기지 않는다.
+        let calls = std::cell::Cell::new(0);
+        let half = |request: &str| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                agent(request)
+            } else {
+                Ok(control::encode_failure("the allow list is locked"))
+            }
+        };
+        let e = action.perform(half).expect_err("the second part fails");
+        assert!(e.starts_with("only partly done (revoked tcp:1,"), "{e}");
+        assert!(
+            e.ends_with("then: not done; the agent answered: the allow list is locked"),
+            "{e}"
+        );
+    }
+
+    /// 에이전트의 답은 믿을 수 없는 입력이다 — 줄 수와 줄 길이에 상한을 둔다.
+    #[test]
+    fn a_huge_answer_is_cut_to_what_the_window_can_handle() {
+        let junk: String = (0..MAX_ROWS + 500).map(|i| format!("junk {i}\n")).collect();
+        let model = Model::load(Path::new("/home"), |request| {
+            if request == Request::Status.encode() {
+                Ok(status().encode())
+            } else {
+                Ok(control::encode_rules(&junk))
+            }
+        });
+        let rows = model.rows_at(0);
+        assert_eq!(rows.len(), MAX_ROWS + 1);
+        let last = rows.last().expect("rows");
+        assert_eq!(last.tone, Tone::Bad);
+        assert!(
+            last.text.ends_with("more lines are not shown"),
+            "{}",
+            last.text
+        );
+        // 버튼은 여전히 제 줄에 붙는다(줄 번호로 맞춘다).
+        assert_eq!(rows.iter().filter(|r| r.action.is_some()).count(), 1);
+        assert!(rows
+            .iter()
+            .any(|r| r.action == Some(Action::Stop) && r.text.starts_with("running")));
+
+        let long = "x".repeat(MAX_LINE_CHARS * 4);
+        assert_eq!(capped(long).chars().count(), MAX_LINE_CHARS + 3);
+        assert_eq!(capped("short".to_owned()), "short");
+        let wide = "한".repeat(MAX_LINE_CHARS + 1);
+        assert!(capped(wide).ends_with("한..."));
     }
 }
