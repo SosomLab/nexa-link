@@ -532,11 +532,13 @@ impl Drop for Program {
 /// 1. 제공 측이 먼저 포기(기다림 2초 대 8초) → `connect`는 상대가 닫은 사유로 까닭을 낸다.
 /// 2. 접속 측이 먼저 포기(8초 대 2초) → `expose`는 상대가 닫은 사유로 까닭을 낸다(`connect` · `proxy` 둘 다).
 ///
+/// 3. 되는 길 — 직접 경로가 생길 수 있게 묶으면 `proxy`가 서비스까지 닿고 성공으로 끝난다.
+///
 /// 실행 파일은 자체 서명 인증서를 받지 않으므로 릴레이는 평문(loopback에서만 허용되는 구성)이다.
 /// 게이트가 `NLINK_BIN`에 실행 파일 경로를 주고 `--ignored`로 부른다 — 경로 없이 부르면 실패한다.
 #[test]
 #[ignore = "needs NLINK_BIN (scripts/gate.sh full runs it)"]
-fn two_real_programs_both_say_why_when_only_the_relay_works() {
+fn two_real_programs_say_why_on_a_relay_only_network_and_work_when_a_direct_path_exists() {
     use iroh_relay::server::{RelayConfig, RelayUrls, Server, ServerConfig};
     const PUNCH: &str = "cause: the peer was found through the relay but no direct path";
     const SERVE: &str = "cause: a device connected but no direct path";
@@ -627,6 +629,74 @@ fn two_real_programs_both_say_why_when_only_the_relay_works() {
     let mut p = ask("proxy", 2);
     p.wait_line(PUNCH, STEP);
     e.wait_line(SERVE, STEP);
+    drop((p, e));
+
+    // 3. 되는 길: 둘 다 같은 loopback 주소 계열에 묶으면 릴레이로 만난 뒤 직접 경로가 생긴다 — `proxy`가
+    //    서비스(에코)까지 닿아 보낸 줄을 돌려받고, 입력이 닫히면 성공으로 끝난다. 위 둘은 실패하는 길만
+    //    봐서, 릴레이로 만난 `proxy`가 직접 경로가 생긴 뒤에도 멈추던 결함(e7f1fc1)을 잡지 못했다.
+    let echo = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let service = format!("tcp:{}", echo.local_addr().unwrap().port());
+    std::thread::spawn(move || {
+        for peer in echo.incoming().map_while(Result::ok) {
+            std::thread::spawn(move || {
+                let mut back = peer.try_clone().expect("clone");
+                let _ = std::io::copy(&mut &peer, &mut back);
+            });
+        }
+    });
+    settings(&serving, 8);
+    settings(&asking, 8);
+    let allow = format!("{asking_id}={service}");
+    let mut e = Program::spawn(
+        &bin,
+        &[
+            "expose",
+            "--allow",
+            &allow,
+            "--home",
+            &serving,
+            "--bind",
+            "127.0.0.1:0",
+        ],
+    );
+    e.wait_line("relay ready", STEP);
+    let mut p = Program::spawn(
+        &bin,
+        &[
+            "proxy",
+            serving_id.as_str(),
+            &service,
+            "--home",
+            &asking,
+            "--bind",
+            "127.0.0.1:0",
+        ],
+    );
+    {
+        use std::io::Write as _;
+        let mut input = p.child.stdin.take().expect("stdin");
+        input.write_all(b"ping through the tunnel\n").unwrap();
+        input.flush().unwrap();
+        p.wait_line("ping through the tunnel", Duration::from_secs(20));
+        // 입력을 닫으면(여기서 `input`이 버려진다) 깨끗이 끝난다.
+    }
+    let until = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = p.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < until,
+            "proxy did not end; saw {:?}",
+            p.seen
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(
+        status.success(),
+        "proxy ended with {status}; saw {:?}",
+        p.seen
+    );
     drop((p, e));
 
     rt.block_on(server.shutdown()).unwrap();
