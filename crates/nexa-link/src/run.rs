@@ -1074,7 +1074,8 @@ fn write_rdp_file(path: &Path, local: std::net::SocketAddr) -> Result<(), String
 const SHARED_SEAT: &str =
     "warning: 'expose' is running from this settings folder and a relay is set. \
 While this command runs, the relay may not deliver new connections to that 'expose' \
-(one identity gets one relay seat). Use another --home for outgoing connections to avoid it.";
+(one identity gets one relay seat). Use another --home for outgoing connections to avoid it \
+(it has its own device ID, which the other side must allow).";
 
 /// 위 경고를 낼 때인가 — 릴레이가 설정돼 있고, 이 홈의 에이전트가 떠 있을 때만.
 fn shares_relay_seat(relay_set: bool, agent_running: bool) -> bool {
