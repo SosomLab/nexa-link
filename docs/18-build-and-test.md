@@ -109,7 +109,7 @@ FAIL 단계 아래의 발췌는 로그에서 `error[` · `error:` · `FAILED` ·
 - **시스템 서비스 실기**(`scripts/system-service-{linux,macos,windows}.sh` · 판정 줄 `★ SYSTEM-SERVICE OK`): CI의 각 OS 작업이 돌린다 — 관리자 권한으로 러너에 서비스를 실제 등록 · 기동 · 터널 왕복 · 정지한 뒤 치운다. 개인 PC에서 돌리지 않도록 `NLINK_CI_SYSTEM=1` 없이는 거절한다.
 - **측정**(12-25 · `b1084c9` · Windows는 `b165f8b`): 네 작업 모두 package 뒤에 `bash scripts/measure.sh`를 돌려 수치를 로그에 남기고 **크기 · 메모리 예산만 판정한다**(12-26 `e2d5b09` · DR-23 · `NLINK_MEASURE_BUDGET_ONLY` · 지연 · 처리량 · CPU는 수치만) · 넘거나 측정이 돌지 못하면 작업이 실패한다 · Windows는 Git Bash에서 돌고 프로세스 수치만 PowerShell로 읽는다. 이어서 `mem.reclaim_idle_secs=0`으로 한 번 더 재 유휴 반납이 듣는지 견준다 · macOS는 상대가 끊은 뒤의 `vmmap` 영역 표도 남긴다. **macOS 러너의 메모리 줄은 참고만 한다** — 그 러너에서는 제품과 무관한 탐침(`scripts/lib/reclaim_probe.c`)이 전부 해제해도 줄지 않는다(12-25 · T-54 · [journal §84](journal/2026-12-24.md)) · 반납 효과는 실제 기기에서 본다. `*_mem_kb`는 macOS = physical footprint · Linux = `smaps_rollup`의 `Anonymous`(12-25 `c6edbc0` · 그 전은 RSS) · Windows = private bytes(12-25 `9eb1d8b` · 그 전은 남과 나누지 않는 작업 집합 — 반납이 통째로 비우는 값이라 쓰지 않는다) · 그 밖 = RSS — OS끼리 견주지 않는다([journal §81 · §85 · §86](journal/2026-12-24.md)).
 - **`ui` 작업**(12-26 · `76129d6` · 3-OS): 형제 저장소 `nexa-ui`를 나란히 체크아웃해 `crates/nlink-ui`의 형식 · clippy · 시험 · `--dump` 시험을 돌리고 릴리스 크기를 로그에 남긴다(판정 없음). `nexa-ui`는 고정한 해시가 아니라 **최신 기본 브랜치**를 받으므로, 이 저장소에 변경이 없어도 그쪽 변경으로 빨개질 수 있다.
-- **`advisories`는 루트 `Cargo.lock`만 본다** — `crates/nlink-ui/Cargo.lock`은 아직 게이트 밖이다(12-26 손으로 대조 = 취약점 0 · 관리 중단 알림 1 · [journal 12-26 §3](journal/2026-12-26.md)).
+- **공개 권고 대조는 둘로 나뉜다**(게이트 full · CI에는 없다): `advisories` = 루트 `Cargo.lock` · `ui-advisories` = `crates/nlink-ui/Cargo.lock`(12-26 `ee9e1c6` · 예외는 그 폴더의 `deny.toml` — `ttf-parser` 관리 중단 1건은 사용자 확인 대기 · [10 §2](10-decision-record.md)).
 - 로컬 게이트 통과는 CI 통과가 아니다(도구 체인 판 차이 · 로컬 교차 분석은 `nlink-core` · `nlink-agent` · `nlink-plat`만 — 실행 파일 · 전송 어댑터는 CI가 본다) — push 뒤 CI 결과를 확인해 journal에 적는다([15 §4](15-dev-methodology.md)).
 - M0 시점 CI는 아직 한 번도 돌지 않았다(미커밋 · 첫 push 대기 — [TODO](TODO.md) T-07).
 
@@ -209,12 +209,12 @@ scripts/tmp-clean.sh --apply   # 실제로 지운다
 - **이 PC의 메모리 상한은 지금보다 조인다**: 26번 측정이 모두 새 상한 안에 든다.
 - **macOS arm64 메모리는 정하지 않는다**: 그 러너에서는 제품과 무관한 탐침도 메모리가 줄지 않는다. 실제 기기(R-9) 값으로 정한다.
 - **지연 · 처리량은 러너에서 판정하지 않는다**: 같은 실행 파일이 Linux 러너에서 312~1,558 Mbps로 흔들린다. 판정하면 코드와 무관하게 빨강이 된다. 이 PC에서도 동시 8연결 p50이 한 번 495µs로 상한 500에 붙었다(나머지 25번은 329 이하) — 게이트가 여기서 한 번 빨강이면 다시 재 본다.
-- **Windows 메모리는 `620b08f` 뒤의 측정이 5번 쌓인 뒤 정한다**(지금 1번 · [journal 12-26 §2](journal/2026-12-26.md)): 그 전에는 반납이 작업 집합만 비우고 private bytes를 줄이지 못했다. x64는 실행마다 1.2 MB까지 흔들려 1회 값으로 정할 수 없다.
+- **Windows 메모리는 `620b08f` 뒤의 측정이 5번 쌓인 뒤 정한다**(지금 2번 · [journal 12-26 §2](journal/2026-12-26.md)): 그 전에는 반납이 작업 집합만 비우고 private bytes를 줄이지 못했다. x64는 실행마다 1.2 MB까지 흔들려 1회 값으로 정할 수 없다.
 
 **확정한 것**(사용자 · 12-26 · [10 DR-23](10-decision-record.md)): 예산을 OS별로 나눈다 · 유휴는 mem으로 판정한다 · 위 표의 상한(크기 다섯 환경 · Intel Mac과 Linux의 메모리) · CI 러너는 크기와 메모리만 판정한다.
 
 **남은 것**
-1. Windows 메모리 상한 — `620b08f` 뒤의 측정이 5번 쌓이면(지금 1번) 범위와 제안을 다시 내고 사용자가 확정한다. 그때까지 수치만 남긴다.
+1. Windows 메모리 상한 — `620b08f` 뒤의 측정이 5번 쌓이면(지금 2번) 범위와 제안을 다시 내고 사용자가 확정한다. 그때까지 수치만 남긴다.
 2. macOS arm64 메모리 상한 — 실제 기기(R-9)에서 잰 뒤.
 
 **망 흉내**(`scripts/lib/netem.py`): 두 끝점 사이에 끼는 UDP 중계 — 한 방향 지연 · 흔들림 · 무작위 손실 · 대역(병목 + 대기열 길이). 관리자 권한이나 OS 설정 변경 없이 돈다. 끝점이 이 도구를 건너뛰어 직접 붙지 못하게 **접속 측은 IPv4(127.0.0.1), 제공 측은 IPv6(::1)에만 묶는다**(서로의 주소로는 보낼 수 없다). 한계: 인터프리터 속도 때문에 수십 Mbps 이하에서만 쓴다(그 이상은 도구가 병목) · 유휴 왕복에 도구 자신의 몫 약 2ms가 얹힌다 · 실제 NAT · 무선 구간의 몰아치는 손실은 흉내 내지 못한다(실제 망 = R-3 · R-7).
