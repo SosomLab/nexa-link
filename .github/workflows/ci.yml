@@ -91,14 +91,6 @@ jobs:
             sw_vers | tr '\n' ' '; echo
             sed -n '/^REGION TYPE/,$p' target/measure/latest/vmmap-released.txt | cut -c1-140
           fi
-          # 같은 러너에서 Intel용 실행 파일(Rosetta — 쪽 크기 4 KB)로도 잰다: 반납이 여기서는 듣는다면 원인은
-          # 할당기가 아니라 쪽 크기(16 KB)에 따른 조각이다(가설 검증 · 앞의 package 단계가 지어 둔 것).
-          X64=target/x86_64-apple-darwin/release/nexa-link
-          if [ -x "$X64" ] && arch -x86_64 /usr/bin/true 2>/dev/null; then
-            NLINK_MEASURE_NO_BUDGET=1 NLINK_MEASURE_VMMAP=1 NLINK_MEASURE_BIN="$PWD/$X64" bash scripts/measure.sh > x64.log 2>&1 || { cat x64.log; exit 1; }
-            echo "# x86_64 binary under Rosetta"; grep -E '_kb=|★' x64.log
-            grep -E '^MALLOC|^DefaultMallocZone|^TOTAL  ' target/measure/latest/vmmap-released.txt | cut -c1-140
-          fi
           # 유휴 반납을 끈 것과 견준다(DR-17 — 반납이 이 OS에서 실제로 줄이는가). 메모리 줄만 남긴다.
           NLINK_MEASURE_NO_BUDGET=1 NLINK_MEASURE_SETTINGS="mem.reclaim_idle_secs=0" bash scripts/measure.sh > no-reclaim.log 2>&1 || { cat no-reclaim.log; exit 1; }
           echo "# without reclaim (mem.reclaim_idle_secs=0)"; grep -E '_kb=|^settings=|★' no-reclaim.log
