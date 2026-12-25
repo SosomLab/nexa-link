@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# CI 러너(일회용)에서 창을 실제로 띄워 그리게 하고 화면을 찍는다 — 개인 PC에서 돌리는 것이 아니다
+# (개인 PC에서는 창을 띄우지 않는다 · docs/15 §4). 쓰는 곳: .github/workflows/ci.yml의 ui 작업.
+#
+#   bash scripts/ci/ui-window.sh <이름> <nexa-link-ui 경로> <홈 폴더>
+#
+# 창은 에이전트의 첫 답 뒤 3장을 그리고 "frames presented"를 찍은 채 떠 있다가, 홈 폴더에 ui-hold-done
+# 파일이 생기면 끝난다(시간으로 맞추지 않는다). 판정 = 창 프로그램의 종료 코드(창 · 그릴 면 · 화면에 올리기
+# 가운데 하나라도 안 되면 0이 아니다). 그림(window-<이름>-<os>.png)은 사람이 본다 — 찍기가 안 되는 러너는
+# 그림 없이 넘어간다. Linux는 DISPLAY가 잡혀 있어야 한다(부르는 쪽이 Xvfb를 띄운다).
+set -u
+NAME="$1"; UI="$2"; HOME_DIR="$3"
+OS="${RUNNER_OS:-$(uname -s)}"
+LOG="window-$NAME.log"
+rm -f "$HOME_DIR/ui-hold-done"
+
+"$UI" --frames 3 --hold-secs 120 --home "$HOME_DIR" > "$LOG" 2>&1 &
+PID=$!
+for _ in $(seq 1 60); do
+  grep -q 'frames presented' "$LOG" && break
+  kill -0 "$PID" 2>/dev/null || break
+  sleep 1
+done
+if grep -q 'frames presented' "$LOG"; then
+  sleep 1
+  case "$OS" in
+    Linux) xwd -root -silent | convert xwd:- "window-$NAME-linux.png" ;;
+    macOS) screencapture -x "window-$NAME-macos.png" ;;
+    # 화면 전체를 찍으면 러너의 터미널 창에 가려진다 — 우리 창만 찾아 찍는다.
+    Windows) powershell -NoProfile -ExecutionPolicy Bypass -File "$(dirname "$0")/shot-window.ps1" -Title "Nexa Link" -Out "window-$NAME-windows.png" ;;
+  esac
+  ls -l "window-$NAME"-*.png 2>/dev/null || echo "no screenshot on this runner"
+  # 찍는 동안 창이 떠 있었는지 적는다(닫힌 뒤에 찍은 그림은 증거가 아니다).
+  if kill -0 "$PID" 2>/dev/null; then
+    echo "the window was still open after the screenshot"
+  else
+    echo "the window had already closed before the screenshot finished"
+  fi
+  touch "$HOME_DIR/ui-hold-done"
+fi
+for _ in $(seq 1 30); do kill -0 "$PID" 2>/dev/null || break; sleep 1; done
+if kill -0 "$PID" 2>/dev/null; then
+  kill "$PID"
+  echo "the window did not finish in time"
+  cat "$LOG"
+  exit 1
+fi
+wait "$PID"; CODE=$?
+rm -f "$HOME_DIR/ui-hold-done"
+cat "$LOG"
+echo "window '$NAME' exit code: $CODE"
+[ "$CODE" = 0 ]

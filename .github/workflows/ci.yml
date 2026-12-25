@@ -179,6 +179,7 @@ jobs:
         run: |
           EXE=""; [ "$RUNNER_OS" = Windows ] && EXE=".exe"
           UI="../../target/ui/debug/nexa-link-ui$EXE"
+          NL="../../target/debug/nexa-link$EXE"
           # 홈은 짧은 경로에 둔다 — 유닉스 소켓 경로에는 길이 상한이 있어, 길면 "not running"이 아니라
           # "경로가 너무 길다"가 그려진다(일회용 러너의 임시 폴더).
           HOME_DIR="${RUNNER_TEMP:-/tmp}/nlink-ui-home"; mkdir -p "$HOME_DIR"
@@ -188,35 +189,24 @@ jobs:
             export DISPLAY=:99
             sleep 2
           fi
-          set +e
-          "$UI" --frames 3 --hold-secs 120 --home "$HOME_DIR" > window.log 2>&1 &
-          PID=$!
-          for _ in $(seq 1 60); do
-            grep -q 'frames presented' window.log && break
-            kill -0 "$PID" 2>/dev/null || break
-            sleep 1
-          done
-          if grep -q 'frames presented' window.log; then
-            sleep 1
-            case "$RUNNER_OS" in
-              Linux) xwd -root -silent | convert xwd:- window-linux.png ;;
-              macOS) screencapture -x window-macos.png ;;
-              # 화면 전체를 찍으면 러너의 터미널 창에 가려진다 — 우리 창만 찾아 찍는다.
-              Windows) powershell -NoProfile -ExecutionPolicy Bypass -File ../../scripts/ci/shot-window.ps1 -Title "Nexa Link" -Out window-windows.png ;;
-            esac
-            ls -l window-*.png 2>/dev/null || echo "no screenshot on this runner"
-            # 찍는 동안 창이 떠 있었는지 적는다(닫힌 뒤에 찍은 그림은 증거가 아니다).
-            if kill -0 "$PID" 2>/dev/null; then echo "the window was still open after the screenshot"; else echo "the window had already closed before the screenshot finished"; fi
-            # 다 찍었다는 신호 — 창은 이 파일을 보고 끝난다(시간으로 맞추지 않는다).
-            touch "$HOME_DIR/ui-hold-done"
-          fi
-          for _ in $(seq 1 30); do kill -0 "$PID" 2>/dev/null || break; sleep 1; done
-          if kill -0 "$PID" 2>/dev/null; then kill "$PID"; echo "the window did not finish in time"; cat window.log; exit 1; fi
-          wait "$PID"; CODE=$?
+          FAIL=0
+          # ① 떠 있는 에이전트가 없을 때의 화면.
+          bash ../../scripts/ci/ui-window.sh idle "$UI" "$HOME_DIR" || FAIL=1
+          # ② 에이전트가 떠 있을 때의 화면 — 허용 두 줄(기한 없는 것 · 기한 있는 것)을 넣어 버튼이 붙은 줄까지 본다.
+          #    허용하는 기기는 이 홈 자신의 ID다(아무와도 연결하지 않는다 · loopback).
+          ID="$("$NL" id --home "$HOME_DIR" | tr -d '\r\n')"
+          "$NL" allow "$ID" ssh,rdp --home "$HOME_DIR"
+          "$NL" allow "$ID" tcp:8080 --for 2h --home "$HOME_DIR"
+          "$NL" expose --home "$HOME_DIR" --bind 127.0.0.1:0 > expose.log 2>&1 &
+          AGENT=$!
+          for _ in $(seq 1 30); do grep -q '^ready' expose.log && break; sleep 1; done
+          for _ in $(seq 1 30); do "$UI" --dump --home "$HOME_DIR" | grep -q '^+ running' && break; sleep 1; done
+          "$UI" --dump --home "$HOME_DIR"
+          bash ../../scripts/ci/ui-window.sh running "$UI" "$HOME_DIR" || FAIL=1
+          "$NL" stop --home "$HOME_DIR" || kill "$AGENT"
+          wait "$AGENT"
           [ -n "${XVFB:-}" ] && kill "$XVFB"
-          cat window.log
-          echo "window exit code: $CODE"
-          [ "$CODE" = 0 ]
+          [ "$FAIL" = 0 ]
       - name: upload the screenshot
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
