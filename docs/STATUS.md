@@ -2,13 +2,14 @@
 
 > 현황의 원본(CLAUDE.md 현 단계는 여기를 가리킨다). 최신 위 · 같은 날 여러 건이면 "N차"로 쌓는다. 상세는 [journal](journal/), 요약은 [DEVLOG](DEVLOG.md), 결정은 [10](10-decision-record.md).
 
-## ▶ 다음 세션 시작점(12-26 · [journal 12-26](journal/2026-12-26.md) = OS별 예산 확정과 CI 판정 · Windows 힙 반납 · 앞 기록 [journal 12-24](journal/2026-12-24.md) · 새벽 묶음 요약 = §70 · 최신 = §71 `proxy` 원인 안내 · §72 포터블(Intel Mac 포함) · §73 실행 파일의 빌드 경로 제거 · §74 `net.external_addr` · §75 양쪽 원인 안내 · §76 릴레이 실제 기동 · §77 경로 MTU · §78 `net.relay_quic_port` · §79 실행 파일 둘의 릴레이 시험을 게이트에 · §80 Linux 첫 측정 · §81 유휴 반납이 Apple Silicon에서 듣지 않음 · §82 그 원인 실험 둘 · §83 Linux 크기는 그대로 · 반납 탐침 · §84 러너에서는 탐침도 줄지 않음 · §85 Windows 측정과 다섯 환경 표 · §86 Windows 반납의 실제 효과와 OS별 예산 초안)
+## ▶ 다음 세션 시작점(12-26 · [journal 12-26](journal/2026-12-26.md) = OS별 예산 확정과 CI 판정 · Windows 힙 반납 · UI 첫 조각 · 앞 기록 [journal 12-24](journal/2026-12-24.md) · 새벽 묶음 요약 = §70 · 최신 = §71 `proxy` 원인 안내 · §72 포터블(Intel Mac 포함) · §73 실행 파일의 빌드 경로 제거 · §74 `net.external_addr` · §75 양쪽 원인 안내 · §76 릴레이 실제 기동 · §77 경로 MTU · §78 `net.relay_quic_port` · §79 실행 파일 둘의 릴레이 시험을 게이트에 · §80 Linux 첫 측정 · §81 유휴 반납이 Apple Silicon에서 듣지 않음 · §82 그 원인 실험 둘 · §83 Linux 크기는 그대로 · 반납 탐침 · §84 러너에서는 탐침도 줄지 않음 · §85 Windows 측정과 다섯 환경 표 · §86 Windows 반납의 실제 효과와 OS별 예산 초안)
 
 **12-25 한 장 그림**
 - **끝난 것**: 보안 검토 지적 처리 — 높음 H-1 · H-2 / 중간 M-1(등록 명령 쪽) · M-3 · M-4 · M-5 · M-2는 문서화 / 낮음 L-1~L-8(L-1의 읽기 쪽 등은 까닭을 적고 고치지 않음 · L-6은 라이브러리 한계라 문서화) · macOS 서비스는 root가 아니라 전용 계정(DR-22 · macOS CI에서 설치 확인) · Windows ARM64 실험 작업(CI에서 빌드 · 시험 · 설치 성공) · 포터블(설치 없이 실행 파일 + 옆 폴더 · 3-OS 묶음 · T-50 · CI에서 묶음 실행 확인) · 직접 경로를 못 뚫었을 때의 원인 안내가 `connect` · `proxy` · `expose` 모두에(T-43) · 개발 · 협업 두 세션 분담([15 §7](15-dev-methodology.md)).
+- **UI(M8 시작 · 12-26)**: 에이전트의 상태를 보여 주는 창 `nexa-link-ui`(`76129d6` · 읽기만 · 작업 공간 밖 `crates/nlink-ui`) — 시험은 화면 밖 그리기와 `--dump`로만 했고 **실제 창은 미확인** · 검토 지적 여섯이 남아 있다([journal 12-26 §3](journal/2026-12-26.md)).
 - **미확인**: 공인 주소의 릴레이(이 PC loopback에서는 실제 서버를 띄워 확인 · §76) · 서로 다른 NAT 뒤 2대 · 실제 원격 프로그램(R-1~R-8) · 재부팅 뒤 로그인 전 접속 · macOS 서비스의 실제 LAN 접속과 앞 판에서 올리기 · Windows ARM64 실제 기기 · 실제 Apple Silicon Mac에서 유휴 메모리 반납이 듣는지(T-54 · R-9) · 포터블을 실제 USB와 빌린 PC에서 쓰기.
 - **남은 것**(사용자 결정 없이 할 수 있는 것): Windows 힙 반납의 효과 확인과 메모리 상한의 근거 측정(T-53 · `620b08f` 뒤 5번 중 1번) · 서버를 거치지 않는 우회 수단의 나머지(T-44 · `net.external_addr` · `net.relay_quic_port`는 됨 · 실제 공유기로는 미확인) · 서비스를 열지 못한 연결 닫기(T-47 · 우선순위 낮춤).
-- **사용자 결정 대기**: 릴레이 구성에서 UDP를 살릴지(`udp.direct_guard`) · Windows 홈 검사 · 진짜 Windows 서비스의 `unsafe` 예외 · 불안정 진단 API 예외 · 기술 스택 · 자체 화면 프로토콜 · 릴레이 운영 주체 · 서명과 태그 정책([10 §2](10-decision-record.md) · [TODO](TODO.md)).
+- **사용자 결정 대기**: 트레이 코드를 어디에 둘지 · 릴레이 구성에서 UDP를 살릴지(`udp.direct_guard`) · Windows 홈 검사 · 진짜 Windows 서비스의 `unsafe` 예외 · 불안정 진단 API 예외 · 기술 스택 · 자체 화면 프로토콜 · 릴레이 운영 주체 · 서명과 태그 정책([10 §2](10-decision-record.md) · [TODO](TODO.md)).
 
 **자세히**
 
@@ -27,7 +28,7 @@
 - **가장 큰 미해결** = ① 실제 릴레이 서버(운영 주체 · 주소 · 공인 인증서)와 서로 다른 NAT 뒤 2대 실측(R-1~R-8) — 코드로 더 줄일 수 없는 불확실성이 여기 몰려 있다 ② **사용자 결정 대기** — 릴레이 구성에서 UDP를 살릴지(`udp.direct_guard` 기본 `strict` → `selected` · [10 §2](10-decision-record.md)) ③ 시스템 서비스의 재부팅 뒤 로그인 전 접속 확인(실제 PC 필요 · 등록과 기동은 3-OS CI로 확인).
 - **구조**: `nlink-core` · `nlink-agent` · `nlink-iroh` · **`nlink-plat`**(12-24 분리 — OS 결합: 홈 폴더 · 권한 · 제어 통로 · 신호 · 자동 시작) · `nexa-link`(bin). **OS 분기는 `nlink-plat`에만 둔다** — 게이트가 Windows · Linux 대상으로 교차 분석하는 범위가 거기까지다([journal §38~§39](journal/2026-12-24.md)).
 - **설치본**(T-40 · 첫 조각): `.deb` · `.pkg` · zip + `install.cmd` — 설치하면 시스템 서비스가 등록 · 기동된다. 3-OS 모두 CI 러너에 실제 설치해 확인(Linux · Windows `9a4e02a` · macOS `066cefa`) · 서명 없음. macOS 자리는 `/opt/nexa-link`로 옮겼다(`275864d` · CI 러너에서 설치 · 기동 확인). 포터블 묶음(`tar.gz` · Windows `zip`)은 설치본과 따로 만든다([journal §72](journal/2026-12-24.md)).
-- **다음 후보**([TODO](TODO.md)): 서버를 거치지 않는 우회 수단의 나머지(T-44) → 실제 PC에서 재부팅 뒤 접속 확인(R-2와 함께) → GUI wrapper(T-41 — CLI 쪽 전제는 갖춰짐) → 손실 복구(실제 망 실측 뒤).
+- **다음 후보**([TODO](TODO.md)): 서버를 거치지 않는 우회 수단의 나머지(T-44) → 실제 PC에서 재부팅 뒤 접속 확인(R-2와 함께) → GUI의 다음 조각(T-41 — 검토 지적 · 쓰기 요청 · 트레이) → 손실 복구(실제 망 실측 뒤).
 - **CI**(작업별 결론으로 본다): 3-OS + Windows ARM64(실험)가 모두 초록인 최신 커밋 = `4712a55` · 커밋별 표 = [journal §70](journal/2026-12-24.md). macOS 러너는 자주 배정받지 못해 취소된다 — 취소된 커밋은 뒤 커밋의 성공이 대신한다. 심어 둔 Windows 공용 폴더가 치워지는 것은 `3616722` 로그 원문으로 확인(`nexa-link.untrusted-…`).
 - 확정 대기(기술 스택 · 자체 화면 프로토콜)는 [10 §2](10-decision-record.md) — 권장안으로 진행 중([15 §9](15-dev-methodology.md)). 권한 설정 제안본은 사용자 적용 대기.
 - 커밋 제목의 T 번호: 초기 여섯 커밋은 임시 번호 · 정본은 TODO 표.

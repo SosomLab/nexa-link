@@ -40,11 +40,12 @@ push 전에 돌린다. 빨강이면 push하지 않는다(DR-5). 단계를 순차
 | 4 | `clippy-linux` | `cargo clippy -p nlink-core --target x86_64-unknown-linux-gnu --all-targets -- -D warnings` | ● | ● |
 | 5 | `test` | `cargo test --workspace --quiet` | ● | ● |
 | 6 | `smoke` | `cargo run -q -p nexa-link -- --smoke` | ● | ● |
+| 6-1 | `ui` | `crates/nlink-ui`에서 `cargo fmt --check` · clippy · 시험 + 실제 `expose`를 띄워 `--dump`로 읽는 시험(`NLINK_BIN` · `1 passed` 확인) — 창은 띄우지 않는다 · 형제 `../nexa-ui`가 없으면 실패 · 빌드 폴더 `target/ui`(12-26 · `76129d6`) | ● | ● |
 | 6-2 | `relay` | `cargo test -p nlink-iroh --features relay-test --test relay`(+ 같은 기능으로 clippy) — 이 PC에 시험용 릴레이를 띄워 릴레이로 만나 직접 경로로 옮겨 가는 흐름 · 빌드 폴더 `target/relay` · 이어서 실제 실행 파일 둘(`NLINK_BIN`)로 릴레이만 되는 망에서 양쪽의 `cause:` 줄(`-- --ignored two_real_programs` · `1 passed` 확인 · IPv6 loopback 필요) | | ● |
 | 7 | `release-size` | `scripts/release-build.sh`(홈 경로가 남거나 Windows 정적 CRT가 풀리면 실패) → `size <파일> <바이트> bytes` 한 줄 | | ● |
 | 8 | `budget` | `scripts/measure.sh` — 측정 뒤 `scripts/budget.conf`의 이 환경 구획과 대조(넘으면 실패 · 항목별 `budget …` 줄) | | ● |
 
-- 인자를 생략하면 `quick`. `full`이 아닌 값은 모두 1~6단계만 돈다(값을 검사하지 않고 요약 머리와 판정 줄에 그대로 찍힌다).
+- 인자를 생략하면 `quick`. `full`이 아닌 값은 모두 `quick` 단계만 돈다(값을 검사하지 않고 요약 머리와 판정 줄에 그대로 찍힌다).
 - 교차 clippy(3 · 4)는 그 타깃이 설치돼 있지 않으면 `target <타깃> 미설치`를 남기고 **SKIP**(종료 코드 99)한다.
 - `full`의 `release-size`는 크기를 **보고만** 한다(`size …` 줄을 요약에 덧붙인다) — 한도 판정은 아직 없다(§8).
 - 판정은 요약 **마지막 줄 하나로만** 한다(출력 중간의 `test result: ok`를 성공으로 읽지 않는다 — [15 §4](15-dev-methodology.md)):
@@ -107,6 +108,8 @@ FAIL 단계 아래의 발췌는 로그에서 `error[` · `error:` · `FAILED` ·
 
 - **시스템 서비스 실기**(`scripts/system-service-{linux,macos,windows}.sh` · 판정 줄 `★ SYSTEM-SERVICE OK`): CI의 각 OS 작업이 돌린다 — 관리자 권한으로 러너에 서비스를 실제 등록 · 기동 · 터널 왕복 · 정지한 뒤 치운다. 개인 PC에서 돌리지 않도록 `NLINK_CI_SYSTEM=1` 없이는 거절한다.
 - **측정**(12-25 · `b1084c9` · Windows는 `b165f8b`): 네 작업 모두 package 뒤에 `bash scripts/measure.sh`를 돌려 수치를 로그에 남기고 **크기 · 메모리 예산만 판정한다**(12-26 `e2d5b09` · DR-23 · `NLINK_MEASURE_BUDGET_ONLY` · 지연 · 처리량 · CPU는 수치만) · 넘거나 측정이 돌지 못하면 작업이 실패한다 · Windows는 Git Bash에서 돌고 프로세스 수치만 PowerShell로 읽는다. 이어서 `mem.reclaim_idle_secs=0`으로 한 번 더 재 유휴 반납이 듣는지 견준다 · macOS는 상대가 끊은 뒤의 `vmmap` 영역 표도 남긴다. **macOS 러너의 메모리 줄은 참고만 한다** — 그 러너에서는 제품과 무관한 탐침(`scripts/lib/reclaim_probe.c`)이 전부 해제해도 줄지 않는다(12-25 · T-54 · [journal §84](journal/2026-12-24.md)) · 반납 효과는 실제 기기에서 본다. `*_mem_kb`는 macOS = physical footprint · Linux = `smaps_rollup`의 `Anonymous`(12-25 `c6edbc0` · 그 전은 RSS) · Windows = private bytes(12-25 `9eb1d8b` · 그 전은 남과 나누지 않는 작업 집합 — 반납이 통째로 비우는 값이라 쓰지 않는다) · 그 밖 = RSS — OS끼리 견주지 않는다([journal §81 · §85 · §86](journal/2026-12-24.md)).
+- **`ui` 작업**(12-26 · `76129d6` · 3-OS): 형제 저장소 `nexa-ui`를 나란히 체크아웃해 `crates/nlink-ui`의 형식 · clippy · 시험 · `--dump` 시험을 돌리고 릴리스 크기를 로그에 남긴다(판정 없음). `nexa-ui`는 고정한 해시가 아니라 **최신 기본 브랜치**를 받으므로, 이 저장소에 변경이 없어도 그쪽 변경으로 빨개질 수 있다.
+- **`advisories`는 루트 `Cargo.lock`만 본다** — `crates/nlink-ui/Cargo.lock`은 아직 게이트 밖이다(12-26 손으로 대조 = 취약점 0 · 관리 중단 알림 1 · [journal 12-26 §3](journal/2026-12-26.md)).
 - 로컬 게이트 통과는 CI 통과가 아니다(도구 체인 판 차이 · 로컬 교차 분석은 `nlink-core` · `nlink-agent` · `nlink-plat`만 — 실행 파일 · 전송 어댑터는 CI가 본다) — push 뒤 CI 결과를 확인해 journal에 적는다([15 §4](15-dev-methodology.md)).
 - M0 시점 CI는 아직 한 번도 돌지 않았다(미커밋 · 첫 push 대기 — [TODO](TODO.md) T-07).
 
