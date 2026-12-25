@@ -198,7 +198,8 @@ jobs:
             case "$RUNNER_OS" in
               Linux) xwd -root -silent | convert xwd:- window-linux.png ;;
               macOS) screencapture -x window-macos.png ;;
-              Windows) powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \$b=[System.Windows.Forms.SystemInformation]::VirtualScreen; \$bmp=New-Object System.Drawing.Bitmap \$b.Width,\$b.Height; \$g=[System.Drawing.Graphics]::FromImage(\$bmp); \$g.CopyFromScreen(\$b.Left,\$b.Top,0,0,\$bmp.Size); \$bmp.Save('window-windows.png')" ;;
+              # 화면 전체를 찍으면 러너의 터미널 창에 가려진다 — 우리 창만 찾아 찍는다.
+              Windows) powershell -NoProfile -ExecutionPolicy Bypass -File ../../scripts/ci/shot-window.ps1 -Title "Nexa Link" -Out window-windows.png ;;
             esac
             ls -l window-*.png 2>/dev/null || echo "no screenshot on this runner"
           fi
