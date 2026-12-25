@@ -82,7 +82,7 @@ cargo build --release          # needs the sibling repository ../nexa-ui next to
 - **Stop** ends the agent; **Revoke** beside an allow-list line takes back the services of that line (that device's open sessions for those services are cut, as with `nexa-link revoke`). A button acts on the second press: the first press turns it into `Stop?` / `Revoke?`, and pressing anywhere else or `Esc` takes it back. The result appears as the first line.
 - `--dump` prints the same lines as text and exits without opening a window.
 
-It is not in the packages or the portable bundle yet, and has no tray icon. Adding a device still needs the command line (`nexa-link allow …`). So far it has been checked by tests that draw into an off-screen buffer and drive a real agent; the window itself has not been opened by hand on any OS yet.
+It is not in the packages or the portable bundle yet, and has no tray icon. Adding a device still needs the command line (`nexa-link allow …`). So far it has been checked by tests that draw into an off-screen buffer and drive a real agent, and on CI runners for the three OSes the window opens and draws the "not running" screen (checked from screenshots). The buttons, the mouse and real displays have not been tried by hand yet.
 
 ## Quick start
 
