@@ -58,9 +58,23 @@ async fn meet_via_relay(
     relay: &str,
     guard: DatagramGuard,
 ) -> (IrohTransport, IrohTransport, IrohConnection, IrohConnection) {
+    meet_bound(
+        relay,
+        guard,
+        vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0))],
+    )
+    .await
+}
+
+/// 위와 같되 묶을 주소를 고른다(둘을 주면 직접 경로가 둘 생길 수 있다).
+async fn meet_bound(
+    relay: &str,
+    guard: DatagramGuard,
+    bind_addrs: Vec<SocketAddr>,
+) -> (IrohTransport, IrohTransport, IrohConnection, IrohConnection) {
     let opts = BindOptions {
         relay_urls: vec![relay.to_owned()],
-        bind_addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0))],
+        bind_addrs,
         initial_mtu: Some(1280),
         datagram_guard: guard,
         ..BindOptions::default()
@@ -133,6 +147,64 @@ async fn a_stream_opened_before_the_direct_path_is_not_stranded() {
     })
     .await
     .expect("timed out");
+}
+
+/// 머리말을 넘긴 뒤 답을 기다리는 동안 고정한 직접 경로가 닫혀도(다른 직접 경로는 살아 있다) 멈추지 않는다
+/// (TODO T-59). iroh는 직접 경로가 둘 이상이면 고르지 않은 것을 곧 닫는다 — 시험 갈고리로 일부러 그 경로에
+/// 묶어 여러 번 되풀이한다. 전에는 고정을 쓰기 때만 다시 맞춰, 닫힌 경로에 묶인 머리말이 다음 쓰기가 없어
+/// 나가지 않았다(협업 세션 재현: 고정한 경로가 닫힌 8번 중 1번 · 6초 무응답).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stream_survives_its_pinned_direct_path_closing() {
+    use std::sync::atomic::Ordering;
+    // 갈고리가 "고정한 경로가 닫힌 뒤에 바이트를 넘기는" 틈을 일부러 벌린다. 틈이 생긴 회차는 지켜 주는 것이
+    // 없으면 멈춘다(협업 세션 실측: 수정 전 60회 중 닫힌 54회 모두 멈춤 · 수정 뒤 60회 모두 정상). 다만 직접
+    // 경로가 둘 생기지 않는 회차도 있어(이 시험에서 지킴이를 끄고 4회씩 2번 → 1번만 실패) 여러 번 돌린다.
+    // 더 돌려 보려면 `NLINK_TEST_ROUNDS`.
+    let rounds: usize = std::env::var("NLINK_TEST_ROUNDS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(6);
+    let (_map, url, _server) = iroh::test_utils::run_relay_server().await.unwrap();
+    let url = url.to_string();
+    nlink_iroh::PIN_UNSELECTED_FOR_TEST.store(true, Ordering::Relaxed);
+    for round in 0..rounds {
+        let binds = vec![
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
+        ];
+        let (a, b, ca, cb) = meet_bound(&url, DatagramGuard::Strict, binds).await;
+        let asked = async {
+            let (mut sa, mut ra) = ca.open_stream().await.unwrap();
+            sa.restrict_to_direct().unwrap();
+            sa.write_all(b"hello").await.unwrap();
+            let mut buf = [0u8; 5];
+            // `open_service`가 하듯 답을 기다리는 동안 고정을 지킨다.
+            tokio::select! {
+                biased;
+                () = read_exact(&mut ra, &mut buf) => {}
+                () = sa.keep_direct() => unreachable!(),
+            }
+            sa.finish().await.unwrap();
+            buf
+        };
+        let answered = async {
+            let (mut sb, mut rb) = cb.accept_stream().await.unwrap();
+            sb.restrict_to_direct().unwrap();
+            let mut buf = [0u8; 5];
+            read_exact(&mut rb, &mut buf).await;
+            sb.write_all(&buf).await.unwrap();
+            sb.finish().await.unwrap();
+        };
+        let both = timeout(Duration::from_secs(10), async {
+            tokio::join!(asked, answered)
+        })
+        .await;
+        nlink_iroh::PIN_UNSELECTED_FOR_TEST.store(round + 1 < rounds, Ordering::Relaxed);
+        let (got, ()) = both.unwrap_or_else(|_| panic!("round {round}: the stream was stranded"));
+        assert_eq!(&got, b"hello");
+        a.close().await;
+        b.close().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

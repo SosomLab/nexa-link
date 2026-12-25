@@ -103,7 +103,13 @@ where
             let mut meter = RateMeter::new(cfg.bulk_bytes_per_sec);
             let mut window = Instant::now();
             loop {
-                let n = local_rd.read(&mut buf).await?;
+                // 로컬 쪽이 줄 것을 기다리는 동안에도 직접 경로 고정을 지킨다(`keep_direct`는 끝나지 않는다 —
+                // 읽기가 취소되는 일은 없다). 읽을 것이 이미 있으면 읽기가 먼저라 그쪽은 돌지도 않는다.
+                let n = tokio::select! {
+                    biased;
+                    n = local_rd.read(&mut buf) => n?,
+                    () = send.keep_direct() => unreachable!("keep_direct never ends"),
+                };
                 if n == 0 {
                     send.finish().await?;
                     return Ok::<(), Stop>(());

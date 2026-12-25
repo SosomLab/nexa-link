@@ -630,6 +630,9 @@ async fn serve_stream<C: Connection>(
                                 cfg.tunnel.udp_flow_idle,
                             ) => report.datagrams = Some(stats),
                             () = revoked(&cfg, peer, p.req.service) => report.revoked = true,
+                            // 이 스트림에는 다음 쓰기가 없다 — 답이 묶인 직접 경로가 닫히면 옮겨 줄 이가
+                            // 여기뿐이다(안 그러면 접속 쪽은 흐름이 열린 줄 모르고 기다린다).
+                            () = send.keep_direct() => unreachable!("keep_direct never ends"),
                         }
                     }
                     flows.close(flow);
@@ -777,7 +780,13 @@ pub(crate) async fn open_service<C: Connection>(
         let mut buf = [0u8; RESPONSE_LEN];
         let mut filled = 0;
         while filled < buf.len() {
-            match recv.read(&mut buf[filled..]).await {
+            // 답을 기다리는 동안에도 머리말이 묶인 직접 경로를 지킨다(닫히면 다른 직접 경로로 옮긴다).
+            let read = tokio::select! {
+                biased;
+                read = recv.read(&mut buf[filled..]) => read,
+                () = send.keep_direct() => unreachable!("keep_direct never ends"),
+            };
+            match read {
                 Ok(0) | Err(_) => return None,
                 Ok(n) => filled += n,
             }

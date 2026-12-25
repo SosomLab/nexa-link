@@ -579,8 +579,20 @@ fn classify(paths: &iroh::endpoint::PathList<'_>) -> PathState {
     }
 }
 
+/// 시험 전용 — 켜면 `pick_direct`가 일부러 **선택되지 않은** 직접 경로를 먼저 고른다. iroh는 직접 경로가
+/// 둘 이상이면 고르지 않은 것을 곧 닫으므로, "고정한 경로가 닫히는" 일을 이 PC에서 자주 만들 수 있다.
+#[cfg(feature = "relay-test")]
+pub static PIN_UNSELECTED_FOR_TEST: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
 /// 고정할 직접 경로를 고른다 — 선택된(전송 중인) 직접 경로가 먼저, 없으면 아무 직접 경로.
 fn pick_direct(paths: &iroh::endpoint::PathList<'_>) -> Option<PathId> {
+    #[cfg(feature = "relay-test")]
+    if PIN_UNSELECTED_FOR_TEST.load(core::sync::atomic::Ordering::Relaxed) {
+        if let Some(p) = paths.iter().find(|p| p.is_ip() && !p.is_selected()) {
+            return Some(p.id());
+        }
+    }
     let mut any = None;
     for p in paths.iter() {
         if p.is_ip() {
@@ -721,6 +733,34 @@ impl IrohSend {
     }
 }
 
+#[cfg(feature = "relay-test")]
+impl IrohSend {
+    /// 시험 전용 — "고정을 확인한 뒤 쓰기 전에 그 경로가 닫히는" 틈을 일부러 벌린다: 직접 경로가 둘이 될
+    /// 때까지(100ms 한도) 기다려 곧 닫힐 경로에 묶고, 그 경로가 사라질 때까지(500ms 한도) 기다린 뒤,
+    /// 다시 맞추지 않고 바이트를 넘긴다. 그 뒤 옮겨 주는 것은 `keep_direct` · `finish`뿐이다.
+    async fn write_into_a_closing_path(&mut self, buf: &[u8]) -> TransportResult<()> {
+        let tick = std::time::Duration::from_millis(1);
+        for _ in 0..100 {
+            if self.conn.paths().iter().filter(|p| p.is_ip()).count() >= 2 {
+                break;
+            }
+            tokio::time::sleep(tick).await;
+        }
+        // 이미 (닫히지 않을) 선택된 경로에 묶여 있으면 그대로 두므로, 고정을 잊고 다시 고르게 한다.
+        self.pinned = None;
+        self.refresh_affinity()?;
+        if let Some(id) = self.pinned {
+            for _ in 0..500 {
+                if self.conn.paths().get(id).is_none() {
+                    break;
+                }
+                tokio::time::sleep(tick).await;
+            }
+        }
+        self.inner.write_all(buf).await.map_err(|e| map_write(&e))
+    }
+}
+
 /// 고정 상태가 바뀌어야 할 때까지 기다린다 — 고정 경로가 닫히거나(`Some`), 막힌 동안 직접 경로가
 /// 생기면(`None`) 끝난다. 연결이 닫히면 영원히 기다린다(쓰기 쪽이 오류로 먼저 끝난다).
 async fn affinity_stale(conn: &iroh::endpoint::Connection, pinned: Option<PathId>) {
@@ -749,9 +789,27 @@ impl SendStream for IrohSend {
         self.refresh_affinity()
     }
 
+    async fn keep_direct(&mut self) {
+        if !self.direct_only {
+            return core::future::pending().await;
+        }
+        loop {
+            // 고정 경로가 닫히거나(고정이 있을 때) 직접 경로가 생기면(없을 때) 깨어 다시 맞춘다.
+            affinity_stale(&self.conn, self.pinned).await;
+            if self.refresh_affinity().is_err() {
+                // 스트림이 닫혔다 — 지킬 것이 없다.
+                return core::future::pending().await;
+            }
+        }
+    }
+
     async fn write_all(&mut self, buf: &[u8]) -> TransportResult<()> {
         if !self.direct_only {
             return self.inner.write_all(buf).await.map_err(|e| map_write(&e));
+        }
+        #[cfg(feature = "relay-test")]
+        if PIN_UNSELECTED_FOR_TEST.load(core::sync::atomic::Ordering::Relaxed) {
+            return self.write_into_a_closing_path(buf).await;
         }
         let mut rest = buf;
         while !rest.is_empty() {
@@ -801,7 +859,38 @@ impl SendStream for IrohSend {
             .map_err(|_| TransportError::new(TransportErrorKind::Closed, "stream closed"))?;
         // 상대가 다 받았다고 확인할 때까지 기다린다 — 곧바로 연결을 닫아도 꼬리가 잘리지 않게.
         // 상대가 읽기를 멈춘 경우(`Some`)도 더 보낼 것이 없으므로 끝난 것으로 본다.
-        match self.inner.stopped().await {
+        // 기다리는 동안에도 고정을 지킨다 — 꼬리가 묶인 경로가 닫히면 다른 직접 경로로 옮겨야 끝난다.
+        let mut watch = self.direct_only;
+        let stopped = loop {
+            let done = {
+                let (conn, pinned) = (&self.conn, self.pinned);
+                let mut stopped = pin!(self.inner.stopped());
+                let mut stale = pin!(async {
+                    if watch {
+                        affinity_stale(conn, pinned).await;
+                    } else {
+                        core::future::pending::<()>().await;
+                    }
+                });
+                poll_fn(|cx| {
+                    if let Poll::Ready(r) = stopped.as_mut().poll(cx) {
+                        return Poll::Ready(Some(r));
+                    }
+                    if stale.as_mut().poll(cx).is_ready() {
+                        return Poll::Ready(None);
+                    }
+                    Poll::Pending
+                })
+                .await
+            };
+            match done {
+                Some(r) => break r,
+                // 다 확인된 스트림은 고정을 받지 않는다(닫힘 오류) — 그때는 곧 `stopped`가 끝나므로
+                // 더 지켜보지 않는다(같은 닫힌 경로를 두고 헛돌지 않게).
+                None => watch = self.refresh_affinity().is_ok(),
+            }
+        };
+        match stopped {
             Ok(_) => Ok(()),
             Err(StoppedError::ConnectionLost(e)) => Err(map_conn(&e)),
             Err(e) => Err(TransportError::new(

@@ -173,6 +173,16 @@ pub trait SendStream: Send {
     /// (릴레이로 넘어가지 않는다). direct-only 정책의 실행 수단이다.
     fn restrict_to_direct(&mut self) -> TransportResult<()>;
 
+    /// 직접 경로 고정을 지키며 기다린다 — **스스로는 끝나지 않는다**. 쓰고 있지 않은 동안(답을 기다리거나
+    /// 로컬 쪽이 줄 것을 기다리는 동안) 다른 기다림과 함께 돌린다(select). 취소해도 된다.
+    ///
+    /// 왜 필요한가: 고정된 직접 경로가 닫히면 다른 직접 경로로 옮겨 묶어야 하는데, 그 일을 쓰기 때만 하면
+    /// 이미 넘긴 바이트(아직 안 나간 것 · 잃어서 다시 보낼 것)가 다음 쓰기가 올 때까지 닫힌 경로에 묶여 있다.
+    /// 경로를 고르지 않는 전송은 할 일이 없다(기본 구현 — 영원히 기다린다).
+    fn keep_direct(&mut self) -> impl Future<Output = ()> + Send {
+        core::future::pending()
+    }
+
     /// 전부 쓴다. 받는 쪽이 느리면 여기서 기다린다(백프레셔).
     fn write_all(&mut self, buf: &[u8]) -> impl Future<Output = TransportResult<()>> + Send;
 
