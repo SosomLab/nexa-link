@@ -4,6 +4,7 @@
 
 ## 2026-12-25
 
+- 12-25 83차 — **Linux 크기는 그대로 · 반납 탐침**(T-53 ① · T-54): 되감기 표를 끄는 플래그는 실행 파일이 바이트까지 같아 되돌림(`cec6836`) · 탐침 `scripts/lib/reclaim_probe.c`(`8094deb`) — Intel에서는 반납을 부른 120회 중 119회 줄고 반환값은 늘 0이라 판정에 못 쓴다 · 다음 = Apple Silicon 러너에서([journal §83](journal/2026-12-24.md)).
 - 12-25 82차 — **Apple Silicon에서 반납이 듣지 않는 까닭 — 못 가림**(T-54 · `7f9df61` · `c5942c9`): 누수는 아니다(쓰는 양 0.47 MB · 작은 할당 영역의 빈 자리 3.4~4.1 MB가 남는다) · Intel용 실행 파일을 Rosetta로 돌려도 같다 · 다음 = 반납 호출의 반환값 · 실제 기기([journal §82](journal/2026-12-24.md)).
 - 12-25 81차 — **유휴 반납: Linux에서는 듣고 Apple Silicon에서는 듣지 않는다**(DR-17 · `c6edbc0` · CI 러너에서 켬/끔 비교): Linux 3.3 → 1.8 MB(끄면 3.4 그대로) · macOS arm64는 켜나 끄나 5.4 MB로 예산 4 MB를 넘는다 · 원인 미확인 → T-54([journal §81](journal/2026-12-24.md)).
 - 12-25 80차 — **Linux 첫 측정**(T-28 · R-6 · `b1084c9` · CI 러너 1회): 실행 파일 5.37 MB(macOS보다 1.24 MB 크다 · 절반 넘게 스택 되감기 표) · 유휴 RSS 7.6 MB · 더해진 왕복 지연 p50 85µs · 조용해진 뒤의 값은 macOS와 재는 기준이 달라 견줄 수 없다(RSS 대 physical footprint) · 후속 = T-53([journal §80](journal/2026-12-24.md)).
