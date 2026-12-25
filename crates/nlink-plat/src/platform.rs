@@ -225,6 +225,10 @@ const CONTROL_BUSY_WAIT: std::time::Duration = std::time::Duration::from_millis(
 #[cfg(any(unix, windows))]
 const CONTROL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// 묻는 쪽이 받아 주는 답의 크기 상한.
+#[cfg(unix)]
+const CONTROL_MAX_REPLY: usize = 1 << 20;
+
 /// 제어 통로가 한꺼번에 받아 주는 연결 수. 넘는 연결은 답 없이 닫는다.
 #[cfg(any(unix, windows))]
 const CONTROL_MAX_CLIENTS: usize = 16;
@@ -578,10 +582,32 @@ pub fn control_ask(home: &Path, request: &str) -> io::Result<String> {
     stream.set_read_timeout(Some(CONTROL_TIMEOUT))?;
     stream.set_write_timeout(Some(CONTROL_TIMEOUT))?;
     stream.write_all(request.as_bytes())?;
-    let mut reply = String::new();
-    // 답은 작다(세션마다 한 줄) — 그래도 끝없이 읽지는 않는다.
-    stream.take(1 << 20).read_to_string(&mut reply)?;
-    Ok(reply)
+    // 시간 제한은 답 전체에 건다 — 읽기 한 번마다 걸면 조금씩 흘려보내는 상대가 부르는 쪽(창 · 명령줄)을
+    // 얼마든지 붙잡는다. 답은 작다(세션마다 한 줄) — 그래도 끝없이 읽지는 않는다.
+    let deadline = std::time::Instant::now() + CONTROL_TIMEOUT;
+    let mut reply = Vec::new();
+    let mut chunk = [0u8; 4096];
+    while reply.len() < CONTROL_MAX_REPLY {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        // macOS는 상대가 이미 닫은 소켓에 제한을 다시 걸면 EINVAL을 낸다 — 그때는 읽기가 바로 돌아오므로
+        // (남은 답 또는 끝) 앞서 건 제한으로 충분하다.
+        let _ = stream.set_read_timeout(Some(left));
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => reply.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            // 읽기 제한이 다 된 것을 OS마다 다르게 알린다(WouldBlock · TimedOut) — 하나로 모은다.
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    reply.truncate(CONTROL_MAX_REPLY);
+    String::from_utf8(reply).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 /// Windows에서 묻기. 가짜 통로에 말려들지 않게 셋을 확인한다: 이름 파일이 우리가 지은 이름을 담고 있고 ·
@@ -918,6 +944,34 @@ mod tests {
             assert_eq!((d.uid(), f.mode() & 0o777), (f.uid(), 0o600));
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// 답을 조금씩 흘리며 끝내지 않는 상대에게 붙잡히지 않는다 — 시간 제한은 읽기 한 번이 아니라 답 전체에 걸린다.
+    /// (macOS 임시 폴더는 경로가 길어 소켓 이름 상한을 넘는다 — `/tmp` 아래 짧은 이름을 쓴다.)
+    #[cfg(unix)]
+    #[test]
+    fn control_ask_gives_up_on_a_dripping_peer() {
+        use std::io::Write as _;
+        let dir = Path::new("/tmp").join(format!("nlink-drip-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        create_private_dir(&dir).expect("dir");
+        let listener =
+            std::os::unix::net::UnixListener::bind(dir.join(CONTROL_SOCKET)).expect("bind");
+        std::thread::spawn(move || {
+            let Ok((mut peer, _)) = listener.accept() else {
+                return;
+            };
+            // 읽기 한 번의 제한보다 짧은 간격으로 계속 보낸다.
+            while peer.write_all(b"x").is_ok() {
+                std::thread::sleep(CONTROL_TIMEOUT / 6);
+            }
+        });
+        let asked = std::time::Instant::now();
+        let got = control_ask(&dir, "x\n");
+        let took = asked.elapsed();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(got.expect_err("gave up").kind(), io::ErrorKind::TimedOut);
+        assert!(took < CONTROL_TIMEOUT * 2, "{took:?}");
     }
 
     /// Windows 제어 통로 — 파이프로 묻고 답을 받는다 · 에이전트가 없으면(잠금이 풀려 있으면) 남은 이름
