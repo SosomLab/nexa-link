@@ -31,11 +31,15 @@ fail() { echo "★ MEASURE 실패: $*" | tee -a "${SUM}"; exit 1; }
 wait_for() { local n=$(( $1 * 10 )); shift; while [ "${n}" -gt 0 ]; do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; n=$((n-1)); done; return 1; }
 rss_kb() { ps -o rss= -p "$1" 2>/dev/null | tr -d ' '; }
 # 실제 점유 — OS가 이 프로세스 몫으로 치는 메모리. macOS의 ps RSS는 할당기가 "다시 써도 된다"고 돌려준
-# 쪽까지 세므로(반납해도 줄지 않는다) physical footprint를 읽는다. 그 밖의 OS는 RSS가 곧 그 값이다.
+# 쪽까지 세므로(반납해도 줄지 않는다) physical footprint를 읽는다. Linux의 RSS는 실행 파일 · libc의 파일
+# 쪽까지 세고(반납은 힙만 돌려준다) 값도 어림이라, 파일에 기대지 않는 쪽(smaps_rollup의 Anonymous)을 읽는다 —
+# 두 OS에서 같은 뜻("이 프로세스가 스스로 잡은 메모리")이 되게. 그 밖의 OS는 RSS로 대신한다.
 mem_kb() {
   if [ "$(uname -s)" = Darwin ] && command -v vmmap >/dev/null 2>&1; then
     vmmap --summary "$1" 2>/dev/null | awk '/^Physical footprint:/ { v=$3; u=substr(v,length(v)); n=substr(v,1,length(v)-1);
       if (u=="M") n*=1024; else if (u=="G") n*=1048576; printf "%d\n", n; exit }'
+  elif [ -r "/proc/$1/smaps_rollup" ]; then
+    awk '/^Anonymous:/ { print $2; exit }' "/proc/$1/smaps_rollup"
   else
     rss_kb "$1"
   fi
@@ -136,7 +140,7 @@ sleep 2
   echo "settled_connect_mem_kb=$(mem_kb "${CONNECT}")"
 } >> "${SUM}"
 kill "${CONNECT}" 2>/dev/null; wait "${CONNECT}" 2>/dev/null
-sleep 11
+sleep 13
 echo "released_expose_mem_kb=$(mem_kb "${EXPOSE}")" >> "${SUM}"
 # 무엇이 메모리를 붙들고 있는지(선택 · macOS) — NLINK_MEASURE_VMMAP=1이면 영역별 요약을 남긴다.
 if [ "${NLINK_MEASURE_VMMAP:-0}" = 1 ] && command -v vmmap >/dev/null 2>&1; then
