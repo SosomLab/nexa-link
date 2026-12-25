@@ -4,6 +4,7 @@
 
 ## 2026-12-25
 
+- 12-25 81차 — **유휴 반납: Linux에서는 듣고 Apple Silicon에서는 듣지 않는다**(DR-17 · `c6edbc0` · CI 러너에서 켬/끔 비교): Linux 3.3 → 1.8 MB(끄면 3.4 그대로) · macOS arm64는 켜나 끄나 5.4 MB로 예산 4 MB를 넘는다 · 원인 미확인 → T-54([journal §81](journal/2026-12-24.md)).
 - 12-25 80차 — **Linux 첫 측정**(T-28 · R-6 · `b1084c9` · CI 러너 1회): 실행 파일 5.37 MB(macOS보다 1.24 MB 크다 · 절반 넘게 스택 되감기 표) · 유휴 RSS 7.6 MB · 더해진 왕복 지연 p50 85µs · 조용해진 뒤의 값은 macOS와 재는 기준이 달라 견줄 수 없다(RSS 대 physical footprint) · 후속 = T-53([journal §80](journal/2026-12-24.md)).
 - 12-25 79차 — **실제 실행 파일 둘로 원인 안내를 보는 시험이 게이트에**(T-52 · `993f9e9`): 릴레이만 되는 망에서 `connect` · `proxy` · `expose` 양쪽의 `cause:` 줄 · `relay` 단계 24 → 33초 · CI에는 없다([journal §79](journal/2026-12-24.md)).
 - 12-25 78차 — **릴레이의 주소 발견 포트를 정할 수 있다**(T-44 둘째 · `5eaeeed`): `net.relay_quic_port` · 32번째 설정 키 · 다른 포트의 릴레이에서도 공인 주소를 묻는다 · `expose`가 릴레이에 붙기까지 3.04 → 0.24초 · `connect` · `proxy`는 빨라지지 않는다([journal §78](journal/2026-12-24.md)).
