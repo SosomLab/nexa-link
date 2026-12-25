@@ -167,16 +167,39 @@ fn main() -> ExitCode {
             }
         };
     }
+    let note = home.join(ERROR_NOTE);
     match window::run(
         home,
         args.frames,
         std::time::Duration::from_secs(args.hold_secs),
     ) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            // 지난번의 실패 쪽지는 이제 맞지 않는다.
+            let _ = std::fs::remove_file(&note);
+            ExitCode::SUCCESS
+        }
         Err(e) => {
             eprintln!("nexa-link-ui: {e}");
+            leave_note(&note, &e, cfg!(windows));
             ExitCode::from(1)
         }
+    }
+}
+
+/// 창을 띄우지 못한 까닭을 적어 두는 파일(설정 폴더 안 · 한 개 · 덮어쓴다).
+const ERROR_NOTE: &str = "nexa-link-ui-error.txt";
+
+/// 창을 띄우지 못한 까닭을 파일로 남긴다(`enabled`일 때만 — Windows).
+///
+/// Windows의 창 프로그램은 콘솔이 없어 표준 오류에 찍은 글이 버려진다 — 사용자는 "눌러도 안 뜬다"로만 겪는다.
+/// 다른 OS는 터미널이나 시스템 기록에 남으므로 파일을 만들지 않는다. 폴더가 없거나 쓸 수 없으면 조용히
+/// 넘어간다(폴더를 새로 만들지 않는다).
+fn leave_note(path: &Path, why: &str, enabled: bool) {
+    if enabled {
+        let _ = std::fs::write(
+            path,
+            format!("nexa-link-ui could not open its window: {why}\n"),
+        );
     }
 }
 
@@ -218,5 +241,31 @@ mod tests {
         assert!(parse(&["--hold-secs", "5"]).is_err());
         assert!(parse(&["--frames", "2", "--hold-secs", "301"]).is_err());
         assert!(parse(&["--frames", "2", "--hold-secs"]).is_err());
+    }
+
+    /// 실패 쪽지는 켠 OS에서만, 이미 있는 폴더에만 남긴다(폴더를 만들지 않는다).
+    #[test]
+    fn the_failure_note_is_written_only_where_enabled_and_only_into_an_existing_folder() {
+        // 시험 산출물은 target 아래에만 둔다.
+        let tmp = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui/tmp");
+        std::fs::create_dir_all(&tmp).expect("target tmp folder");
+        let folder = tmp.join(format!("note-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let note = folder.join(ERROR_NOTE);
+        leave_note(&note, "no font", true);
+        assert!(!folder.exists());
+        std::fs::create_dir_all(&folder).expect("test folder");
+        leave_note(&note, "no font", false);
+        assert!(!note.exists());
+        leave_note(&note, "no font", true);
+        assert_eq!(
+            std::fs::read_to_string(&note).expect("note"),
+            "nexa-link-ui could not open its window: no font\n"
+        );
+        leave_note(&note, "no display", true);
+        assert!(std::fs::read_to_string(&note)
+            .expect("note")
+            .ends_with("no display\n"));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }
