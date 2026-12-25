@@ -106,7 +106,7 @@ FAIL 단계 아래의 발췌는 로그에서 `error[` · `error:` · `FAILED` ·
 | 환경 | `CARGO_TERM_COLOR: always` · `RUSTFLAGS`를 두지 않는다(§1 정적 CRT) |
 
 - **시스템 서비스 실기**(`scripts/system-service-{linux,macos,windows}.sh` · 판정 줄 `★ SYSTEM-SERVICE OK`): CI의 각 OS 작업이 돌린다 — 관리자 권한으로 러너에 서비스를 실제 등록 · 기동 · 터널 왕복 · 정지한 뒤 치운다. 개인 PC에서 돌리지 않도록 `NLINK_CI_SYSTEM=1` 없이는 거절한다.
-- **측정**(12-25 · `b1084c9`): Linux · macOS 작업이 package 뒤에 `NLINK_MEASURE_NO_BUDGET=1 bash scripts/measure.sh`를 돌려 수치를 로그에 남긴다 — 예산은 판정하지 않는다(개발 PC 값) · 측정이 돌지 못하면 작업이 실패한다 · Windows는 아직 없다. 이어서 `mem.reclaim_idle_secs=0`으로 한 번 더 재 유휴 반납이 듣는지 견준다 · macOS는 상대가 끊은 뒤의 `vmmap` 영역 표도 남긴다. **macOS 러너의 메모리 줄은 참고만 한다** — 그 러너에서는 제품과 무관한 탐침(`scripts/lib/reclaim_probe.c`)이 전부 해제해도 줄지 않는다(12-25 · T-54 · [journal §84](journal/2026-12-24.md)) · 반납 효과는 실제 기기에서 본다. `*_mem_kb`는 macOS = physical footprint · Linux = `smaps_rollup`의 `Anonymous`(12-25 `c6edbc0` · 그 전은 RSS) · 그 밖 = RSS([journal §81](journal/2026-12-24.md)).
+- **측정**(12-25 · `b1084c9` · Windows는 `b165f8b`): 네 작업 모두 package 뒤에 `NLINK_MEASURE_NO_BUDGET=1 bash scripts/measure.sh`를 돌려 수치를 로그에 남긴다 — 예산은 판정하지 않는다(개발 PC 값) · 측정이 돌지 못하면 작업이 실패한다 · Windows는 Git Bash에서 돌고 프로세스 수치만 PowerShell로 읽는다. Linux · macOS는 이어서 `mem.reclaim_idle_secs=0`으로 한 번 더 재 유휴 반납이 듣는지 견준다 · macOS는 상대가 끊은 뒤의 `vmmap` 영역 표도 남긴다. **macOS 러너의 메모리 줄은 참고만 한다** — 그 러너에서는 제품과 무관한 탐침(`scripts/lib/reclaim_probe.c`)이 전부 해제해도 줄지 않는다(12-25 · T-54 · [journal §84](journal/2026-12-24.md)) · 반납 효과는 실제 기기에서 본다. `*_mem_kb`는 macOS = physical footprint · Linux = `smaps_rollup`의 `Anonymous`(12-25 `c6edbc0` · 그 전은 RSS) · Windows = 남과 나누지 않는 작업 집합(반납이 작업 집합을 비우므로 "조용해진 뒤" 값은 반납의 증거가 아니다) · 그 밖 = RSS — OS끼리 견주지 않는다([journal §81 · §85](journal/2026-12-24.md)).
 - 로컬 게이트 통과는 CI 통과가 아니다(도구 체인 판 차이 · 로컬 교차 분석은 `nlink-core` · `nlink-agent` · `nlink-plat`만 — 실행 파일 · 전송 어댑터는 CI가 본다) — push 뒤 CI 결과를 확인해 journal에 적는다([15 §4](15-dev-methodology.md)).
 - M0 시점 CI는 아직 한 번도 돌지 않았다(미커밋 · 첫 push 대기 — [TODO](TODO.md) T-07).
 
@@ -153,6 +153,7 @@ scripts/tmp-clean.sh --apply   # 실제로 지운다
 | 12-24 | 망 흉내(왕복 50ms) — 스트림 vs 데이터그램 · 10ms 간격 64바이트 | 손실 0%: 같음(중앙값 51.7 · 90분위 52.2ms) · 손실 1%: 스트림 90분위 65.9 · 99분위 115ms / 데이터그램 52.4 · 82ms · 손실 3%: 스트림 104.9 · 176ms / 데이터그램 52.3 · 68ms(왕복 6.6% 잃음) | [journal §18](journal/2026-12-24.md) |
 | 12-24 | 망 흉내(왕복 50ms · 50 Mbps) — 손실률별 처리량 · 창 크기 영향 | BBR(기본): 손실 0% 35 · 0.1% 23 · 0.3% 9 · 1% 4~5 Mbps / CUBIC: 0.1% 11 · 0.3% 6 · 1% 3 Mbps · 손실 1%에서 스트림 창 512 KiB · 1.25 MB · 4 MB 모두 4 Mbps(창은 원인이 아님) · 대량 전송 중 작은 왕복 초과분은 BBR 2~8ms · CUBIC 15~20ms | `NLINK_MEASURE_SETTINGS=… scripts/netem.sh --loss-pct 0.1\|0.3\|1 --mib 16` · [journal §31](journal/2026-12-24.md) |
 | 12-24 | 동시 세션 · 유휴 CPU(`scripts/measure.sh` 추가 항목 · 2회) | 연결 8개가 한 터널을 함께 쓸 때 더해지는 왕복 중앙값 104~110µs(직접 205~211 → 터널 315µs · 99분위 +31~36µs) · 터널이 이어진 채 유휴 10초 동안 양쪽 에이전트 CPU 0ms(10ms 눈금 미만 = 0.1% 미만) → 예산 `added_multi8_rtt_p50_us` 500 · `idle_connected_cpu_ms` 100 | `scripts/measure.sh` · [journal §32](journal/2026-12-24.md) |
+| 12-25 | 다섯 환경의 크기 · 메모리 · 지연(이 Mac · CI 러너 넷) | 실행 파일 3.32(macOS arm64) ~ 5.37 MB(Linux) · 유휴 `mem` 1.2~2.3 MB · 더해진 p50 64~315µs(러너는 흔들림이 크다) — 표와 지금 예산을 넘는 항목 | [journal §85](journal/2026-12-24.md) |
 
 ## 8. 측정 흐름 — `scripts/measure.sh` · `scripts/netem.sh`
 
