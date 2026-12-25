@@ -74,20 +74,21 @@ mod imp {
         ) -> i32;
     }
 
-    /// `HEAP_OPTIMIZE_RESOURCES_INFORMATION`(<heapapi.h>) — 판 번호 1 · 깃발 0.
+    /// `HEAP_OPTIMIZE_RESOURCES_INFORMATION`(<winnt.h>) — 판 번호 1 · 깃발 0.
     #[repr(C)]
     struct OptimizeResources {
         version: u32,
         flags: u32,
     }
-    /// `HeapOptimizeResources`(HEAP_INFORMATION_CLASS의 3) — 힙이 붙들고 있는 빈 메모리의 확정을 푼다.
+    /// `HeapOptimizeResources`(HEAP_INFORMATION_CLASS의 3) — 힙의 캐시를 정리하고 가능하면 빈 메모리의 확정을 푼다.
     const HEAP_OPTIMIZE_RESOURCES: u32 = 3;
 
     pub(super) fn release() -> Released {
         // SAFETY: 두 손잡이는 이 프로세스 자신의 것(닫을 필요 없는 가짜 손잡이)이고, 나머지 인자는 값이다.
         // HeapCompact = 빈 힙 구역을 합친다 · (최소, 최대) = (전부 1)은 작업 집합을 비우라는 문서화된 값이다.
-        // HeapSetInformation(NULL, HeapOptimizeResources) = 이 프로세스의 모든 힙에서 빈 메모리의 확정을 푼다
-        // (Windows 8.1부터 · 그 전 판에서는 실패를 돌려줄 뿐이다 — 결과는 보지 않는다). 넘기는 포인터는 이 함수의
+        // HeapSetInformation(NULL, HeapOptimizeResources) = 이 프로세스에서 LFH를 쓰는 모든 힙의 캐시를 정리하고
+        // 가능하면 확정을 푼다(Windows 8.1부터의 기능 — Rust의 Windows 대상은 10부터라 그 전 판은 대상 밖이다 ·
+        // 결과는 보지 않는다). 넘기는 포인터는 이 함수의
         // 지역 값이고 호출이 끝날 때까지 살아 있으며, 크기는 그 구조체의 것이다. 작업 집합만 비워서는 잡아 둔
         // 메모리(private bytes)가 줄지 않았다(CI 러너 실측 · docs/journal/2026-12-26.md).
         let info = OptimizeResources {
