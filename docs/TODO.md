@@ -87,7 +87,7 @@
 | T-51 | P2 | 소 | — | 릴리스 실행 파일에 빌드한 PC의 경로(계정 이름)를 남기지 않는다 — `scripts/release-build.sh`(경로 바꾸기 + 빌드 뒤 검사) | ✅ 12-25 `31398d4`([journal §73](journal/2026-12-24.md)) |
 | T-52 | P2 | 소 | T-43 | **실행 파일 둘 + 평문 loopback 릴레이** 실험([journal §75](journal/2026-12-24.md))을 게이트에 — 단위 시험이 못 본 결함 둘을 잡았던 실험 | ✅ 12-25 `993f9e9`([journal §79](journal/2026-12-24.md)) · 게이트 full의 `relay` 단계 · CI에는 없다 |
 | T-53 | P2 | 중 | T-28 | **Linux의 크기 · 상주 조사**([journal §80](journal/2026-12-24.md)) — ① 실행 파일이 이 PC의 것보다 1.24 MB 크다: 되감기 표(+676 KB) · 재배치 표(+196 KB)를 줄일 수 있는지 ② 유휴 RSS ③ 조용해진 뒤 유휴로 돌아오는지 · 그 뒤 OS별 예산 | 🚧 12-25 ② ③ 끝(`c6edbc0` · RSS 가운데 약 6 MB는 파일 쪽 · 반납은 듣는다 · [journal §81](journal/2026-12-24.md)) · 남은 것 = ① · OS별 예산 |
-| T-54 | P1 | 중 | T-53 | **Apple Silicon에서 유휴 반납이 듣지 않는다**(DR-17 · [journal §81](journal/2026-12-24.md)) — `mem.reclaim_idle_secs`를 켜나 끄나 부하 뒤 5.4 MB 그대로(예산 4 MB 초과). `vmmap` 영역별 요약과 반납 호출이 돌려준 바이트 수로 원인을 가린다 · 이 PC는 Intel이라 CI 러너나 실제 기기가 필요 | ☐ |
+| T-54 | P1 | 중 | T-53 | **Apple Silicon에서 유휴 반납이 듣지 않는다**(DR-17 · [journal §81](journal/2026-12-24.md)) — `mem.reclaim_idle_secs`를 켜나 끄나 부하 뒤 5.0~5.8 MB 그대로(예산 4 MB 초과) · 이 PC는 Intel이라 CI 러너나 실제 기기가 필요 | 🚧 12-25 영역 표(`7f9df61`) · Rosetta 비교(`c5942c9`) — 누수 아님 · `MALLOC_SMALL`의 빈 자리가 남는다 · 원인은 못 가림([journal §82](journal/2026-12-24.md)) · 남은 것 = 반납 호출의 반환값(작은 시험 프로그램을 러너에서) · 실제 기기 |
 
 ## 실측
 
