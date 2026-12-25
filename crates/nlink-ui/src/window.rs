@@ -26,10 +26,19 @@ const REFRESH: Duration = Duration::from_secs(2);
 /// 다른 스레드가 화면 스레드에 넘기는 것.
 #[derive(Debug)]
 pub(crate) enum Msg {
-    /// 새로 물은 상태.
-    Model(Model),
+    /// 새로 물은 상태와, 묻기 시작할 때의 차례(`Epoch`).
+    Model(u64, Model),
     /// 버튼이 시킨 일의 결과(버튼 글 · 결과).
     Done(&'static str, Result<String, String>),
+}
+
+/// 상태를 물은 차례. 버튼이 시킨 일이 끝날 때마다 하나 오른다 — 그 전에 묻기 시작한 답은 일이 반영되기
+/// 전의 모습일 수 있으므로 화면에 올리지 않는다(늦게 온 옛 답이 방금 뺀 줄을 잠깐 되살리지 않게).
+type Epoch = std::sync::Arc<std::sync::atomic::AtomicU64>;
+
+/// 이 답을 화면에 올려도 되는가 — 지금까지 올린 것보다 앞선 차례에 물은 답은 버린다.
+fn fresh(shown: u64, asked: u64) -> bool {
+    asked >= shown
 }
 
 /// 화면에 올릴 줄 = (있으면) 마지막으로 시킨 일의 결과 + 상태의 줄. 결과를 맨 위에 둔다 — 목록이 창보다
@@ -58,6 +67,9 @@ struct App {
     scale: f32,
     home: PathBuf,
     proxy: EventLoopProxy<Msg>,
+    /// 상태를 묻는 차례(스레드와 나눠 쓴다) · 화면에 올린 답의 차례.
+    epoch: Epoch,
+    shown: u64,
     model: Model,
     /// 마지막으로 시킨 일의 결과.
     notice: Option<Row>,
@@ -120,7 +132,9 @@ impl ApplicationHandler<Msg> for App {
 
     fn user_event(&mut self, _el: &ActiveEventLoop, msg: Msg) {
         match msg {
-            Msg::Model(model) => {
+            Msg::Model(asked, _) if !fresh(self.shown, asked) => {}
+            Msg::Model(asked, model) => {
+                self.shown = asked;
                 self.model = model;
                 if !self.loaded {
                     self.loaded = true;
@@ -287,10 +301,13 @@ impl App {
     /// 동작을 따로 도는 스레드에서 시키고, 결과와 그 뒤의 상태를 화면 스레드로 넘긴다.
     fn start(&self, action: Action) {
         let (home, proxy) = (self.home.clone(), self.proxy.clone());
+        let epoch = Epoch::clone(&self.epoch);
         std::thread::spawn(move || {
             let result = crate::act(&home, &action);
+            // 일이 끝났다 — 이보다 먼저 묻기 시작한 답은 이제 옛 모습이다.
+            let asked = epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             let _ = proxy.send_event(Msg::Done(action.label(), result));
-            let _ = proxy.send_event(Msg::Model(crate::load(&home)));
+            let _ = proxy.send_event(Msg::Model(asked, crate::load(&home)));
         });
     }
 
@@ -327,10 +344,11 @@ impl App {
 }
 
 /// 상태를 주기적으로 물어 창에 넘긴다(첫 물음은 바로). 창이 닫혀 받는 쪽이 사라지면 끝난다.
-fn refresher(home: PathBuf, proxy: EventLoopProxy<Msg>) {
+fn refresher(home: PathBuf, proxy: EventLoopProxy<Msg>, epoch: Epoch) {
     std::thread::spawn(move || loop {
+        let asked = epoch.load(std::sync::atomic::Ordering::SeqCst);
         let model = crate::load(&home);
-        if proxy.send_event(Msg::Model(model)).is_err() {
+        if proxy.send_event(Msg::Model(asked, model)).is_err() {
             break;
         }
         std::thread::sleep(REFRESH);
@@ -353,6 +371,7 @@ pub(crate) fn run(home: PathBuf, frames: Option<u32>, hold: Duration) -> Result<
         home: home.clone(),
         agent: Agent::Loading,
     };
+    let epoch = Epoch::default();
     let mut app = App {
         window: None,
         surface: None,
@@ -362,6 +381,8 @@ pub(crate) fn run(home: PathBuf, frames: Option<u32>, hold: Duration) -> Result<
         scale: 1.0,
         home: home.clone(),
         proxy: el.create_proxy(),
+        epoch: Epoch::clone(&epoch),
+        shown: 0,
         rows: compose(&model, None),
         model,
         notice: None,
@@ -374,7 +395,7 @@ pub(crate) fn run(home: PathBuf, frames: Option<u32>, hold: Duration) -> Result<
         hold_until: None,
         error: None,
     };
-    refresher(home, el.create_proxy());
+    refresher(home, el.create_proxy(), epoch);
     el.run_app(&mut app)
         .map_err(|e| format!("the window system stopped: {e}"))?;
     app.error.map_or(Ok(()), Err)
@@ -383,6 +404,14 @@ pub(crate) fn run(home: PathBuf, frames: Option<u32>, hold: Duration) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 일이 끝나기 전에 묻기 시작한 답은 늦게 와도 화면에 오르지 않는다 · 같은 차례의 답은 계속 오른다.
+    #[test]
+    fn answers_asked_before_the_last_action_are_dropped() {
+        assert!(fresh(0, 0));
+        assert!(fresh(1, 1) && fresh(1, 2));
+        assert!(!fresh(1, 0) && !fresh(3, 2));
+    }
 
     #[test]
     fn the_result_of_the_last_action_is_shown_above_the_status() {
