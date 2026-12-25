@@ -13,7 +13,21 @@
 set -u
 cd "$(dirname "$0")/.."
 if [ -x "${HOME}/.cargo/bin/rustup" ]; then PATH="${HOME}/.cargo/bin:${PATH}"; export PATH; fi
-command -v python3 >/dev/null 2>&1 || { echo "SKIP: python3 not found"; exit 99; }
+# Windows(Git Bash)에는 python3이라는 이름이 없을 수 있다 — python으로 대신한다.
+if ! command -v python3 >/dev/null 2>&1; then
+  if command -v python >/dev/null 2>&1; then python3() { python "$@"; }; else echo "SKIP: python3 not found"; exit 99; fi
+fi
+# Windows인가(Git Bash · MSYS). 프로세스 수치는 PowerShell로 읽는다 — `$!`는 MSYS 번호라 Windows 번호로 바꾼다.
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WIN=1 ;; *) WIN=0 ;; esac
+# win_proc <pid> <항목>: ws = 작업 집합 · private = 남과 나누지 않는 작업 집합(파일 쪽 제외) · cpu = CPU 시간(ms).
+win_proc() {
+  local wp; wp="$(cat "/proc/$1/winpid" 2>/dev/null)" || return 1
+  case "$2" in
+    ws) powershell -NoProfile -Command "[int]((Get-Process -Id ${wp}).WorkingSet64 / 1KB)" ;;
+    private) powershell -NoProfile -Command "[int]((Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter 'IDProcess=${wp}').WorkingSetPrivate / 1KB)" ;;
+    cpu) powershell -NoProfile -Command "[int]((Get-Process -Id ${wp}).TotalProcessorTime.TotalMilliseconds)" ;;
+  esac 2>/dev/null | tr -d '\r '
+}
 
 BENCH_ARGS=("$@")
 OUT="$(pwd)/target/measure/$(date +%Y%m%d-%H%M%S)-$$"
@@ -29,13 +43,16 @@ cleanup() {
 trap cleanup EXIT
 fail() { echo "★ MEASURE 실패: $*" | tee -a "${SUM}"; exit 1; }
 wait_for() { local n=$(( $1 * 10 )); shift; while [ "${n}" -gt 0 ]; do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; n=$((n-1)); done; return 1; }
-rss_kb() { ps -o rss= -p "$1" 2>/dev/null | tr -d ' '; }
+rss_kb() { if [ "${WIN}" = 1 ]; then win_proc "$1" ws; else ps -o rss= -p "$1" 2>/dev/null | tr -d ' '; fi; }
 # 실제 점유 — OS가 이 프로세스 몫으로 치는 메모리. macOS의 ps RSS는 할당기가 "다시 써도 된다"고 돌려준
 # 쪽까지 세므로(반납해도 줄지 않는다) physical footprint를 읽는다. Linux의 RSS는 실행 파일 · libc의 파일
 # 쪽까지 세고(반납은 힙만 돌려준다) 값도 어림이라, 파일에 기대지 않는 쪽(smaps_rollup의 Anonymous)을 읽는다 —
-# 두 OS에서 같은 뜻("이 프로세스가 스스로 잡은 메모리")이 되게. 그 밖의 OS는 RSS로 대신한다.
+# 두 OS에서 같은 뜻("이 프로세스가 스스로 잡은 메모리")이 되게. Windows는 같은 뜻으로 남과 나누지 않는
+# 작업 집합을 읽는다. 그 밖의 OS는 RSS로 대신한다.
 mem_kb() {
-  if [ "$(uname -s)" = Darwin ] && command -v vmmap >/dev/null 2>&1; then
+  if [ "${WIN}" = 1 ]; then
+    win_proc "$1" private
+  elif [ "$(uname -s)" = Darwin ] && command -v vmmap >/dev/null 2>&1; then
     vmmap --summary "$1" 2>/dev/null | awk '/^Physical footprint:/ { v=$3; u=substr(v,length(v)); n=substr(v,1,length(v)-1);
       if (u=="M") n*=1024; else if (u=="G") n*=1048576; printf "%d\n", n; exit }'
   elif [ -r "/proc/$1/smaps_rollup" ]; then
@@ -44,10 +61,11 @@ mem_kb() {
     rss_kb "$1"
   fi
 }
-cpu_time() { ps -o time= -p "$1" 2>/dev/null | tr -d ' '; }
+cpu_time() { if [ "${WIN}" = 1 ]; then echo "$(win_proc "$1" cpu)ms"; else ps -o time= -p "$1" 2>/dev/null | tr -d ' '; fi; }
 # 프로세스가 지금까지 쓴 CPU 시간(밀리초). Linux는 /proc(10ms 눈금), 그 밖은 ps의 [시:]분:초.백분초.
 cpu_ms() {
-  if [ -r "/proc/$1/stat" ]; then awk '{ print ($14 + $15) * 10 }' "/proc/$1/stat"
+  if [ "${WIN}" = 1 ]; then win_proc "$1" cpu
+  elif [ -r "/proc/$1/stat" ]; then awk '{ print ($14 + $15) * 10 }' "/proc/$1/stat"
   else ps -o time= -p "$1" 2>/dev/null | awk -F: '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; printf "%d\n", s * 1000 }'
   fi
 }
@@ -59,6 +77,7 @@ else
   bash scripts/release-build.sh -q || fail "release build"
   BIN="$(pwd)/target/release/nexa-link"
 fi
+if [ -f "${BIN}.exe" ]; then BIN="${BIN}.exe"; fi
 unset NLINK_HOME
 {
   echo "# measure  commit=$(git rev-parse --short HEAD 2>/dev/null)  $(uname -sm)  $(date '+%Y-%m-%d %H:%M')"

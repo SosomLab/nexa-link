@@ -80,8 +80,7 @@ jobs:
           NLINK_CI_SYSTEM=1 NLINK_PKG="$PKG" bash scripts/system-service-windows.sh
           bash packaging/portable/build-portable.sh
       # 측정(R-6 · DR-3): 이 OS에서의 상주 메모리 · 크기 · 추가 지연을 로그에 남긴다. 예산은 개발 PC(macOS)
-      # 수치로 잡은 잠정값이라 러너에서는 판정하지 않는다 — 흐름이 도는지와 수치만 본다. Windows는
-      # 측정 스크립트가 쓰는 `ps -o rss`가 없어 아직 재지 않는다.
+      # 수치로 잡은 잠정값이라 러너에서는 판정하지 않는다 — 흐름이 도는지와 수치만 본다.
       - name: measure (linux · macos)
         if: runner.os == 'Linux' || runner.os == 'macOS'
         run: |
@@ -96,6 +95,11 @@ jobs:
           # 유휴 반납을 끈 것과 견준다(DR-17 — 반납이 이 OS에서 실제로 줄이는가). 메모리 줄만 남긴다.
           NLINK_MEASURE_NO_BUDGET=1 NLINK_MEASURE_SETTINGS="mem.reclaim_idle_secs=0" bash scripts/measure.sh > no-reclaim.log 2>&1 || { cat no-reclaim.log; exit 1; }
           echo "# without reclaim (mem.reclaim_idle_secs=0)"; grep -E '_kb=|^settings=|★' no-reclaim.log
+      # Windows 측정(T-28): 같은 흐름을 Git Bash로 — 프로세스 수치는 PowerShell로 읽는다.
+      - name: measure (windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: NLINK_MEASURE_NO_BUDGET=1 bash scripts/measure.sh
       - name: upload packages
         uses: actions/upload-artifact@v4
         with:
