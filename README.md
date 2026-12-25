@@ -23,6 +23,7 @@ Not there yet:
 - No public relay server. Peers on the same LAN (or with a reachable address) connect with `--addr`; to meet through a relay you give its URL with `--relay <url>`. Running a real relay and measuring two PCs behind different NATs has not been done yet.
 - Not yet tried with the real Remote Desktop and Screen Sharing apps. SSH is.
 - With a relay configured, UDP is off by default (`udp.direct_guard=strict`), so RDP and Screen Sharing fall back to TCP there.
+- A relay gives one device ID one seat. If you run `connect` or `proxy` from the same settings folder as a running `expose` while a relay is set, other devices may not find that `expose` through the relay until you stop (a warning is printed). Use a separate `--home` for outgoing connections; it has its own device ID, which the other side must allow.
 - Measurements so far are on one PC (loopback and a simulated network), not on real networks.
 
 Targets Windows, macOS and Linux. Development and measurements are on macOS; CI also builds and tests on Windows and Linux.
