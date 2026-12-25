@@ -30,6 +30,16 @@ fn dump(home: &str) -> String {
     String::from_utf8(out.stdout).expect("utf-8")
 }
 
+fn press(home: &str, nth: &str) -> String {
+    let out = Command::new(UI)
+        .args(["--press", nth, "--home", home])
+        .env_remove("NLINK_HOME")
+        .output()
+        .expect("run nexa-link-ui");
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).expect("utf-8")
+}
+
 #[test]
 #[ignore = "needs NLINK_BIN (scripts/gate.sh runs it)"]
 fn the_dump_follows_the_real_agent_through_the_control_channel() {
@@ -98,9 +108,43 @@ fn the_dump_follows_the_real_agent_through_the_control_channel() {
     assert!(running.contains("# Allowed devices (1)\n"), "{running}");
     assert!(running.contains(&id), "{running}");
 
-    // 끝낸 뒤 — 다시 "떠 있지 않다".
+    // 버튼이 하는 일을 창 없이 — 2번(허용 거두기) 뒤에는 목록이 비고, 1번(끝내기) 뒤에는 에이전트가 끝난다.
+    assert!(running.contains("[1 Stop]\n"), "{running}");
+    assert!(
+        running.contains(&format!("  ssh  {id}  [2 Revoke]\n")),
+        "{running}"
+    );
+    assert_eq!(press(&home_text, "2"), "Revoke: revoked\n");
+    let revoked = dump(&home_text);
+    assert!(revoked.contains("# Allowed devices (0)\n"), "{revoked}");
+    assert!(!revoked.contains("Revoke"), "{revoked}");
+    assert_eq!(run(&["allowed", "--home", &home_text]), "");
+    assert_eq!(press(&home_text, "1"), "Stop: the agent is stopping\n");
+    let mut agent = agent;
+    let until = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = agent.0.try_wait().expect("wait for expose") {
+            break Some(status);
+        }
+        if Instant::now() > until {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(
+        status.is_some_and(|s| s.success()),
+        "expose did not stop cleanly: {status:?}"
+    );
+
+    // 끝난 뒤 — 다시 "떠 있지 않다" · 누를 버튼도 없다.
     drop(agent);
     let after = dump(&home_text);
     assert!(after.contains("! not running\n"), "{after}");
+    let none = Command::new(UI)
+        .args(["--press", "1", "--home", &home_text])
+        .env_remove("NLINK_HOME")
+        .output()
+        .expect("run nexa-link-ui");
+    assert_eq!(none.status.code(), Some(1), "{none:?}");
     let _ = std::fs::remove_dir_all(&home);
 }

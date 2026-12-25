@@ -1,25 +1,54 @@
-//! 창 껍질 — winit 창 + softbuffer 버퍼에 `view::paint`를 올린다. 상태는 따로 도는 스레드가 제어 통로에
-//! 물어 가져와 이벤트로 넘긴다(제어 통로 호출은 기다림이 있어 화면 스레드에서 부르지 않는다).
+//! 창 껍질 — winit 창 + softbuffer 버퍼에 `view::paint`를 올리고, 마우스 입력을 `view::Controls`에 넘긴다.
+//! 제어 통로 호출(상태 묻기 · 버튼의 요청)은 기다림이 있어 화면 스레드에서 부르지 않는다 — 따로 도는
+//! 스레드가 하고 결과를 이벤트로 넘긴다.
 
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+use nexa_ctl::event::InputEvent;
 use nexa_ctl::raster::RasterCtx;
 use nexa_ctl::theme::Theme;
 use nexa_gfx::{Font, Surface};
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
-use crate::model::{Agent, Model, Tone};
+use crate::model::{Action, Agent, Model, Row, Tone};
 use crate::view;
 
 /// 상태를 다시 묻는 간격. 창이 떠 있는 동안에만 돈다.
 const REFRESH: Duration = Duration::from_secs(2);
+
+/// 다른 스레드가 화면 스레드에 넘기는 것.
+#[derive(Debug)]
+pub(crate) enum Msg {
+    /// 새로 물은 상태.
+    Model(Model),
+    /// 버튼이 시킨 일의 결과(버튼 글 · 결과).
+    Done(&'static str, Result<String, String>),
+}
+
+/// 화면에 올릴 줄 = 상태의 줄 + (있으면) 마지막으로 시킨 일의 결과.
+fn compose(model: &Model, notice: Option<&Row>) -> Vec<Row> {
+    let mut rows = model.rows();
+    if let Some(notice) = notice {
+        rows.push(Row::new(Tone::Head, "Last action"));
+        rows.push(notice.clone());
+    }
+    rows
+}
+
+/// 시킨 일의 결과를 한 줄로.
+fn notice(label: &str, result: Result<String, String>) -> Row {
+    match result {
+        Ok(what) => Row::new(Tone::Good, format!("{label}: {what}")),
+        Err(why) => Row::new(Tone::Bad, format!("{label}: {why}")),
+    }
+}
 
 struct App {
     window: Option<Rc<Window>>,
@@ -29,8 +58,16 @@ struct App {
     font: Font,
     theme: Theme,
     scale: f32,
+    home: PathBuf,
+    proxy: EventLoopProxy<Msg>,
+    model: Model,
+    /// 마지막으로 시킨 일의 결과.
+    notice: Option<Row>,
     /// 지금 화면에 올라 있는 줄. 새 상태가 와도 이 줄들이 같으면 다시 그리지 않는다.
-    lines: Vec<(Tone, String)>,
+    rows: Vec<Row>,
+    controls: view::Controls,
+    /// 마우스 자리(창 안 · 픽셀).
+    cursor: (i32, i32),
     /// 창을 띄우거나 그릴 면을 얻지 못한 까닭 — 있으면 `run`이 실패로 끝난다(빈 창 · 종료 코드 0으로 남지 않게).
     error: Option<String>,
 }
@@ -38,20 +75,20 @@ struct App {
 impl std::fmt::Debug for App {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("App")
-            .field("lines", &self.lines)
+            .field("rows", &self.rows)
             .field("error", &self.error)
             .finish_non_exhaustive()
     }
 }
 
-impl ApplicationHandler<Model> for App {
+impl ApplicationHandler<Msg> for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
         }
         let attrs = Window::default_attributes()
             .with_title(view::TITLE)
-            .with_inner_size(winit::dpi::LogicalSize::new(520.0, 560.0));
+            .with_inner_size(winit::dpi::LogicalSize::new(640.0, 560.0));
         let win = match el.create_window(attrs) {
             Ok(win) => win,
             Err(e) => return self.fail(el, format!("cannot open a window: {e}")),
@@ -74,12 +111,17 @@ impl ApplicationHandler<Model> for App {
         self.request_redraw();
     }
 
-    fn user_event(&mut self, _el: &ActiveEventLoop, model: Model) {
+    fn user_event(&mut self, _el: &ActiveEventLoop, msg: Msg) {
+        match msg {
+            Msg::Model(model) => self.model = model,
+            Msg::Done(label, result) => self.notice = Some(notice(label, result)),
+        }
         // 화면에 오를 줄이 같으면 다시 그리지 않는다(유휴에는 아무 일도 하지 않게). 모델째 견주면 켜진 시간이
-        // 초 단위로 달라 늘 다르다 — 줄에는 분 단위로만 오른다.
-        let lines = model.lines();
-        if self.lines != lines {
-            self.lines = lines;
+        // 초 단위로 달라 늘 다르다 — 줄에는 초를 싣지 않는다(`model::duration`).
+        let rows = compose(&self.model, self.notice.as_ref());
+        if self.rows != rows {
+            self.controls.sync(&rows);
+            self.rows = rows;
             self.request_redraw();
         }
     }
@@ -98,7 +140,34 @@ impl ApplicationHandler<Model> for App {
                 if event.state == ElementState::Pressed
                     && event.logical_key == Key::Named(NamedKey::Escape) =>
             {
-                el.exit();
+                // 확인을 기다리는 버튼이 있으면 그것부터 물린다 · 없으면 창을 닫는다.
+                if self.controls.disarm() {
+                    self.request_redraw();
+                } else {
+                    el.exit();
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    self.cursor = (position.x as i32, position.y as i32);
+                }
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let (x, y) = self.cursor;
+                self.input(&match state {
+                    ElementState::Pressed => InputEvent::MouseDown {
+                        x,
+                        y,
+                        shift: false,
+                        primary: false,
+                    },
+                    ElementState::Released => InputEvent::MouseUp { x, y },
+                });
             }
             // 크기가 바뀌면 버퍼가 새로 잡힌다 — OS가 다시 그리라고 하지 않는 곳에서도 그린다.
             WindowEvent::Resized(_) => self.request_redraw(),
@@ -121,6 +190,27 @@ impl App {
         }
     }
 
+    /// 마우스 입력을 버튼에 넘기고, 확인까지 끝난 동작이 있으면 시킨다.
+    fn input(&mut self, ev: &InputEvent) {
+        let (redraw, fire) = self.controls.on_event(ev);
+        if redraw {
+            self.request_redraw();
+        }
+        if let Some(action) = fire {
+            self.start(action);
+        }
+    }
+
+    /// 동작을 따로 도는 스레드에서 시키고, 결과와 그 뒤의 상태를 화면 스레드로 넘긴다.
+    fn start(&self, action: Action) {
+        let (home, proxy) = (self.home.clone(), self.proxy.clone());
+        std::thread::spawn(move || {
+            let result = crate::act(&home, &action);
+            let _ = proxy.send_event(Msg::Done(action.label(), result));
+            let _ = proxy.send_event(Msg::Model(crate::load(&home)));
+        });
+    }
+
     fn paint(&mut self) {
         let (Some(win), Some(surface)) = (self.window.clone(), self.surface.as_mut()) else {
             return;
@@ -141,7 +231,8 @@ impl App {
             view::paint(
                 &mut dc,
                 &self.theme,
-                &self.lines,
+                &self.rows,
+                &mut self.controls,
                 i32::try_from(size.width).unwrap_or(i32::MAX),
                 i32::try_from(size.height).unwrap_or(i32::MAX),
                 self.scale,
@@ -152,10 +243,10 @@ impl App {
 }
 
 /// 상태를 주기적으로 물어 창에 넘긴다(첫 물음은 바로). 창이 닫혀 받는 쪽이 사라지면 끝난다.
-fn refresher(home: PathBuf, proxy: EventLoopProxy<Model>) {
+fn refresher(home: PathBuf, proxy: EventLoopProxy<Msg>) {
     std::thread::spawn(move || loop {
         let model = crate::load(&home);
-        if proxy.send_event(model).is_err() {
+        if proxy.send_event(Msg::Model(model)).is_err() {
             break;
         }
         std::thread::sleep(REFRESH);
@@ -167,11 +258,16 @@ pub(crate) fn run(home: PathBuf) -> Result<(), String> {
     let found = nexa_font::system_ui_font().ok_or("cannot find a system font to draw text with")?;
     let font = Font::from_static(found.data, found.index)
         .map_err(|e| format!("cannot load the system font {}: {e:?}", found.name))?;
-    let el = EventLoop::<Model>::with_user_event()
+    let el = EventLoop::<Msg>::with_user_event()
         .build()
         .map_err(|e| format!("cannot start the window system: {e}"))?;
     // 기다리는 동안에는 깨어나지 않는다(이벤트가 올 때만).
     el.set_control_flow(ControlFlow::Wait);
+    // 첫 물음도 화면 스레드에서 하지 않는다(답이 늦으면 창이 그만큼 늦게 뜬다).
+    let model = Model {
+        home: home.clone(),
+        agent: Agent::Loading,
+    };
     let mut app = App {
         window: None,
         surface: None,
@@ -179,16 +275,42 @@ pub(crate) fn run(home: PathBuf) -> Result<(), String> {
         font,
         theme: Theme::dark(),
         scale: 1.0,
-        // 첫 물음도 화면 스레드에서 하지 않는다(답이 늦으면 창이 그만큼 늦게 뜬다).
-        lines: Model {
-            home: home.clone(),
-            agent: Agent::Loading,
-        }
-        .lines(),
+        home: home.clone(),
+        proxy: el.create_proxy(),
+        rows: compose(&model, None),
+        model,
+        notice: None,
+        controls: view::Controls::default(),
+        cursor: (0, 0),
         error: None,
     };
     refresher(home, el.create_proxy());
     el.run_app(&mut app)
         .map_err(|e| format!("the window system stopped: {e}"))?;
     app.error.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_result_of_the_last_action_is_shown_under_the_status() {
+        let model = Model {
+            home: "/home".into(),
+            agent: Agent::Loading,
+        };
+        assert_eq!(compose(&model, None), model.rows());
+        let done = notice("Stop", Ok("the agent is stopping".to_owned()));
+        let rows = compose(&model, Some(&done));
+        assert_eq!(rows.len(), model.rows().len() + 2);
+        assert_eq!(rows[rows.len() - 2], Row::new(Tone::Head, "Last action"));
+        assert_eq!(
+            rows[rows.len() - 1],
+            Row::new(Tone::Good, "Stop: the agent is stopping")
+        );
+        let failed = notice("Revoke", Err("could not reach the agent: gone".to_owned()));
+        assert_eq!(failed.tone, Tone::Bad);
+        assert_eq!(failed.text, "Revoke: could not reach the agent: gone");
+    }
 }

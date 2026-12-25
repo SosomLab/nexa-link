@@ -1,10 +1,12 @@
 //! `nexa-link-ui` — Nexa Link의 창(M8 첫 조각 · DR-8 · DR-9 · DR-18).
 //!
 //! 에이전트(`nexa-link expose`)의 **제어 통로로만** 동작한다: 터널 내부를 모르고, 명령줄 `status` ·
-//! `allowed`가 보여 주는 것과 같은 정보를 창에 그린다. 창에만 있는 기능은 없다.
+//! `allowed`가 보여 주는 것과 같은 정보를 창에 그리고, 버튼은 명령줄 `stop` · `revoke`와 같은 요청을 보낸다.
+//! 창에만 있는 기능은 없다.
 //!
 //!   nexa-link-ui [--home <dir> | --system]     창을 띄운다
 //!   nexa-link-ui --dump [--home <dir> | --system]   창 없이 같은 내용을 글로 찍고 끝난다(시험 · 스크립트용)
+//!   nexa-link-ui --press <n> [--home <dir> | --system]   창 없이 덤프의 n번째 버튼이 하는 일을 한다(시험용)
 // Windows에서 까만 콘솔 창을 함께 띄우지 않는다(표준 출력을 다른 곳으로 돌리면 `--dump`는 그대로 찍힌다).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -17,9 +19,11 @@ use std::process::ExitCode;
 
 use nlink_plat::{home, platform};
 
-const USAGE: &str = "usage: nexa-link-ui [--dump] [--home <dir> | --system]
+const USAGE: &str = "usage: nexa-link-ui [--dump | --press <n>] [--home <dir> | --system]
 
   --dump         print what the window would show and exit (no window)
+  --press <n>    do what button <n> of the dump does and exit (no window,
+                 no confirmation; the dump marks buttons as '[<n> <label>]')
   --home <dir>   settings folder of the agent to watch
                  (default: NLINK_HOME, then a 'nexa-link-data' folder beside
                  this program, then the per-user folder)
@@ -30,6 +34,7 @@ const USAGE: &str = "usage: nexa-link-ui [--dump] [--home <dir> | --system]
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Args {
     dump: bool,
+    press: Option<usize>,
     home: Option<String>,
     system: bool,
 }
@@ -41,12 +46,24 @@ fn parse(args: &[&str]) -> Result<Args, String> {
         match *arg {
             "--dump" => out.dump = true,
             "--system" => out.system = true,
+            "--press" => {
+                let nth = it.next().ok_or("--press needs a button number")?;
+                let nth: usize = nth
+                    .parse()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| format!("'{nth}' is not a button number (1 or more)"))?;
+                out.press = Some(nth);
+            }
             "--home" => {
                 let dir = it.next().ok_or("--home needs a folder")?;
                 out.home = Some((*dir).to_owned());
             }
             other => return Err(format!("unknown argument '{other}'")),
         }
+    }
+    if out.dump && out.press.is_some() {
+        return Err("--dump and --press cannot be used together".to_owned());
     }
     if out.system && out.home.is_some() {
         return Err("--home and --system cannot be used together".to_owned());
@@ -74,6 +91,22 @@ fn load(home: &Path) -> model::Model {
     model::Model::load(home, |request| platform::control_ask(home, request))
 }
 
+/// 버튼이 시킨 일을 제어 통로로 보낸다.
+fn act(home: &Path, action: &model::Action) -> Result<String, String> {
+    action.perform(|request| platform::control_ask(home, request))
+}
+
+/// 덤프의 `nth`번째 버튼이 하는 일을 한다(창 없이 — 확인 단계도 없다).
+fn press(home: &Path, nth: usize) -> Result<String, String> {
+    let action = load(home)
+        .rows()
+        .into_iter()
+        .filter_map(|row| row.action)
+        .nth(nth - 1)
+        .ok_or_else(|| format!("there is no button {nth} (see --dump)"))?;
+    act(home, &action).map(|what| format!("{}: {what}", action.label()))
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -99,6 +132,18 @@ fn main() -> ExitCode {
         print!("{}", load(&home).dump());
         return ExitCode::SUCCESS;
     }
+    if let Some(nth) = args.press {
+        return match press(&home, nth) {
+            Ok(what) => {
+                println!("{what}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("nexa-link-ui: {e}");
+                ExitCode::from(1)
+            }
+        };
+    }
     match window::run(home) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -119,6 +164,7 @@ mod tests {
             parse(&["--dump", "--home", "/x"]),
             Ok(Args {
                 dump: true,
+                press: None,
                 home: Some("/x".to_owned()),
                 system: false
             })
@@ -126,5 +172,10 @@ mod tests {
         assert!(parse(&["--home"]).is_err());
         assert!(parse(&["--home", "/x", "--system"]).is_err());
         assert!(parse(&["--nope"]).is_err());
+        assert_eq!(parse(&["--press", "2"]).map(|a| a.press), Ok(Some(2)));
+        assert!(parse(&["--press"]).is_err());
+        assert!(parse(&["--press", "0"]).is_err());
+        assert!(parse(&["--press", "x"]).is_err());
+        assert!(parse(&["--press", "1", "--dump"]).is_err());
     }
 }

@@ -1,22 +1,118 @@
 //! 상태를 그린다. 그리는 대상은 `nexa_ctl`의 그리기 인터페이스라 창이 없어도(시험의 기록용 가짜에) 그릴 수 있다.
 
-use nexa_ctl::draw::DrawCtx;
-use nexa_ctl::geom::Rect;
+use nexa_ctl::controls::button::{Button, ButtonTone};
+use nexa_ctl::draw::{DrawCtx, FontSlot};
+use nexa_ctl::event::InputEvent;
+use nexa_ctl::geom::{Point, Rect};
 use nexa_ctl::theme::Theme;
+use nexa_ctl::widget::{Invalidations, Widget};
 
-use crate::model::Tone;
+use crate::model::{Action, Row, Tone};
+
+/// 두 번째 누름을 기다리는 버튼에 적는 글.
+const CONFIRM: &str = "Confirm";
+
+/// 줄에 붙은 버튼들. 버튼은 **두 번 눌러야** 동작한다 — 첫 누름은 그 버튼을 "Confirm"으로 바꾸기만 하고,
+/// 같은 버튼을 다시 눌러야 동작을 낸다(끝내기 · 거두기는 열린 세션을 끊는다). 다른 곳을 누르면 물린다.
+#[derive(Debug, Default)]
+pub(crate) struct Controls {
+    buttons: Vec<(Action, Button)>,
+    armed: Option<Action>,
+    /// 빠른 두 번 누름을 버리는 시간(`None` = nexa-ctl 기본 · 시험만 0으로 끈다).
+    guard_ms: Option<u64>,
+}
+
+impl Controls {
+    /// 줄 목록의 동작에 버튼을 맞춘다(동작이 그대로면 아무것도 하지 않는다 — 눌림 상태를 지킨다).
+    pub(crate) fn sync(&mut self, rows: &[Row]) {
+        let want: Vec<&Action> = rows.iter().filter_map(|r| r.action.as_ref()).collect();
+        if want.len() == self.buttons.len()
+            && want.iter().zip(&self.buttons).all(|(a, (b, _))| *a == b)
+        {
+            return;
+        }
+        if self.armed.as_ref().is_some_and(|a| !want.contains(&a)) {
+            self.armed = None;
+        }
+        self.buttons = want
+            .into_iter()
+            .map(|action| {
+                let mut button = Button::new(action.label());
+                button.set_click_guard_ms(self.guard_ms);
+                (action.clone(), button)
+            })
+            .collect();
+        self.relabel();
+    }
+
+    fn relabel(&mut self) {
+        for (action, button) in &mut self.buttons {
+            let armed = self.armed.as_ref() == Some(action);
+            button.set_label(if armed { CONFIRM } else { action.label() });
+            button.set_tone(if armed {
+                ButtonTone::Danger
+            } else {
+                ButtonTone::Default
+            });
+        }
+    }
+
+    /// 확인을 기다리던 것을 물린다. 물린 것이 있었으면 `true`.
+    pub(crate) fn disarm(&mut self) -> bool {
+        let was = self.armed.take().is_some();
+        if was {
+            self.relabel();
+        }
+        was
+    }
+
+    /// 입력을 버튼에 넘긴다. 돌려주는 것 = (다시 그려야 하는가 · 확인까지 끝나 실행할 동작).
+    pub(crate) fn on_event(&mut self, ev: &InputEvent) -> (bool, Option<Action>) {
+        let mut inv = Invalidations::default();
+        let mut clicked = None;
+        for (action, button) in &mut self.buttons {
+            button.on_event(ev, &mut inv);
+            if button.take_clicked() {
+                clicked = Some(action.clone());
+            }
+        }
+        let mut redraw = !inv.is_empty();
+        let mut fire = None;
+        if let Some(action) = clicked {
+            if self.armed.as_ref() == Some(&action) {
+                self.armed = None;
+                fire = Some(action);
+            } else {
+                self.armed = Some(action);
+            }
+            self.relabel();
+            redraw = true;
+        } else if let InputEvent::MouseDown { x, y, .. } = *ev {
+            let on_a_button = self
+                .buttons
+                .iter()
+                .any(|(_, b)| b.bounds().contains(Point { x, y }));
+            if !on_a_button && self.disarm() {
+                redraw = true;
+            }
+        }
+        (redraw, fire)
+    }
+}
 
 /// 창 제목.
 pub(crate) const TITLE: &str = "Nexa Link";
 
-/// 화면 한 장을 그린다. `lines` = 모델의 줄 목록 · `w` · `h` = 그릴 넓이(픽셀) · `scale` = 화면 배율.
+/// 화면 한 장을 그린다. `rows` = 모델의 줄 목록 · `w` · `h` = 그릴 넓이(픽셀) · `scale` = 화면 배율.
+/// 버튼의 자리는 여기서 정한다(그려지지 않은 줄의 버튼은 자리가 없어 눌리지 않는다).
 ///
 /// 창보다 긴 내용은 아직 굴릴 수 없다 — 다 그리지 못하면 마지막 줄 자리에 남은 줄 수를 적는다(잘린 것을
 /// 모르고 지나치지 않게).
 pub(crate) fn paint(
     dc: &mut dyn DrawCtx,
     theme: &Theme,
-    lines: &[(Tone, String)],
+    rows: &[Row],
+    controls: &mut Controls,
     w: i32,
     h: i32,
     scale: f32,
@@ -33,16 +129,19 @@ pub(crate) fn paint(
     dc.text(pad, px(8.0), full, TITLE, theme.text);
     dc.fill_rect(Rect::new(0, header_h - 1, w, 1), theme.border);
 
+    let mut inv = Invalidations::default();
+    for (_, button) in &mut controls.buttons {
+        button.set_bounds(Rect::new(0, 0, 0, 0), &mut inv);
+    }
+    let button_w = px(84.0);
     let mut y = header_h + px(6.0);
-    for (i, (tone, text)) in lines.iter().enumerate() {
+    for (i, row) in rows.iter().enumerate() {
+        let (tone, text) = (&row.tone, &row.text);
         // 이 줄 다음에도 줄이 남는데 다음 줄이 들어갈 자리가 없으면, 이 자리에 남은 줄 수를 적고 끝낸다.
         let gap = if *tone == Tone::Head { px(8.0) } else { 0 };
         let last_slot = y + gap + 2 * line_h > h;
-        if last_slot && i + 1 < lines.len() {
-            let more = format!(
-                "... {} more lines (make the window taller)",
-                lines.len() - i
-            );
+        if last_slot && i + 1 < rows.len() {
+            let more = format!("... {} more lines (make the window taller)", rows.len() - i);
             dc.text(pad, y, full, &more, theme.text_dim);
             break;
         }
@@ -64,7 +163,30 @@ pub(crate) fn paint(
             Tone::Good => (theme.ok, px(10.0)),
             Tone::Bad => (theme.danger, px(10.0)),
         };
-        dc.text(pad + indent, y, full, text, color);
+        let button = row
+            .action
+            .as_ref()
+            .and_then(|action| controls.buttons.iter_mut().find(|(a, _)| a == action));
+        match button {
+            None => dc.text(pad + indent, y, full, text, color),
+            Some((_, button)) => {
+                // 글은 버튼 앞에서 자른다(긴 기기 ID가 버튼 밑으로 들어가지 않게).
+                let x = w - pad - button_w;
+                dc.text(
+                    pad + indent,
+                    y,
+                    Rect::new(0, 0, x - px(8.0), h),
+                    text,
+                    color,
+                );
+                button.set_bounds(
+                    Rect::new(x, y - px(2.0), button_w, line_h - px(2.0)),
+                    &mut inv,
+                );
+                button.paint(dc, theme);
+                dc.select_font(FontSlot::Base, false);
+            }
+        }
         y += line_h;
     }
 }
@@ -97,14 +219,18 @@ mod tests {
         }
     }
 
-    fn lines() -> Vec<(Tone, String)> {
+    fn lines() -> Vec<Row> {
         Model {
             home: "/home".into(),
             agent: Agent::NotRunning(
                 "no running 'nexa-link expose' answers for this folder".into(),
             ),
         }
-        .lines()
+        .rows()
+    }
+
+    fn paint(dc: &mut dyn DrawCtx, theme: &Theme, rows: &[Row], w: i32, h: i32, scale: f32) {
+        super::paint(dc, theme, rows, &mut Controls::default(), w, h, scale);
     }
 
     #[test]
@@ -114,7 +240,7 @@ mod tests {
         paint(&mut dc, &theme, &lines(), 480, 600, 1.0);
         let drawn: Vec<&str> = dc.texts.iter().map(|(t, _, _)| t.as_str()).collect();
         let mut want = vec![TITLE.to_owned()];
-        want.extend(lines().into_iter().map(|(_, t)| t));
+        want.extend(lines().into_iter().map(|r| r.text));
         assert_eq!(drawn, want);
         let color_of = |needle: &str| {
             dc.texts
@@ -178,5 +304,162 @@ mod tests {
         let mut dc = Recorder::default();
         paint(&mut dc, &Theme::dark(), &lines(), 480, 600, 1.0);
         assert!(dc.texts.iter().all(|(t, _, _)| !t.contains("more lines")));
+    }
+
+    fn peer() -> nlink_core::id::PeerId {
+        nlink_core::id::PeerId::from_bytes([7; 32])
+    }
+
+    fn rows_with_buttons() -> Vec<Row> {
+        vec![
+            Row {
+                tone: Tone::Good,
+                text: "running  1m".into(),
+                action: Some(Action::Stop),
+            },
+            Row::new(Tone::Dim, "no button here"),
+            Row {
+                tone: Tone::Text,
+                text: "ssh  somebody".into(),
+                action: Some(Action::Revoke {
+                    peer: peer(),
+                    services: vec![nlink_core::service::Service::Ssh],
+                }),
+            },
+        ]
+    }
+
+    /// 그려 놓고 버튼 자리를 찾아 누른다(누름 + 뗌).
+    struct Screen {
+        rows: Vec<Row>,
+        controls: Controls,
+    }
+
+    impl Screen {
+        fn new(h: i32) -> (Self, Recorder) {
+            let mut screen = Self {
+                rows: rows_with_buttons(),
+                controls: Controls {
+                    guard_ms: Some(0),
+                    ..Controls::default()
+                },
+            };
+            screen.controls.sync(&screen.rows);
+            let dc = screen.draw(h);
+            (screen, dc)
+        }
+        fn draw(&mut self, h: i32) -> Recorder {
+            let mut dc = Recorder::default();
+            super::paint(
+                &mut dc,
+                &Theme::dark(),
+                &self.rows,
+                &mut self.controls,
+                480,
+                h,
+                1.0,
+            );
+            dc
+        }
+        fn center(&self, nth: usize) -> (i32, i32) {
+            let b = self.controls.buttons[nth].1.bounds();
+            (b.x + b.w / 2, b.y + b.h / 2)
+        }
+        fn click(&mut self, x: i32, y: i32) -> Option<Action> {
+            let down = InputEvent::MouseDown {
+                x,
+                y,
+                shift: false,
+                primary: false,
+            };
+            let (_, a) = self.controls.on_event(&down);
+            let (_, b) = self.controls.on_event(&InputEvent::MouseUp { x, y });
+            a.or(b)
+        }
+        fn labels(&self) -> Vec<&str> {
+            self.controls
+                .buttons
+                .iter()
+                .map(|(_, b)| b.label())
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_button_acts_only_on_the_second_press() {
+        let (mut screen, dc) = Screen::new(600);
+        assert!(dc.texts.iter().any(|(t, _, _)| t == "Stop"));
+        assert!(dc.texts.iter().any(|(t, _, _)| t == "Revoke"));
+        let (x, y) = screen.center(1);
+        assert_eq!(screen.click(x, y), None);
+        assert_eq!(screen.labels(), ["Stop", CONFIRM]);
+        let dc = screen.draw(600);
+        assert!(dc.texts.iter().any(|(t, _, _)| t == CONFIRM));
+        assert_eq!(
+            screen.click(x, y),
+            Some(rows_with_buttons()[2].action.clone().expect("action"))
+        );
+        assert_eq!(screen.labels(), ["Stop", "Revoke"]);
+    }
+
+    #[test]
+    fn pressing_elsewhere_or_another_button_takes_the_confirmation_back() {
+        let (mut screen, _) = Screen::new(600);
+        let (x, y) = screen.center(0);
+        assert_eq!(screen.click(x, y), None);
+        assert_eq!(screen.labels(), [CONFIRM, "Revoke"]);
+        // 빈 곳.
+        assert_eq!(screen.click(5, 5), None);
+        assert_eq!(screen.labels(), ["Stop", "Revoke"]);
+        // 다른 버튼 — 그쪽이 확인을 기다리게 되고, 처음 것은 한 번 더 눌러도 실행되지 않는다.
+        assert_eq!(screen.click(x, y), None);
+        let (x2, y2) = screen.center(1);
+        assert_eq!(screen.click(x2, y2), None);
+        assert_eq!(screen.labels(), ["Stop", CONFIRM]);
+        assert_eq!(screen.click(x, y), None);
+        assert_eq!(screen.labels(), [CONFIRM, "Revoke"]);
+        assert!(screen.controls.disarm());
+        assert!(!screen.controls.disarm());
+    }
+
+    #[test]
+    fn pressing_and_releasing_somewhere_else_does_nothing() {
+        let (mut screen, _) = Screen::new(600);
+        let (x, y) = screen.center(0);
+        let down = InputEvent::MouseDown {
+            x,
+            y,
+            shift: false,
+            primary: false,
+        };
+        screen.controls.on_event(&down);
+        let (_, fired) = screen
+            .controls
+            .on_event(&InputEvent::MouseUp { x: 5, y: 5 });
+        assert_eq!(fired, None);
+        assert_eq!(screen.labels(), ["Stop", "Revoke"]);
+    }
+
+    /// 창이 짧아 그려지지 않은 줄의 버튼은 자리가 없다(보이지 않는 버튼이 눌리지 않게).
+    #[test]
+    fn a_button_of_a_line_that_is_not_drawn_cannot_be_pressed() {
+        let (screen, _) = Screen::new(70);
+        assert!(screen.controls.buttons[1].1.bounds().is_empty());
+    }
+
+    /// 줄이 그대로면 확인 대기를 지키고, 그 줄이 사라지면 물린다.
+    #[test]
+    fn a_refresh_keeps_the_confirmation_unless_its_line_is_gone() {
+        let (mut screen, _) = Screen::new(600);
+        let (x, y) = screen.center(1);
+        screen.click(x, y);
+        let same = rows_with_buttons();
+        screen.controls.sync(&same);
+        assert_eq!(screen.labels(), ["Stop", CONFIRM]);
+        screen.rows.truncate(2);
+        let rows = screen.rows.clone();
+        screen.controls.sync(&rows);
+        assert_eq!(screen.labels(), ["Stop"]);
+        assert!(!screen.controls.disarm());
     }
 }

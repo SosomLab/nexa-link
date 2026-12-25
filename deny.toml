@@ -7,6 +7,7 @@
 # 세 OS의 의존을 함께 본다(Windows 전용 · macOS 전용 crate가 빠지지 않게).
 targets = [
     "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
     "x86_64-unknown-linux-gnu",
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
