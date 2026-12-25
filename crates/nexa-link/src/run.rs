@@ -1067,6 +1067,30 @@ fn write_rdp_file(path: &Path, local: std::net::SocketAddr) -> Result<(), String
 }
 
 /// `connect` — 상대 PC의 서비스를 이 PC의 loopback 포트로 가져온다.
+/// 릴레이는 신원 하나에 자리 하나만 준다 — 같은 신원이 또 붙으면 먼저 붙은 쪽을 쉬게 둔다
+/// (iroh-relay 1.7.0 `server/clients.rs`). 그래서 `expose`가 떠 있는 홈으로 `connect` · `proxy`를 켜면
+/// 그동안 다른 기기의 새 접속이 릴레이로 그 `expose`를 찾지 못한다(실측: 20초 뒤 시간 초과 · 이쪽을 끄면
+/// 돌아온다). 막지는 않고 알린다 — 릴레이를 쓰지 않으면 해당 없고, 잠깐 쓰는 것은 사용자가 고를 일이다.
+const SHARED_SEAT: &str =
+    "warning: 'expose' is running from this settings folder and a relay is set. \
+While this command runs, the relay may not deliver new connections to that 'expose' \
+(one identity gets one relay seat). Use another --home for outgoing connections to avoid it.";
+
+/// 위 경고를 낼 때인가 — 릴레이가 설정돼 있고, 이 홈의 에이전트가 떠 있을 때만.
+fn shares_relay_seat(relay_set: bool, agent_running: bool) -> bool {
+    relay_set && agent_running
+}
+
+fn warn_shared_seat(home_dir: &Path, settings: &Settings) {
+    let relay_set = !settings.relay.is_empty();
+    // 에이전트가 떠 있는지는 제어 통로에 물어 본다(잠금을 잡아 보면 그 틈에 뜨려는 expose를 막는다).
+    let running =
+        relay_set && platform::control_ask(home_dir, &control::Request::Status.encode()).is_ok();
+    if shares_relay_seat(relay_set, running) {
+        eprintln!("{SHARED_SEAT}");
+    }
+}
+
 pub(crate) fn connect(
     home_dir: &Path,
     common: &Common,
@@ -1088,6 +1112,7 @@ pub(crate) fn connect(
         }
     };
     runtime()?.block_on(async {
+        warn_shared_seat(home_dir, &settings);
         let transport = endpoint(home_dir, &settings).await?;
         announce_relays(&transport, &settings, false);
         let target = PeerAddr {
@@ -1204,6 +1229,7 @@ pub(crate) fn proxy(
     let settings = settings(home_dir, common)?;
     let rt = runtime()?;
     let result = rt.block_on(async {
+        warn_shared_seat(home_dir, &settings);
         let transport = endpoint(home_dir, &settings).await?;
         announce_relays(&transport, &settings, true);
         let target = PeerAddr {
@@ -1281,6 +1307,14 @@ mod tests {
             whole_peer: part.is_empty(),
             services: part.to_vec(),
         }
+    }
+
+    /// 조건 둘(릴레이 설정 · 에이전트가 떠 있음)을 하나씩 뒤집는다.
+    #[test]
+    fn shares_relay_seat_mcdc() {
+        assert!(super::shares_relay_seat(true, true));
+        assert!(!super::shares_relay_seat(false, true));
+        assert!(!super::shares_relay_seat(true, false));
     }
 
     /// 서비스가 한 요청의 상한보다 많으면 나눠 시키고 결과를 합친다 · 빈 목록(통째로)은 요청 하나.
