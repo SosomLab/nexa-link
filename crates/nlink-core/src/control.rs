@@ -395,6 +395,10 @@ pub fn encode_ack() -> String {
 
 /// 승낙 답을 읽는다. 끝 줄 `end`가 없으면(중간에 끊긴 답) 받지 않는다 · 사이의 모르는 줄은 건너뛴다.
 pub fn parse_ack(text: &str) -> Result<(), ControlError> {
+    // 다른 답과 같은 규칙: 줄바꿈 말고 제어 문자가 든 답은 받지 않는다(거절 까닭이 터미널에 그대로 찍힌다).
+    if text.chars().any(|c| c.is_control() && c != '\n') {
+        return Err(ControlError::Malformed);
+    }
     let mut lines = text.lines();
     let first = lines.next().ok_or(ControlError::Malformed)?;
     if let Some(why) = first.strip_prefix("err ") {
@@ -556,6 +560,12 @@ mod tests {
         assert_eq!(parse_ack("ok 1\nend\nmore\n"), Err(ControlError::Malformed));
         assert_eq!(parse_ack(""), Err(ControlError::Malformed));
         assert_eq!(parse_ack("ok 2\nend\n"), Err(ControlError::Version(2)));
+        // 제어 문자가 든 답(거절 까닭에 터미널 제어열을 실은 가짜 통로)은 통째로 받지 않는다.
+        assert_eq!(
+            parse_ack("err \u{1b}[2Jgone\n"),
+            Err(ControlError::Malformed)
+        );
+        assert_eq!(parse_ack("ok 1\r\nend\n"), Err(ControlError::Malformed));
         assert_eq!(
             parse_ack(&encode_error(&ControlError::UnknownRequest)),
             Err(ControlError::Refused("unknown control request".to_owned()))
