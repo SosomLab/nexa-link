@@ -4,6 +4,7 @@
 
 ## 2026-12-26
 
+- 12-26 2차 — **Windows 힙 반납**(T-53 · DR-17 · `620b08f`): `HeapOptimizeResources`를 더하자 x64 러너에서 조용해진 뒤 4.3 → 3.0 MB(그 전 다섯 번은 거의 안 줄었다) · 1회 값이라 더 확인 · Windows 메모리 상한의 근거는 이 커밋 뒤 값으로 다시 센다([journal 12-26 §2](journal/2026-12-26.md)).
 - 12-26 1차 — **예산을 OS별로 확정 · CI가 크기와 메모리를 판정**(DR-23 · T-32 · `e2d5b09` · 사용자 확정): 다섯 환경의 크기와 Intel Mac · Linux의 메모리 상한 · 유휴는 rss 대신 스스로 잡은 메모리 · 이 PC 게이트와 Linux · Windows 러너 통과 · Windows와 macOS arm64의 메모리 상한은 남음([journal 12-26 §1](journal/2026-12-26.md)).
 
 ## 2026-12-25
