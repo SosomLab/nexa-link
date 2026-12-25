@@ -3,7 +3,8 @@
 //! 시스템 할당기는 해제된 메모리를 다시 쓰려고 붙들어 둔다. 부하가 지나간 뒤 그 양이 상주 메모리의
 //! 대부분이 된다(macOS 실측: 쓰는 힙 0.5 MB · 붙든 것 9.3 MB). 할당기에 반납을 시키는 호출은 OS마다
 //! 다르고 C 함수라, **이 파일 하나에만** `unsafe`를 허용한다(작업 공간 기본은 금지 · docs/10 §1 DR-17).
-//! 부르는 함수는 모두 인자가 고정이고 포인터를 주고받지 않는다.
+//! 부르는 함수는 모두 인자가 고정이다. 포인터를 넘기는 것은 Windows의 한 호출뿐이고(값 둘짜리 고정 구조체를
+//! 읽기만 하라고 빌려준다) 받아 오는 포인터는 없다.
 #![allow(unsafe_code)]
 
 /// 반납을 시도한 결과.
@@ -65,13 +66,42 @@ mod imp {
         fn HeapCompact(heap: *mut c_void, flags: u32) -> usize;
         fn GetCurrentProcess() -> *mut c_void;
         fn SetProcessWorkingSetSize(process: *mut c_void, min: usize, max: usize) -> i32;
+        fn HeapSetInformation(
+            heap: *mut c_void,
+            class: u32,
+            info: *const c_void,
+            len: usize,
+        ) -> i32;
     }
+
+    /// `HEAP_OPTIMIZE_RESOURCES_INFORMATION`(<heapapi.h>) — 판 번호 1 · 깃발 0.
+    #[repr(C)]
+    struct OptimizeResources {
+        version: u32,
+        flags: u32,
+    }
+    /// `HeapOptimizeResources`(HEAP_INFORMATION_CLASS의 3) — 힙이 붙들고 있는 빈 메모리의 확정을 푼다.
+    const HEAP_OPTIMIZE_RESOURCES: u32 = 3;
 
     pub(super) fn release() -> Released {
         // SAFETY: 두 손잡이는 이 프로세스 자신의 것(닫을 필요 없는 가짜 손잡이)이고, 나머지 인자는 값이다.
-        // HeapCompact = 빈 힙 구역을 돌려준다 · (최소, 최대) = (전부 1)은 작업 집합을 비우라는 문서화된 값이다.
+        // HeapCompact = 빈 힙 구역을 합친다 · (최소, 최대) = (전부 1)은 작업 집합을 비우라는 문서화된 값이다.
+        // HeapSetInformation(NULL, HeapOptimizeResources) = 이 프로세스의 모든 힙에서 빈 메모리의 확정을 푼다
+        // (Windows 8.1부터 · 그 전 판에서는 실패를 돌려줄 뿐이다 — 결과는 보지 않는다). 넘기는 포인터는 이 함수의
+        // 지역 값이고 호출이 끝날 때까지 살아 있으며, 크기는 그 구조체의 것이다. 작업 집합만 비워서는 잡아 둔
+        // 메모리(private bytes)가 줄지 않았다(CI 러너 실측 · docs/journal/2026-12-26.md).
+        let info = OptimizeResources {
+            version: 1,
+            flags: 0,
+        };
         unsafe {
             HeapCompact(GetProcessHeap(), 0);
+            HeapSetInformation(
+                std::ptr::null_mut(),
+                HEAP_OPTIMIZE_RESOURCES,
+                std::ptr::from_ref(&info).cast(),
+                std::mem::size_of::<OptimizeResources>(),
+            );
             SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
         }
         Released::Done
