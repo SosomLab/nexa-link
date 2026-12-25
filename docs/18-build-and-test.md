@@ -106,7 +106,7 @@ FAIL 단계 아래의 발췌는 로그에서 `error[` · `error:` · `FAILED` ·
 | 환경 | `CARGO_TERM_COLOR: always` · `RUSTFLAGS`를 두지 않는다(§1 정적 CRT) |
 
 - **시스템 서비스 실기**(`scripts/system-service-{linux,macos,windows}.sh` · 판정 줄 `★ SYSTEM-SERVICE OK`): CI의 각 OS 작업이 돌린다 — 관리자 권한으로 러너에 서비스를 실제 등록 · 기동 · 터널 왕복 · 정지한 뒤 치운다. 개인 PC에서 돌리지 않도록 `NLINK_CI_SYSTEM=1` 없이는 거절한다.
-- **측정**(12-25 · `b1084c9`): Linux · macOS 작업이 package 뒤에 `NLINK_MEASURE_NO_BUDGET=1 bash scripts/measure.sh`를 돌려 수치를 로그에 남긴다 — 예산은 판정하지 않는다(개발 PC 값) · 측정이 돌지 못하면 작업이 실패한다 · Windows는 아직 없다. 이어서 `mem.reclaim_idle_secs=0`으로 한 번 더 재 유휴 반납이 듣는지 견준다 · macOS는 상대가 끊은 뒤의 `vmmap` 영역 표도 남긴다. `*_mem_kb`는 macOS = physical footprint · Linux = `smaps_rollup`의 `Anonymous`(12-25 `c6edbc0` · 그 전은 RSS) · 그 밖 = RSS([journal §81](journal/2026-12-24.md)).
+- **측정**(12-25 · `b1084c9`): Linux · macOS 작업이 package 뒤에 `NLINK_MEASURE_NO_BUDGET=1 bash scripts/measure.sh`를 돌려 수치를 로그에 남긴다 — 예산은 판정하지 않는다(개발 PC 값) · 측정이 돌지 못하면 작업이 실패한다 · Windows는 아직 없다. 이어서 `mem.reclaim_idle_secs=0`으로 한 번 더 재 유휴 반납이 듣는지 견준다 · macOS는 상대가 끊은 뒤의 `vmmap` 영역 표도 남긴다. **macOS 러너의 메모리 줄은 참고만 한다** — 그 러너에서는 제품과 무관한 탐침(`scripts/lib/reclaim_probe.c`)이 전부 해제해도 줄지 않는다(12-25 · T-54 · [journal §84](journal/2026-12-24.md)) · 반납 효과는 실제 기기에서 본다. `*_mem_kb`는 macOS = physical footprint · Linux = `smaps_rollup`의 `Anonymous`(12-25 `c6edbc0` · 그 전은 RSS) · 그 밖 = RSS([journal §81](journal/2026-12-24.md)).
 - 로컬 게이트 통과는 CI 통과가 아니다(도구 체인 판 차이 · 로컬 교차 분석은 `nlink-core` · `nlink-agent` · `nlink-plat`만 — 실행 파일 · 전송 어댑터는 CI가 본다) — push 뒤 CI 결과를 확인해 journal에 적는다([15 §4](15-dev-methodology.md)).
 - M0 시점 CI는 아직 한 번도 돌지 않았다(미커밋 · 첫 push 대기 — [TODO](TODO.md) T-07).
 
