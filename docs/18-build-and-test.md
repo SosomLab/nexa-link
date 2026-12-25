@@ -42,7 +42,7 @@ push 전에 돌린다. 빨강이면 push하지 않는다(DR-5). 단계를 순차
 | 6 | `smoke` | `cargo run -q -p nexa-link -- --smoke` | ● | ● |
 | 6-2 | `relay` | `cargo test -p nlink-iroh --features relay-test --test relay`(+ 같은 기능으로 clippy) — 이 PC에 시험용 릴레이를 띄워 릴레이로 만나 직접 경로로 옮겨 가는 흐름 · 빌드 폴더 `target/relay` · 이어서 실제 실행 파일 둘(`NLINK_BIN`)로 릴레이만 되는 망에서 양쪽의 `cause:` 줄(`-- --ignored two_real_programs` · `1 passed` 확인 · IPv6 loopback 필요) | | ● |
 | 7 | `release-size` | `scripts/release-build.sh`(홈 경로가 남거나 Windows 정적 CRT가 풀리면 실패) → `size <파일> <바이트> bytes` 한 줄 | | ● |
-| 8 | `budget` | `scripts/measure.sh` — 측정 뒤 `scripts/budget.conf`의 예산과 대조(넘으면 실패 · 항목별 `budget …` 줄) | | ● |
+| 8 | `budget` | `scripts/measure.sh` — 측정 뒤 `scripts/budget.conf`의 이 환경 구획과 대조(넘으면 실패 · 항목별 `budget …` 줄) | | ● |
 
 - 인자를 생략하면 `quick`. `full`이 아닌 값은 모두 1~6단계만 돈다(값을 검사하지 않고 요약 머리와 판정 줄에 그대로 찍힌다).
 - 교차 clippy(3 · 4)는 그 타깃이 설치돼 있지 않으면 `target <타깃> 미설치`를 남기고 **SKIP**(종료 코드 99)한다.
@@ -106,7 +106,7 @@ FAIL 단계 아래의 발췌는 로그에서 `error[` · `error:` · `FAILED` ·
 | 환경 | `CARGO_TERM_COLOR: always` · `RUSTFLAGS`를 두지 않는다(§1 정적 CRT) |
 
 - **시스템 서비스 실기**(`scripts/system-service-{linux,macos,windows}.sh` · 판정 줄 `★ SYSTEM-SERVICE OK`): CI의 각 OS 작업이 돌린다 — 관리자 권한으로 러너에 서비스를 실제 등록 · 기동 · 터널 왕복 · 정지한 뒤 치운다. 개인 PC에서 돌리지 않도록 `NLINK_CI_SYSTEM=1` 없이는 거절한다.
-- **측정**(12-25 · `b1084c9` · Windows는 `b165f8b`): 네 작업 모두 package 뒤에 `NLINK_MEASURE_NO_BUDGET=1 bash scripts/measure.sh`를 돌려 수치를 로그에 남긴다 — 예산은 판정하지 않는다(개발 PC 값) · 측정이 돌지 못하면 작업이 실패한다 · Windows는 Git Bash에서 돌고 프로세스 수치만 PowerShell로 읽는다. 이어서 `mem.reclaim_idle_secs=0`으로 한 번 더 재 유휴 반납이 듣는지 견준다 · macOS는 상대가 끊은 뒤의 `vmmap` 영역 표도 남긴다. **macOS 러너의 메모리 줄은 참고만 한다** — 그 러너에서는 제품과 무관한 탐침(`scripts/lib/reclaim_probe.c`)이 전부 해제해도 줄지 않는다(12-25 · T-54 · [journal §84](journal/2026-12-24.md)) · 반납 효과는 실제 기기에서 본다. `*_mem_kb`는 macOS = physical footprint · Linux = `smaps_rollup`의 `Anonymous`(12-25 `c6edbc0` · 그 전은 RSS) · Windows = private bytes(12-25 `9eb1d8b` · 그 전은 남과 나누지 않는 작업 집합 — 반납이 통째로 비우는 값이라 쓰지 않는다) · 그 밖 = RSS — OS끼리 견주지 않는다([journal §81 · §85 · §86](journal/2026-12-24.md)).
+- **측정**(12-25 · `b1084c9` · Windows는 `b165f8b`): 네 작업 모두 package 뒤에 `bash scripts/measure.sh`를 돌려 수치를 로그에 남기고 **크기 · 메모리 예산만 판정한다**(12-26 `e2d5b09` · DR-23 · `NLINK_MEASURE_BUDGET_ONLY` · 지연 · 처리량 · CPU는 수치만) · 넘거나 측정이 돌지 못하면 작업이 실패한다 · Windows는 Git Bash에서 돌고 프로세스 수치만 PowerShell로 읽는다. 이어서 `mem.reclaim_idle_secs=0`으로 한 번 더 재 유휴 반납이 듣는지 견준다 · macOS는 상대가 끊은 뒤의 `vmmap` 영역 표도 남긴다. **macOS 러너의 메모리 줄은 참고만 한다** — 그 러너에서는 제품과 무관한 탐침(`scripts/lib/reclaim_probe.c`)이 전부 해제해도 줄지 않는다(12-25 · T-54 · [journal §84](journal/2026-12-24.md)) · 반납 효과는 실제 기기에서 본다. `*_mem_kb`는 macOS = physical footprint · Linux = `smaps_rollup`의 `Anonymous`(12-25 `c6edbc0` · 그 전은 RSS) · Windows = private bytes(12-25 `9eb1d8b` · 그 전은 남과 나누지 않는 작업 집합 — 반납이 통째로 비우는 값이라 쓰지 않는다) · 그 밖 = RSS — OS끼리 견주지 않는다([journal §81 · §85 · §86](journal/2026-12-24.md)).
 - 로컬 게이트 통과는 CI 통과가 아니다(도구 체인 판 차이 · 로컬 교차 분석은 `nlink-core` · `nlink-agent` · `nlink-plat`만 — 실행 파일 · 전송 어댑터는 CI가 본다) — push 뒤 CI 결과를 확인해 journal에 적는다([15 §4](15-dev-methodology.md)).
 - M0 시점 CI는 아직 한 번도 돌지 않았다(미커밋 · 첫 push 대기 — [TODO](TODO.md) T-07).
 
@@ -164,11 +164,11 @@ scripts/tmp-clean.sh --apply   # 실제로 지운다
 | `scripts/measure.sh` | 망 지연이 없는 loopback — 터널 **자신의** 비용(더해진 왕복 지연 · 처리량 · 상주 · 크기 · 부하 중의 작은 왕복 · **동시 8세션의 왕복** · **연결된 채 유휴 10초의 CPU**) → `scripts/budget.conf` 예산과 대조 | `★ MEASURE OK` | `target/measure/<시각>/summary.txt` |
 | `scripts/netem.sh [--delay-ms N] [--mbps F] [--loss-pct F] …` | 지연 · 손실 · 대역 제한이 있는 경로 — 유휴 왕복 · 대량 처리량 · **대량 전송 중의 작은 왕복** · 일정 간격 흐름의 스트림(TCP 서비스) vs 데이터그램(UDP 서비스) | `★ NETEM OK` | `target/netem/<시각>/summary.txt` |
 
-**예산**(`scripts/budget.conf` · 형식 `<이름> <max|min> <값>`): 넘으면 `★ MEASURE 실패: budget <이름들>`. 항목마다 `budget <이름> <값> <max|min> <한도> ok|OVER` 줄이 남는다. 일부러 벗어나 볼 때(빌드 옵션 · 설정값 비교)는 `NLINK_MEASURE_NO_BUDGET=1`. 예산을 늘릴 때는 까닭을 journal에 남긴다.
+**예산**(`scripts/budget.conf` · 형식 `<이름> <max|min> <값>` · 구획 `[all]` = 모든 환경 · `[<triple>]` = 그 환경만): `rustc`의 host(다른 대상의 실행 파일을 재면 `NLINK_MEASURE_TRIPLE`로 지정) 구획을 판정하고 구획이 없으면 실패한다. 일부 항목만 판정하려면 `NLINK_MEASURE_BUDGET_ONLY=<정규식>`. 넘으면 `★ MEASURE 실패: budget <이름들>`. 항목마다 `budget <이름> <값> <max|min> <한도> ok|OVER` 줄이 남는다. 일부러 벗어나 볼 때(빌드 옵션 · 설정값 비교)는 `NLINK_MEASURE_NO_BUDGET=1`. 예산을 늘릴 때는 까닭을 journal에 남긴다.
 
-### 8-1. OS별 예산 초안(12-25 · 사용자 확정 전)
+### 8-1. OS별 예산(12-26 사용자 확정 · DR-23)
 
-지금 예산은 이 PC(Intel Mac) 값 하나라 다른 OS에서는 맞지 않는다. 아래는 제안이고, **확정 전에는 `scripts/budget.conf`와 게이트를 바꾸지 않는다.**
+값의 원본은 `scripts/budget.conf`이고(`e2d5b09`), 여기는 근거다. 아래 표의 "지금(공통)" 열은 나누기 전의 값이다. **Windows와 macOS arm64의 메모리 상한은 아직 정하지 않았다.**
 
 **실측 범위**(12-25 · 최소~최대 · 메모리 KB · 괄호 = 측정 횟수). 반납을 켠 기본 설정만 모았다.
 
@@ -188,15 +188,15 @@ scripts/tmp-clean.sh --apply   # 실제로 지운다
 
 `mem` = macOS physical footprint · Linux `Anonymous` · Windows private bytes. OS끼리 견주지 않는다.
 
-**제안 상한** — 실측 최댓값에 메모리는 약 20~25%, 크기는 지금 값에 약 10%를 더해 올림했다. 괄호 = 1회 측정이라 잠정.
+**상한** — 실측 최댓값에 메모리는 약 20~25%, 크기는 지금 값에 약 10%를 더해 올림했다.
 
 | 항목 | 지금(공통) | macOS Intel | macOS arm64 | Linux x64 | Windows x64 | Windows ARM64 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 실행 파일(바이트) | 4,500,000 | 4,500,000 | 3,700,000 | 5,900,000 | 4,600,000 | 4,000,000 |
-| 유휴 `expose` mem(rss 6,000 대신) | — | 1,800 | R-9 뒤 | 2,100 | (3,500) | (3,800) |
-| 조용해진 뒤 `expose` mem | 4,000 | 2,600 | R-9 뒤 | 2,400 | (5,000) | (4,000) |
-| 조용해진 뒤 `connect` mem | 4,000 | 3,400 | R-9 뒤 | 2,400 | (6,300) | (4,000) |
-| 끊은 뒤 `expose` mem | 3,000 | 2,500 | R-9 뒤 | 2,400 | (4,900) | (3,900) |
+| 유휴 `expose` mem(rss 6,000 대신) | — | 1,800 | R-9 뒤 | 2,100 | 5번 뒤 | 5번 뒤 |
+| 조용해진 뒤 `expose` mem | 4,000 | 2,600 | R-9 뒤 | 2,400 | 5번 뒤 | 5번 뒤 |
+| 조용해진 뒤 `connect` mem | 4,000 | 3,400 | R-9 뒤 | 2,400 | 5번 뒤 | 5번 뒤 |
+| 끊은 뒤 `expose` mem | 3,000 | 2,500 | R-9 뒤 | 2,400 | 5번 뒤 | 5번 뒤 |
 | 부하 직후 rss | 20,000 | 그대로 | 그대로 | 그대로 | 그대로 | 그대로 |
 | 유휴 CPU(ms) | 100 | 그대로 | 그대로 | 그대로 | 그대로 | 그대로 |
 | 지연 · 처리량 | 지금 값 | 그대로 | 판정 안 함 | 판정 안 함 | 판정 안 함 | 판정 안 함 |
@@ -206,14 +206,13 @@ scripts/tmp-clean.sh --apply   # 실제로 지운다
 - **이 PC의 메모리 상한은 지금보다 조인다**: 26번 측정이 모두 새 상한 안에 든다.
 - **macOS arm64 메모리는 정하지 않는다**: 그 러너에서는 제품과 무관한 탐침도 메모리가 줄지 않는다. 실제 기기(R-9) 값으로 정한다.
 - **지연 · 처리량은 러너에서 판정하지 않는다**: 같은 실행 파일이 Linux 러너에서 312~1,558 Mbps로 흔들린다. 판정하면 코드와 무관하게 빨강이 된다. 이 PC에서도 동시 8연결 p50이 한 번 495µs로 상한 500에 붙었다(나머지 25번은 329 이하) — 게이트가 여기서 한 번 빨강이면 다시 재 본다.
-- **Windows의 상한은 "반납이 듣는다"는 뜻이 아니다**: private bytes에서는 반납 효과가 보이지 않는다([journal §86](journal/2026-12-24.md)). 더 늘지 않게 막는 값이다.
+- **Windows 메모리는 측정이 5번 쌓인 뒤 정한다**(지금 3번 · [journal 12-26 §1](journal/2026-12-26.md)): x64는 실행마다 1.2 MB까지 흔들려, 1회 값으로 적었던 잠정 상한을 세 번째 측정이 넘었다. private bytes에서는 반납 효과가 보이지 않으므로([journal 12-24 §86](journal/2026-12-24.md)) 상한은 더 늘지 않게 막는 값이다.
 
-**결정할 것**(사용자)
-1. 예산을 OS별로 나눌지 — 권고: 나눈다. 하나로 두면 Linux 크기에 맞춰 느슨해져 다른 OS가 커져도 못 잡는다.
-2. 유휴 메모리를 rss 대신 mem으로 판정할지 — 권고: 바꾼다.
-3. 위 표의 macOS Intel · Linux 상한과 다섯 환경의 크기 상한 — 권고: 이대로 확정.
-4. Windows 메모리 상한 — 권고: 같은 측정이 5번 이상 쌓인 뒤 확정하고, 그때까지 판정하지 않는다.
-5. CI 러너에서도 크기 · 메모리 예산을 판정할지(넘으면 CI가 실패한다) — 권고: 확정한 항목만 판정한다. 지연 · 처리량은 이 PC의 게이트에서만.
+**확정한 것**(사용자 · 12-26 · [10 DR-23](10-decision-record.md)): 예산을 OS별로 나눈다 · 유휴는 mem으로 판정한다 · 위 표의 상한(크기 다섯 환경 · Intel Mac과 Linux의 메모리) · CI 러너는 크기와 메모리만 판정한다.
+
+**남은 것**
+1. Windows 메모리 상한 — 측정이 2번 더 쌓이면 범위와 제안을 다시 내고 사용자가 확정한다. 그때까지 수치만 남긴다.
+2. macOS arm64 메모리 상한 — 실제 기기(R-9)에서 잰 뒤.
 
 **망 흉내**(`scripts/lib/netem.py`): 두 끝점 사이에 끼는 UDP 중계 — 한 방향 지연 · 흔들림 · 무작위 손실 · 대역(병목 + 대기열 길이). 관리자 권한이나 OS 설정 변경 없이 돈다. 끝점이 이 도구를 건너뛰어 직접 붙지 못하게 **접속 측은 IPv4(127.0.0.1), 제공 측은 IPv6(::1)에만 묶는다**(서로의 주소로는 보낼 수 없다). 한계: 인터프리터 속도 때문에 수십 Mbps 이하에서만 쓴다(그 이상은 도구가 병목) · 유휴 왕복에 도구 자신의 몫 약 2ms가 얹힌다 · 실제 NAT · 무선 구간의 몰아치는 손실은 흉내 내지 못한다(실제 망 = R-3 · R-7).
 
