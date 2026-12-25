@@ -19,7 +19,7 @@ Works today (covered by tests on one machine, and by a real `ssh` client):
 
 Not there yet:
 
-- No background service, no tray or GUI. Each side runs a command in a terminal.
+- No tray icon, and the window is only a first preview (see [Window](#window-preview)): it shows the status and has two buttons. Everything else is done from a terminal.
 - No public relay server. Peers on the same LAN (or with a reachable address) connect with `--addr`; to meet through a relay you give its URL with `--relay <url>`. Running a real relay and measuring two PCs behind different NATs has not been done yet.
 - Not yet tried with the real Remote Desktop and Screen Sharing apps. SSH is.
 - With a relay configured, UDP is off by default (`udp.direct_guard=strict`), so RDP and Screen Sharing fall back to TCP there.
@@ -67,6 +67,22 @@ Unpack it anywhere (a USB stick works) and run `./nexa-link` from that folder. T
 4. Afterwards (and certainly if the stick is lost), on the home PC: `nexa-link revoke <id>` (`--system revoke` for the service).
 
 Whoever holds `nexa-link-data/identity.key` can connect as that device. A public PC cannot be trusted: it can record keystrokes and the screen, and copy the key while the stick is plugged in. "Nothing is written" covers Nexa Link's own settings only: the remote desktop or ssh program may keep its own history, so do not save passwords there. The bundle is not code-signed; on macOS a downloaded copy may need `xattr -d com.apple.quarantine ./nexa-link` once. Not yet verified: a real USB stick on each OS (FAT/exFAT mounts that show files as readable by everyone are refused on Linux), and a browser download on macOS.
+
+### Window (preview)
+
+`nexa-link-ui` is a small window for an agent that is already running (`nexa-link expose`, or the installed service). It talks to the agent through the same local control channel as `nexa-link status`, and can do nothing the command line cannot.
+
+```bash
+cd crates/nlink-ui
+cargo build --release          # needs the sibling repository ../nexa-ui next to this one
+../../target/ui/release/nexa-link-ui [--home <dir> | --system]
+```
+
+- Shows whether the agent is running, its ID, relays, open sessions and the allow list, refreshed every 2 seconds. The mouse wheel scrolls.
+- **Stop** ends the agent; **Revoke** beside an allow-list line takes back the services of that line (open sessions of that device are cut, as with `nexa-link revoke`). A button acts on the second press: the first press turns it into `Stop?` / `Revoke?`, and pressing anywhere else or `Esc` takes it back. The result appears as the first line.
+- `--dump` prints the same lines as text and exits without opening a window.
+
+It is not in the packages or the portable bundle yet, and has no tray icon. Adding a device still needs the command line (`nexa-link allow …`). So far it has been checked by tests that draw into an off-screen buffer and drive a real agent; it has not been tried by hand on each OS.
 
 ## Quick start
 
