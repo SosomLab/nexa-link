@@ -139,6 +139,10 @@ impl Scroll {
     /// 아래로는 가려진 줄이 있는 만큼만 간다. 다시 그리기 전에 입력이 거듭 와도 끝을 지나치지 않게, 내려간
     /// 만큼 가려진 줄 수도 바로 줄인다.
     pub(crate) fn wheel(&mut self, lines: f64) -> bool {
+        // 수가 아닌 값이 한 번 들어와 나머지에 남으면 그 뒤 휠이 듣지 않는다.
+        if lines.is_nan() {
+            return false;
+        }
         self.frac += lines;
         let whole = self.frac.trunc();
         self.frac -= whole;
@@ -610,6 +614,10 @@ mod tests {
         assert_eq!(after(at(4, 9), 0.0), (4, false));
         assert_eq!(after(at(4, 9), f64::NEG_INFINITY), (0, true));
         assert_eq!(after(at(4, 9), f64::NAN), (4, false));
+        // 수가 아닌 값이 지나간 뒤에도 휠은 듣는다.
+        let mut s = at(4, 9);
+        s.wheel(f64::NAN);
+        assert!(s.wheel(1.0));
     }
 
     /// 다시 그리기 전에 휠이 거듭 와도 끝을 지나치지 않는다(가려진 줄 수를 스스로 줄인다).

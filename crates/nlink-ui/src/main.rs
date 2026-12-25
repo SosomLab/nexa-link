@@ -6,6 +6,8 @@
 //!
 //!   nexa-link-ui [--home <dir> | --system]     창을 띄운다
 //!   nexa-link-ui --dump [--home <dir> | --system]   창 없이 같은 내용을 글로 찍고 끝난다(시험 · 스크립트용)
+//!   nexa-link-ui --frames <n> [--home <dir> | --system]   창을 띄워 n장을 그리고 스스로 끝난다(시험용 · debug 빌드에만
+//!                                                          — 일회용 CI 러너에서 창이 실제로 뜨고 그려지는지 본다)
 //!   nexa-link-ui --press <n> [--home <dir> | --system]   창 없이 덤프의 n번째 버튼이 하는 일을 한다(시험용 · debug 빌드에만)
 // Windows에서 까만 콘솔 창을 함께 띄우지 않는다(표준 출력을 다른 곳으로 돌리면 `--dump`는 그대로 찍힌다).
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -33,6 +35,7 @@ const USAGE: &str = "usage: nexa-link-ui [--dump] [--home <dir> | --system]
 struct Args {
     dump: bool,
     press: Option<usize>,
+    frames: Option<u32>,
     home: Option<String>,
     system: bool,
 }
@@ -44,6 +47,15 @@ fn parse(args: &[&str]) -> Result<Args, String> {
         match *arg {
             "--dump" => out.dump = true,
             "--system" => out.system = true,
+            "--frames" if cfg!(debug_assertions) => {
+                let n = it.next().ok_or("--frames needs a number")?;
+                let n: u32 = n
+                    .parse()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| format!("'{n}' is not a number of frames (1 or more)"))?;
+                out.frames = Some(n);
+            }
             // 시험용 — 배포 빌드에는 없다(덤프와 누름 사이에 목록이 바뀌면 n번째가 다른 줄이 된다).
             "--press" if cfg!(debug_assertions) => {
                 let nth = it.next().ok_or("--press needs a button number")?;
@@ -61,8 +73,8 @@ fn parse(args: &[&str]) -> Result<Args, String> {
             other => return Err(format!("unknown argument '{other}'")),
         }
     }
-    if out.dump && out.press.is_some() {
-        return Err("--dump and --press cannot be used together".to_owned());
+    if u8::from(out.dump) + u8::from(out.press.is_some()) + u8::from(out.frames.is_some()) > 1 {
+        return Err("--dump, --press and --frames cannot be used together".to_owned());
     }
     if out.system && out.home.is_some() {
         return Err("--home and --system cannot be used together".to_owned());
@@ -143,7 +155,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    match window::run(home) {
+    match window::run(home, args.frames) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("nexa-link-ui: {e}");
@@ -164,6 +176,7 @@ mod tests {
             Ok(Args {
                 dump: true,
                 press: None,
+                frames: None,
                 home: Some("/x".to_owned()),
                 system: false
             })
@@ -176,5 +189,10 @@ mod tests {
         assert!(parse(&["--press", "0"]).is_err());
         assert!(parse(&["--press", "x"]).is_err());
         assert!(parse(&["--press", "1", "--dump"]).is_err());
+        assert_eq!(parse(&["--frames", "3"]).map(|a| a.frames), Ok(Some(3)));
+        assert!(parse(&["--frames"]).is_err());
+        assert!(parse(&["--frames", "0"]).is_err());
+        assert!(parse(&["--frames", "2", "--dump"]).is_err());
+        assert!(parse(&["--frames", "2", "--press", "1"]).is_err());
     }
 }

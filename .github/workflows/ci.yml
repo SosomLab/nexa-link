@@ -166,6 +166,27 @@ jobs:
           if command -v cygpath >/dev/null 2>&1; then BIN="$(cygpath -w "$BIN")"; fi
           NLINK_BIN="$BIN" cargo test --test dump -- --ignored 2>&1 | tee dump.log
           grep -q 'test result: ok. 1 passed' dump.log
+      # 창을 실제로 띄워 몇 장 그리고 스스로 끝나게 한다(일회용 러너 — 개인 PC에서는 창을 띄우지 않는다).
+      # 창 · 그릴 면 · 화면에 올리기 가운데 하나라도 안 되면 0이 아닌 코드로 끝난다. Linux는 화면이 없어 가상
+      # 화면(Xvfb)에서 돈다. 떠 있는 에이전트가 없으므로 "not running" 화면이 그려진다.
+      - name: display (linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y -q xvfb libxkbcommon-x11-0
+      - name: open the window for real
+        run: |
+          EXE=""; [ "$RUNNER_OS" = Windows ] && EXE=".exe"
+          UI="../../target/ui/debug/nexa-link-ui$EXE"
+          HOME_DIR="$PWD/../../target/ui/window-home"; mkdir -p "$HOME_DIR"
+          RUN=""; [ "$RUNNER_OS" = Linux ] && RUN="xvfb-run -a"
+          set +e
+          $RUN "$UI" --frames 3 --home "$HOME_DIR" > window.log 2>&1 &
+          PID=$!
+          for _ in $(seq 1 60); do kill -0 "$PID" 2>/dev/null || break; sleep 1; done
+          if kill -0 "$PID" 2>/dev/null; then kill "$PID"; echo "the window did not finish 3 frames in 60 seconds"; cat window.log; exit 1; fi
+          wait "$PID"; CODE=$?
+          cat window.log
+          echo "window exit code: $CODE"
+          [ "$CODE" = 0 ]
       - name: release size
         run: |
           cargo build --release

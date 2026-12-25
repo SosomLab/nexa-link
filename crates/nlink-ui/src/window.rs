@@ -67,6 +67,8 @@ struct App {
     /// 마우스 자리(창 안 · 픽셀).
     cursor: (i32, i32),
     scroll: view::Scroll,
+    /// 이만큼 그리고 나면 스스로 끝낸다(`--frames` · 시험용). 없으면 닫을 때까지 돈다.
+    frames_left: Option<u32>,
     /// 창을 띄우거나 그릴 면을 얻지 못한 까닭 — 있으면 `run`이 실패로 끝난다(빈 창 · 종료 코드 0으로 남지 않게).
     error: Option<String>,
 }
@@ -189,7 +191,21 @@ impl ApplicationHandler<Msg> for App {
             }
             // 크기가 바뀌면 버퍼가 새로 잡힌다 — OS가 다시 그리라고 하지 않는 곳에서도 그린다.
             WindowEvent::Resized(_) => self.request_redraw(),
-            WindowEvent::RedrawRequested => self.paint(),
+            WindowEvent::RedrawRequested => match self.paint() {
+                Err(why) if self.frames_left.is_some() => self.fail(el, why),
+                // 평소에는 한 장을 못 그려도 다음 장을 기다린다(창을 줄여 넓이가 0인 때 등).
+                Err(_) => {}
+                Ok(()) => {
+                    if let Some(left) = &mut self.frames_left {
+                        *left = left.saturating_sub(1);
+                        if *left == 0 {
+                            el.exit();
+                        } else {
+                            self.request_redraw();
+                        }
+                    }
+                }
+            },
             _ => {}
         }
     }
@@ -229,20 +245,21 @@ impl App {
         });
     }
 
-    fn paint(&mut self) {
+    /// 한 장을 그려 창에 올린다. `Err` = 올리지 못한 까닭.
+    fn paint(&mut self) -> Result<(), String> {
         let (Some(win), Some(surface)) = (self.window.clone(), self.surface.as_mut()) else {
-            return;
+            return Err("there is no window to draw into".to_owned());
         };
         let size = win.inner_size();
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
-            return;
+            return Err("the window has no area".to_owned());
         };
-        if surface.resize(w, h).is_err() {
-            return;
-        }
-        let Ok(mut buf) = surface.buffer_mut() else {
-            return;
-        };
+        surface
+            .resize(w, h)
+            .map_err(|e| format!("cannot size the drawing buffer: {e}"))?;
+        let mut buf = surface
+            .buffer_mut()
+            .map_err(|e| format!("cannot get the drawing buffer: {e}"))?;
         {
             let mut gfx = Surface::new(&mut buf, size.width as usize, size.height as usize);
             let mut dc = RasterCtx::new(&mut gfx, &self.font, self.scale);
@@ -255,7 +272,8 @@ impl App {
             self.scroll.hidden =
                 view::paint(&mut dc, &self.theme, &self.rows, &mut self.controls, frame);
         }
-        let _ = buf.present();
+        buf.present()
+            .map_err(|e| format!("cannot show the drawn frame: {e}"))
     }
 }
 
@@ -270,8 +288,8 @@ fn refresher(home: PathBuf, proxy: EventLoopProxy<Msg>) {
     });
 }
 
-/// 창을 띄우고 닫힐 때까지 돈다.
-pub(crate) fn run(home: PathBuf) -> Result<(), String> {
+/// 창을 띄우고 닫힐 때까지 돈다. `frames` = 이만큼 그리고 스스로 끝낸다(시험용 — 한 장도 못 그리면 실패).
+pub(crate) fn run(home: PathBuf, frames: Option<u32>) -> Result<(), String> {
     let found = nexa_font::system_ui_font().ok_or("cannot find a system font to draw text with")?;
     let font = Font::from_static(found.data, found.index)
         .map_err(|e| format!("cannot load the system font {}: {e:?}", found.name))?;
@@ -300,6 +318,7 @@ pub(crate) fn run(home: PathBuf) -> Result<(), String> {
         controls: view::Controls::default(),
         cursor: (0, 0),
         scroll: view::Scroll::default(),
+        frames_left: frames,
         error: None,
     };
     refresher(home, el.create_proxy());
