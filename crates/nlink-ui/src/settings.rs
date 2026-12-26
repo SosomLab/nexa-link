@@ -29,6 +29,8 @@ pub(crate) struct Pane {
     theme: RadioGroup,
     lang: RadioGroup,
     confirm: RadioGroup,
+    /// 마지막 저장이 되지 않은 까닭(되면 지운다) — 안내 줄 자리에 보인다.
+    problem: Option<String>,
 }
 
 fn toggle_label(open: bool) -> &'static str {
@@ -91,7 +93,12 @@ impl Pane {
                     .collect(),
                 &prefs.confirm_ms.to_string(),
             ),
+            problem: None,
         }
+    }
+
+    pub(crate) fn set_problem(&mut self, problem: Option<String>) {
+        self.problem = problem;
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -184,13 +191,11 @@ impl Pane {
             group.paint(dc, theme);
             y += height + px(12.0);
         }
-        dc.text(
-            pad + px(10.0),
-            y,
-            full,
-            t(Msg::SettingsNote),
-            theme.text_dim,
-        );
+        let (note, color) = match &self.problem {
+            Some(why) => (why.as_str(), theme.danger),
+            None => (t(Msg::SettingsNote), theme.text_dim),
+        };
+        dc.text(pad + px(10.0), y, full, note, color);
     }
 }
 

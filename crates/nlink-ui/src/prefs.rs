@@ -152,11 +152,33 @@ impl Prefs {
         )
     }
 
-    /// 파일에서 읽는다 — 없거나 읽을 수 없으면 기본값.
+    /// 파일에서 읽는다 — 없거나 읽을 수 없으면 기본값(창을 띄울 때 — 보여 주기만 한다).
     pub(crate) fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path)
-            .map(|text| Self::parse(&text))
-            .unwrap_or_default()
+        Self::read(path).unwrap_or_default()
+    }
+
+    /// 고쳐 쓰려고 읽는다 — 파일이 없으면 기본값이고, **있는데 읽지 못하면 오류**다(권한 · 깨진 글자).
+    /// 그때 기본값으로 덮어쓰면 읽지 못한 설정을 지우게 된다.
+    pub(crate) fn read(path: &Path) -> io::Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Ok(Self::parse(&text)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// 파일을 다시 읽어 `changes`만 고쳐 저장하고, 저장한 설정을 돌려준다 — 설정 화면과 `--set`의 한 길.
+    /// 창이 떠 있는 동안 밖에서 바뀐 값(다른 키 · 새 판의 모르는 키)을 옛 값으로 덮지 않는다.
+    pub(crate) fn update(path: &Path, changes: &[(&str, &str)]) -> Result<Self, String> {
+        let mut prefs =
+            Self::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        for (key, value) in changes {
+            prefs.set(key, value)?;
+        }
+        prefs
+            .save(path)
+            .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+        Ok(prefs)
     }
 
     /// 파일에 쓴다(임시 파일 → 이름 바꾸기 · 본인만 읽게). 폴더가 없으면 본인만 들어가는 폴더로 만든다.
@@ -171,6 +193,35 @@ impl Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_rereads_the_file_and_never_overwrites_one_it_could_not_read() {
+        let dir =
+            std::env::temp_dir().join(format!("nlink-ui-prefs-update-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(FILE);
+        // 파일이 없으면 기본값에서 시작한다.
+        let first = Prefs::update(&path, &[(KEY_THEME, "dark")]).expect("first");
+        assert_eq!(first.theme, ThemeMode::Dark);
+        // 밖에서 바뀐 값과 모르는 키가 다음 저장에 남는다.
+        std::fs::write(&path, "ui.theme=dark\nui.lang=ko\nui.future=1\n").expect("outside");
+        let next = Prefs::update(&path, &[(KEY_CONFIRM_MS, "5000")]).expect("next");
+        assert_eq!((next.lang, next.confirm_ms), (LangMode::Ko, 5000));
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            text.contains("ui.lang=ko") && text.contains("ui.future=1"),
+            "{text}"
+        );
+        // 틀린 값이면 저장하지 않는다.
+        assert!(Prefs::update(&path, &[(KEY_THEME, "pink")]).is_err());
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), text);
+        // 있는데 읽지 못하면(깨진 글자) 덮어쓰지 않는다.
+        std::fs::write(&path, [0xff_u8, 0xfe, b'\n']).expect("broken");
+        let refused = Prefs::update(&path, &[(KEY_THEME, "light")]);
+        assert!(refused.is_err_and(|e| e.contains("cannot read")));
+        assert_eq!(std::fs::read(&path).expect("read"), [0xff_u8, 0xfe, b'\n']);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn defaults_and_a_round_trip() {

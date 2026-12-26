@@ -66,6 +66,9 @@ fn parse(args: &[&str]) -> Result<Args, String> {
             "--no-tray" => out.no_tray = true,
             "--set" => {
                 let pair = it.next().ok_or("--set needs <key>=<value>")?;
+                if out.set.is_some() {
+                    return Err("--set takes one setting at a time".to_owned());
+                }
                 let (key, value) = pair
                     .split_once('=')
                     .ok_or_else(|| format!("'{pair}' is not <key>=<value>"))?;
@@ -150,11 +153,7 @@ fn prefs_path(args: &Args, home: &Path) -> Option<PathBuf> {
 /// 창의 설정 하나를 바꿔 저장한다(설정 화면과 같은 일 — 창 없이).
 fn set_pref<'a>(path: Option<&'a Path>, key: &str, value: &str) -> Result<&'a Path, String> {
     let path = path.ok_or("cannot find a settings folder for this user")?;
-    let mut prefs = prefs::Prefs::load(path);
-    prefs.set(key, value)?;
-    prefs
-        .save(path)
-        .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+    prefs::Prefs::update(path, &[(key, value)])?;
     Ok(path)
 }
 

@@ -437,20 +437,29 @@ impl App {
 
     /// 설정 화면에서 고른 것을 반영하고 저장한다.
     fn apply(&mut self, changes: &[crate::settings::Change]) {
-        let mut failed = None;
-        for (key, value) in changes {
-            if let Err(why) = self.prefs.set(key, value) {
-                failed = Some(why);
-            }
-        }
+        let pairs: Vec<(&str, &str)> = changes.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        // 파일을 다시 읽어 고른 것만 고친다(창이 떠 있는 동안 밖에서 바뀐 값을 덮지 않는다).
         let saved = match &self.prefs_at {
-            Some(path) => self
-                .prefs
-                .save(path)
-                .map_err(|e| tf(Text::SettingsNotSaved, &[&e])),
-            None => Err(crate::i18n::t(Text::SettingsNowhere).to_owned()),
+            Some(path) => crate::prefs::Prefs::update(path, &pairs),
+            None => Err(String::new()),
         };
-        // 화면에는 저장하지 못해도 반영한다(이번 창 동안은 고른 대로 보인다) — 못 한 까닭은 결과 줄에.
+        let problem = match saved {
+            Ok(prefs) => {
+                self.prefs = prefs;
+                None
+            }
+            Err(why) => {
+                // 저장하지 못해도 화면에는 반영한다(이번 창 동안은 고른 대로 보인다) — 까닭은 설정 화면에.
+                for (key, value) in &pairs {
+                    let _ = self.prefs.set(key, value);
+                }
+                Some(if why.is_empty() {
+                    crate::i18n::t(Text::SettingsNowhere).to_owned()
+                } else {
+                    why
+                })
+            }
+        };
         self.theme_mode = self.prefs.theme;
         let os = self.window.as_ref().and_then(|w| {
             w.set_theme(match self.theme_mode {
@@ -468,9 +477,9 @@ impl App {
         // 글이 바뀌었을 수 있다 — 버튼과 설정 화면을 새 언어로 다시 만든다.
         self.controls = view::Controls::with_confirm_ms(self.prefs.confirm_ms);
         self.pane = Pane::new(&self.prefs, self.pane.is_open());
-        if let Some(why) = failed.or(saved.err()) {
-            self.notice = Some(Row::new(Tone::Bad, why));
-        }
+        // 언어를 바꾼 뒤의 글로 적는다. 다음 저장이 되면 사라진다(새 Pane에는 없다).
+        self.pane
+            .set_problem(problem.map(|why| tf(Text::SettingsNotSaved, &[&why])));
         self.rows = compose(&self.model, self.notice.as_ref());
         self.controls.sync(&self.rows, Instant::now());
         self.sync_tray();
