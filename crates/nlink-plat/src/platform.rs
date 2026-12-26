@@ -310,6 +310,79 @@ fn open_lock_file(path: &Path, mode: u32) -> io::Result<fs::File> {
     Ok(file)
 }
 
+/// 고쳐 쓰려고 읽는 파일을 연다 — 연결 파일(심볼릭 · 하드)이면 거절한다. 없으면 `None`.
+///
+/// 읽은 글을 그대로 새 파일에 옮겨 적는 흐름(`config --set`)에서 쓴다: 링크를 따라가 읽으면 **다른 파일의
+/// 내용**이 새 파일에 실리고, 그 파일은 폴더 주인에게 넘어간다(관리자가 기기 공용 폴더를 고칠 때 — 폴더
+/// 주인인 서비스 계정이 root만 읽는 파일을 걸어 둘 수 있다). 경로로 검사하고 다시 여는 방식은 그 사이에
+/// 바꿔치기할 틈이 남으므로, 따라가지 않고 **연 파일**에서 확인하고 그 파일에서 읽는다.
+#[cfg(unix)]
+pub fn read_unlinked_text(path: &Path) -> io::Result<Option<String>> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let refused = |what: &str| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{} {what}; put a regular file there (or edit the file it points to)",
+                path.display()
+            ),
+        )
+    };
+    if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(refused("is a link"));
+    }
+    let mut file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(OPEN_NOFOLLOW_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(match fs::symlink_metadata(path) {
+                Ok(m) if m.file_type().is_symlink() => refused("is a link"),
+                _ => e,
+            })
+        }
+    };
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(refused("is not a regular file"));
+    }
+    if meta.nlink() != 1 {
+        return Err(refused("has another name (hard link)"));
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(Some(text))
+}
+
+/// Windows: 연결 파일을 만들려면 보통 관리자 권한이 필요하다 — 심볼릭 링크만 거절한다.
+#[cfg(not(unix))]
+pub fn read_unlinked_text(path: &Path) -> io::Result<Option<String>> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "{} is a link; put a regular file there (or edit the file it points to)",
+                    path.display()
+                ),
+            ))
+        }
+        Ok(m) if !m.file_type().is_file() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} is not a regular file", path.display()),
+            ))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        _ => {}
+    }
+    fs::read_to_string(path).map(Some)
+}
+
 /// Windows는 새 파일이 폴더의 권한을 물려받고, 연결 파일을 만들려면 보통 관리자 권한이 필요하다
 /// (개발자 모드에서는 아니다 — 여기서는 따로 막지 않는다).
 #[cfg(not(unix))]
@@ -356,7 +429,7 @@ pub fn edit_lock(home: &Path, patient: bool) -> io::Result<EditLock> {
             Err(fs::TryLockError::WouldBlock) => {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
-                    "the allow list is being changed by another nexa-link; try again",
+                    "it is being changed by another nexa-link; try again",
                 ))
             }
             Err(fs::TryLockError::Error(e)) => return Err(e),

@@ -216,9 +216,11 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
             "--program" => program = Some(value(arg, &mut it)?.to_owned()),
             "--set" => {
                 let pair = value(arg, &mut it)?;
-                let (key, val) = pair
-                    .split_once('=')
-                    .ok_or_else(|| format!("--set {pair}: write it as <key>=<value>"))?;
+                let (key, val) = pair.split_once('=').ok_or_else(|| {
+                    // 값을 다른 글자로 붙여 쓴 경우(`key:value`) 그 값이 비밀일 수 있다 — 키 부분만 찍는다.
+                    let key = nlink_agent::settings::key_part(pair);
+                    format!("--set {key}: write it as <key>=<value>")
+                })?;
                 if set.is_some() {
                     return Err("--set takes one setting at a time".to_owned());
                 }
@@ -724,6 +726,11 @@ mod tests {
             Ok(Command::ConfigSet { value, .. }) if value == "a=b"
         ));
         assert!(parse(&["config", "--set", "net.public_relay"]).is_err());
+        let err = parse(&["config", "--set", "net.relay_token:s3cret"]).expect_err("no =");
+        assert!(
+            err.contains("net.relay_token") && !err.contains("s3cret"),
+            "{err}"
+        );
         assert!(parse(&["config", "--set", "a=1", "--set", "b=2"]).is_err());
         assert!(parse(&["status", "--set", "a=1"]).is_err());
         assert!(parse(&["config", "--set", "a=1", "--relay", "https://relay.example"]).is_err());

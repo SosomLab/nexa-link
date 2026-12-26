@@ -1305,6 +1305,49 @@ fn config_set_changes_one_setting_in_the_file_and_refuses_a_bad_one() {
         );
     }
     assert_eq!(std::fs::read_to_string(&conf).expect("conf"), before);
+    // 켰는데 쓰이지 않는 경우를 알린다(직접 정한 릴레이가 그 자리를 대신한다).
+    std::fs::write(&conf, "net.relay=https://relay.example\n").expect("write");
+    let unused = run_ok(&[
+        "config",
+        "--set",
+        "net.public_relay=on",
+        "--home",
+        home.path(),
+    ]);
+    assert!(
+        unused.contains("note: net.public_relay=on has no effect"),
+        "{unused}"
+    );
+    // 연결 파일은 따라가지 않는다 — 다른 파일의 내용이 새 설정 파일에 실리지 않고, 둘 다 그대로다.
+    #[cfg(unix)]
+    {
+        let elsewhere = Path::new(home.path()).join("elsewhere");
+        std::fs::write(&elsewhere, "root:FAKEHASH:1::\n").expect("other file");
+        for hard in [false, true] {
+            std::fs::remove_file(&conf).expect("remove");
+            if hard {
+                std::fs::hard_link(&elsewhere, &conf).expect("hard link");
+            } else {
+                std::os::unix::fs::symlink(&elsewhere, &conf).expect("symlink");
+            }
+            let err = run_err(&[
+                "config",
+                "--set",
+                "net.public_relay=on",
+                "--home",
+                home.path(),
+            ]);
+            assert!(err.contains("link"), "hard={hard}: {err}");
+            assert_eq!(
+                std::fs::read_to_string(&elsewhere).expect("other"),
+                "root:FAKEHASH:1::\n"
+            );
+            let still_link = std::fs::symlink_metadata(&conf).expect("meta");
+            assert_eq!(still_link.file_type().is_symlink(), !hard, "hard={hard}");
+        }
+        std::fs::remove_file(&conf).expect("remove");
+        std::fs::remove_file(&elsewhere).expect("remove");
+    }
     // 남은 임시 파일이 없다.
     let left: Vec<_> = std::fs::read_dir(home.path())
         .expect("home")

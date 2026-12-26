@@ -211,11 +211,11 @@ pub(crate) fn config_set(home_dir: &Path, key: &str, value: &str) -> Result<(), 
         .map_err(|e| format!("settings in {}: {e}", home_dir.display()))?;
     // 남이 쓸 수 있는 설정 파일은 고쳐 쓰지도 않는다(읽을 때와 같은 검사).
     platform::check_guarded(&path, platform::Guard::UserMade).map_err(|e| e.to_string())?;
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
+    // 연결 파일은 따라가지 않는다 — 읽은 글을 그대로 새 파일에 옮겨 적으므로, 따라가면 다른 파일의 내용이
+    // 새 설정 파일에 실린다(그리고 폴더 주인에게 넘어간다).
+    let text = platform::read_unlinked_text(&path)
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
     let changed = nlink_agent::settings::set_in_text(&text, key, value)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     if changed == text {
@@ -224,6 +224,10 @@ pub(crate) fn config_set(home_dir: &Path, key: &str, value: &str) -> Result<(), 
     }
     home::save_settings_text(home_dir, &changed).map_err(|e| format!("{}: {e}", path.display()))?;
     println!("saved {key}={} ({})", value.trim(), path.display());
+    // 켰는데 쓰이지 않는 경우를 조용히 넘기지 않는다(직접 정한 릴레이가 그 자리를 대신한다).
+    if Settings::from_text(&changed).is_ok_and(|(s, _)| s.public_relay && !s.relay.is_empty()) {
+        println!("note: net.public_relay=on has no effect: net.relay names your own relays");
+    }
     // 떠 있는 에이전트는 시작할 때 읽은 설정으로 돈다 — 조용히 넘기지 않는다.
     if platform::control_ask(home_dir, &control::Request::Status.encode()).is_ok() {
         println!("note: the running 'expose' keeps its old settings until it is stopped and started again");

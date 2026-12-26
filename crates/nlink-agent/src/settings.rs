@@ -755,8 +755,10 @@ impl Settings {
 pub fn set_in_text(text: &str, key: &str, value: &str) -> Result<String, String> {
     let value = value.trim();
     let Some(info) = KEYS.iter().find(|k| k.key == key) else {
+        // 키 자리에 값이 붙어 왔을 수 있다(`key:value=`) — 키에 쓰는 글자까지만 찍는다.
         return Err(format!(
-            "unknown setting '{key}' (see 'nexa-link config' for the keys)"
+            "unknown setting '{}' (see 'nexa-link config' for the keys)",
+            key_part(key)
         ));
     };
     if key == KEY_NET_RELAY_TOKEN {
@@ -771,25 +773,45 @@ pub fn set_in_text(text: &str, key: &str, value: &str) -> Result<String, String>
         let line = raw.trim();
         !line.starts_with('#') && line.split_once('=').map_or(line, |(k, _)| k.trim()) == key
     };
-    let mut out = String::with_capacity(text.len() + key.len() + value.len() + 2);
+    // 줄 끝(LF · CRLF)까지 그대로 둔다 — 다른 줄은 한 바이트도 바꾸지 않는다.
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out = String::with_capacity(text.len() + key.len() + value.len() + 4);
     let mut placed = false;
-    for raw in text.lines() {
-        if names(raw) {
-            if placed {
-                continue;
-            }
-            out.push_str(&format!("{key}={value}"));
-            placed = true;
-        } else {
+    for raw in text.split_inclusive('\n') {
+        let body = raw.trim_end_matches(['\r', '\n']);
+        if !names(body) {
             out.push_str(raw);
+            continue;
         }
-        out.push('\n');
+        if placed {
+            continue;
+        }
+        out.push_str(&format!("{key}={value}"));
+        out.push_str(&raw[body.len()..]);
+        placed = true;
     }
     if !placed {
-        out.push_str(&format!("{key}={value}\n"));
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push_str(eol);
+        }
+        out.push_str(&format!("{key}={value}{eol}"));
     }
     Settings::from_text(&out).map_err(|e| e.to_string())?;
     Ok(out)
+}
+
+/// 오류 글에 찍을 키 부분 — 설정 키에 쓰는 글자(영문 소문자 · 숫자 · `.` · `_`)가 이어지는 데까지만.
+/// 사용자가 키와 값을 틀린 꼴로 붙여 쓰면(`key:value`) 그 값이 비밀일 수 있다.
+#[must_use]
+pub fn key_part(text: &str) -> &str {
+    const MAX: usize = 40;
+    let end = text
+        .char_indices()
+        .find(|(i, c)| {
+            *i >= MAX || !(c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_'))
+        })
+        .map_or(text.len(), |(i, _)| i);
+    &text[..end]
 }
 
 /// 릴레이 주소로 받아도 되는가 — `https://…`이거나, 평문 `http://`이면 **이 PC 자신**(loopback)일 때만.
@@ -1035,6 +1057,34 @@ mod tests {
             "{secret}"
         );
         assert!(set_in_text("net.bind=nope\n", KEY_NET_PUBLIC_RELAY, "on").is_err());
+        // 줄 끝은 그대로다(CRLF 파일 · 끝에 줄바꿈이 없는 파일) — 값이 같으면 글도 같다.
+        let crlf = "# mine\r\nnet.public_relay=off\r\nacl.silent_deny=on\r\n";
+        assert_eq!(
+            set_in_text(crlf, KEY_NET_PUBLIC_RELAY, "off").expect("same"),
+            crlf
+        );
+        assert_eq!(
+            set_in_text(crlf, KEY_NET_PUBLIC_RELAY, "on").expect("crlf"),
+            "# mine\r\nnet.public_relay=on\r\nacl.silent_deny=on\r\n"
+        );
+        assert_eq!(
+            set_in_text("# mine\r\nacl.silent_deny=on", KEY_NET_PUBLIC_RELAY, "on").expect("add"),
+            "# mine\r\nacl.silent_deny=on\r\nnet.public_relay=on\r\n"
+        );
+        let bare = "net.public_relay=on";
+        assert_eq!(
+            set_in_text(bare, KEY_NET_PUBLIC_RELAY, "on").expect("bare"),
+            bare
+        );
+        // 키 자리에 붙어 온 값은 오류 글에 실리지 않는다.
+        let glued = set_in_text("", "net.relay_token:s3cret", "").expect_err("glued");
+        assert!(
+            glued.contains("'net.relay_token'") && !glued.contains("s3cret"),
+            "{glued}"
+        );
+        assert_eq!(key_part("net.bind"), "net.bind");
+        assert_eq!(key_part("Net"), "");
+        assert_eq!(key_part(&"a".repeat(99)).len(), 40);
     }
 
     #[test]
