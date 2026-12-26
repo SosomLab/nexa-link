@@ -8,6 +8,14 @@ sha256sum <file>                  # Linux
 certutil -hashfile <file> SHA256  # Windows
 ```
 
+## New in 0.2.0
+
+- **Public relay switch.** `nexa-link config --set net.public_relay=on` on both PCs lets them find each other through the relay run by SosomLab, with no relay of your own. It is off by default, and relays you name in `net.relay` (or with `--relay`) take its place. What the relay sees is listed in `PRIVACY.md`.
+- **`config --set <key>=<value>`** changes one setting in `settings.conf` and leaves the other lines as they are.
+- **`autostart --enable` / `--disable` / `--state`** registers `expose` as a login item of the current user (no administrator needed).
+- **Run your own relay**: [`packaging/relay`](https://github.com/SosomLab/nexa-link/tree/main/packaging/relay) has a configuration example, a systemd unit and a check script.
+- When the settings folder path is too long for the control channel, the error now says what to do.
+
 ## Which file
 
 | Your PC | Install (runs as a system service) | Portable (no install, no administrator) |
@@ -68,8 +76,9 @@ Then open your remote desktop program on the address `connect` prints (for examp
 
 Two PCs behind different routers need a relay to find each other. Both sides must name the same relay. The relay is only where they meet and agree on a direct path: session data goes directly between the two PCs (one narrow exception for UDP is described in `PRIVACY.md`). If no direct path can be opened, the connection is refused instead of being carried by the relay.
 
-- **Portable / command line**: add `--relay https://<your relay>` to `expose` and to `connect`.
-- **Installed service**: put the relay into the service's settings file and restart the service.
+- **Public relay (new)**: run `nexa-link config --set net.public_relay=on` on both PCs (with the `--system` prefix above for an installed service, then restart the service). Nothing else is needed.
+- **Your own relay, portable / command line**: add `--relay https://<your relay>` to `expose` and to `connect`.
+- **Your own relay, installed service**: put the relay into the service's settings file and restart the service.
 
 | | Settings file | Restart |
 | --- | --- | --- |
@@ -77,13 +86,13 @@ Two PCs behind different routers need a relay to find each other. Both sides mus
 | macOS | `/Library/Application Support/nexa-link/settings.conf` | `sudo launchctl kickstart -k system/com.sosomlab.nexa-link.system` |
 | Linux | `/var/lib/nexa-link/settings.conf` | `sudo systemctl restart nexa-link` |
 
-The line to add (as administrator): `net.relay=https://<your relay>`
+The line to add (as administrator): `net.relay=https://<your relay>` (or run `<prefix> config --set net.relay=https://<your relay>`)
 
 Both sides print `relay ready <url>` once they reach the relay and `path direct <peer>` once the direct path is open; `<prefix> status` shows the relay's state for the service. `nexa-link doctor` checks this device's side of the network.
 
 ## What has been checked
 
-Every package was installed on a CI machine of its OS before it was attached here (service registered, a tunnel round trip, removal). Two PCs on different networks have not been tried yet, and Apple Silicon has only been run on CI machines. Restarting the macOS service with the command above, and an installed service reaching a real relay through `net.relay`, have not been tried yet either.
+Every package was installed on a CI machine of its OS before it was attached here (service registered, a tunnel round trip, removal). Two PCs on different networks have not been tried yet, and Apple Silicon has only been run on CI machines. The public relay switch was tried with two programs on one PC (they met through the relay and moved to the direct path); crossing two different routers has not been tried. A login item made by `autostart --enable` has not been watched through a real login yet. Restarting the macOS service with the command above, and an installed service reaching a real relay through `net.relay`, have not been tried yet either.
 
 ## Not in this release
 

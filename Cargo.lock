@@ -2041,7 +2041,7 @@ dependencies = [
 
 [[package]]
 name = "nexa-link"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nlink-agent",
  "nlink-core",
@@ -2052,7 +2052,7 @@ dependencies = [
 
 [[package]]
 name = "nlink-agent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nlink-core",
  "tokio",
@@ -2060,11 +2060,11 @@ dependencies = [
 
 [[package]]
 name = "nlink-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "nlink-iroh"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures-core",
  "iroh",
@@ -2076,7 +2076,7 @@ dependencies = [
 
 [[package]]
 name = "nlink-plat"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nlink-core",
  "tokio",
