@@ -827,8 +827,15 @@ pub(crate) fn autostart(
         args.extend(["--relay".to_owned(), relay.clone()]);
     }
     if login.is_some() {
-        login::register(Item::Agent, std::path::Path::new(exe), &args)
+        let replaced = login::register(Item::Agent, std::path::Path::new(exe), &args)
             .map_err(|e| format!("autostart --enable: {e}"))?;
+        if let Some(path) = replaced {
+            // 그 자리는 `autostart`가 안내하는 손 등록 자리와 같다 — 고쳐 둔 정의였을 수 있다.
+            println!(
+                "note: replaced a different definition at {}",
+                path.display()
+            );
+        }
         println!("on: 'expose' starts when you log in, from the next login on (start it now with 'nexa-link expose')");
         if crate::platform::OS_KIND == nlink_plat::home::OsKind::Windows {
             println!("note: it runs in a console window that stays open while you are logged in; closing that window stops it");
