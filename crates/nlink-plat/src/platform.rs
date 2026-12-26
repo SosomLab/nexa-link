@@ -364,6 +364,33 @@ pub fn edit_lock(home: &Path, patient: bool) -> io::Result<EditLock> {
     }
 }
 
+/// "이 홈을 보는 창은 하나"를 지키는 잠금. 쥐고 있는 동안만 유효하고 프로세스가 끝나면 OS가 푼다.
+#[derive(Debug)]
+pub struct WindowLock {
+    _file: fs::File,
+}
+
+const WINDOW_LOCK_FILE: &str = "nexa-link-ui.lock";
+
+/// 창 잠금을 잡는다 — 다른 창이 쥐고 있으면 `Ok(None)`. 홈 폴더를 만들지 않는다(창은 보여 주기만
+/// 한다 — 폴더가 없으면 오류이고, 부르는 쪽은 막지 않고 띄우면 된다). 다른 잠금 파일처럼 연결 파일 ·
+/// 다른 이름이 붙은 파일 · 파이프는 거절한다(관리자가 서비스 계정의 홈으로 창을 띄울 수 있다). 본인만
+/// 열 수 있게 한다 — 읽기로만 열어도 잠금을 쥘 수 있어서, 남이 열 수 있으면 창을 못 뜨게 막을 수 있다.
+pub fn window_lock(home: &Path) -> io::Result<Option<WindowLock>> {
+    if !home.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the settings folder does not exist",
+        ));
+    }
+    let file = open_lock_file(&home.join(WINDOW_LOCK_FILE), 0o600)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(WindowLock { _file: file })),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
 /// "이 홈으로 떠 있는 에이전트는 하나"를 지키는 잠금. 쥐고 있는 동안만 유효하고, 프로세스가 어떻게
 /// 끝나든(강제 종료 포함) OS가 풀어 준다 — 파일은 남아도 된다(잠금은 파일이 아니라 열린 핸들에 있다).
 #[derive(Debug)]
@@ -851,6 +878,23 @@ mod edit_lock_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn one_window_lock_per_home_and_no_folder_is_made() {
+        let dir = std::env::temp_dir().join(format!("nlink-winlock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // 폴더가 없으면 만들지 않고 오류.
+        assert!(super::window_lock(&dir).is_err());
+        assert!(!dir.exists());
+        super::create_private_dir(&dir).expect("mkdir");
+        let first = super::window_lock(&dir).expect("lock");
+        assert!(first.is_some());
+        assert!(super::window_lock(&dir).expect("second").is_none());
+        // 먼저 뜬 창이 끝나면 자리가 난다(파일은 남아도 된다).
+        drop(first);
+        assert!(super::window_lock(&dir).expect("again").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 잠금 파일 자리에 심어 둔 것(연결 파일 · 다른 이름이 붙은 파일 · 파이프)에 말려들지 않는다.
     #[cfg(unix)]
     #[test]
@@ -863,8 +907,10 @@ mod edit_lock_tests {
         let target = dir.join("made-by-following-the-link");
         std::os::unix::fs::symlink(&target, home.join("allow.lock")).expect("symlink");
         std::os::unix::fs::symlink(&target, home.join("agent.lock")).expect("symlink");
+        std::os::unix::fs::symlink(&target, home.join("nexa-link-ui.lock")).expect("symlink");
         assert!(edit_lock(&home, false).is_err());
         assert!(super::agent_lock(&home).is_err());
+        assert!(super::window_lock(&home).is_err());
         assert!(!target.exists(), "the link must not be followed");
         // 다른 이름이 붙은 파일(하드 링크): 소유권이 딴 이름으로 넘어가지 않게 거절한다.
         std::fs::remove_file(home.join("allow.lock")).expect("rm");

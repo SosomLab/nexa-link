@@ -176,7 +176,12 @@ fn main() -> ExitCode {
     let _seat = match take_seat(&home) {
         Seat::Taken => {
             eprintln!("nexa-link-ui: {ALREADY_OPEN}");
-            leave_note(&home.join(ERROR_NOTE), ALREADY_OPEN, cfg!(windows));
+            leave_note(
+                &home.join(ERROR_NOTE),
+                "nexa-link-ui",
+                ALREADY_OPEN,
+                cfg!(windows),
+            );
             return ExitCode::SUCCESS;
         }
         Seat::Mine(file) => Some(file),
@@ -197,14 +202,11 @@ fn main() -> ExitCode {
         }
         Err(e) => {
             eprintln!("nexa-link-ui: {e}");
-            leave_note(&note, &e, cfg!(windows));
+            leave_note(&note, COULD_NOT_OPEN, &e, cfg!(windows));
             ExitCode::from(1)
         }
     }
 }
-
-/// 창이 떠 있는 동안 잡고 있는 잠금 파일(설정 폴더 안 · 내용 없음 · 프로그램이 끝나면 OS가 잠금을 푼다).
-const SEAT_FILE: &str = "nexa-link-ui.lock";
 
 const ALREADY_OPEN: &str =
     "the window is already open for this settings folder; look for its tray icon";
@@ -212,27 +214,20 @@ const ALREADY_OPEN: &str =
 /// 이 설정 폴더의 창 자리.
 #[derive(Debug)]
 enum Seat {
-    /// 내가 잡았다 — 이 파일을 쥐고 있는 동안 내 자리다.
-    Mine(std::fs::File),
+    /// 내가 잡았다 — 이것을 쥐고 있는 동안 내 자리다.
+    Mine(platform::WindowLock),
     /// 다른 창이 잡고 있다.
     Taken,
-    /// 알 수 없다(폴더가 없다 · 쓸 수 없다 · 잠금을 지원하지 않는다).
+    /// 알 수 없다(폴더가 없다 · 쓸 수 없다 · 잠금 파일 자리에 다른 것이 있다 · 잠금을 지원하지 않는다).
     Unknown,
 }
 
+/// 잠금 파일은 `nlink-plat`이 연다 — 연결 파일을 따라가지 않고 본인만 열 수 있게(에이전트 잠금과 같은 방어).
 fn take_seat(home: &Path) -> Seat {
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(home.join(SEAT_FILE));
-    let Ok(file) = file else {
-        return Seat::Unknown;
-    };
-    match file.try_lock() {
-        Ok(()) => Seat::Mine(file),
-        Err(std::fs::TryLockError::WouldBlock) => Seat::Taken,
-        Err(std::fs::TryLockError::Error(_)) => Seat::Unknown,
+    match platform::window_lock(home) {
+        Ok(Some(lock)) => Seat::Mine(lock),
+        Ok(None) => Seat::Taken,
+        Err(_) => Seat::Unknown,
     }
 }
 
@@ -244,14 +239,13 @@ const ERROR_NOTE: &str = "nexa-link-ui-error.txt";
 /// Windows의 창 프로그램은 콘솔이 없어 표준 오류에 찍은 글이 버려진다 — 사용자는 "눌러도 안 뜬다"로만 겪는다.
 /// 다른 OS는 터미널이나 시스템 기록에 남으므로 파일을 만들지 않는다. 폴더가 없거나 쓸 수 없으면 조용히
 /// 넘어간다(폴더를 새로 만들지 않는다).
-fn leave_note(path: &Path, why: &str, enabled: bool) {
+fn leave_note(path: &Path, lead: &str, why: &str, enabled: bool) {
     if enabled {
-        let _ = std::fs::write(
-            path,
-            format!("nexa-link-ui could not open its window: {why}\n"),
-        );
+        let _ = std::fs::write(path, format!("{lead}: {why}\n"));
     }
 }
+
+const COULD_NOT_OPEN: &str = "nexa-link-ui could not open its window";
 
 #[cfg(test)]
 mod tests {
@@ -267,8 +261,9 @@ mod tests {
         // 먼저 뜬 창이 끝나면 자리가 난다(파일은 남아도 된다).
         drop(first);
         assert!(matches!(take_seat(&dir), Seat::Mine(_)));
-        // 폴더가 없으면 막지 않는다.
+        // 폴더가 없으면 막지 않는다(만들지도 않는다).
         assert!(matches!(take_seat(&dir.join("missing")), Seat::Unknown));
+        assert!(!dir.join("missing").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -320,17 +315,17 @@ mod tests {
         let folder = tmp.join(format!("note-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let note = folder.join(ERROR_NOTE);
-        leave_note(&note, "no font", true);
+        leave_note(&note, COULD_NOT_OPEN, "no font", true);
         assert!(!folder.exists());
         std::fs::create_dir_all(&folder).expect("test folder");
-        leave_note(&note, "no font", false);
+        leave_note(&note, COULD_NOT_OPEN, "no font", false);
         assert!(!note.exists());
-        leave_note(&note, "no font", true);
+        leave_note(&note, COULD_NOT_OPEN, "no font", true);
         assert_eq!(
             std::fs::read_to_string(&note).expect("note"),
             "nexa-link-ui could not open its window: no font\n"
         );
-        leave_note(&note, "no display", true);
+        leave_note(&note, COULD_NOT_OPEN, "no display", true);
         assert!(std::fs::read_to_string(&note)
             .expect("note")
             .ends_with("no display\n"));
