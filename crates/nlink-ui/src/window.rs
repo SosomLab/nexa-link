@@ -489,7 +489,7 @@ impl App {
             for (item, on) in did.logins {
                 match crate::set_login(item, on, &self.home) {
                     Ok(None) => {}
-                    Ok(Some(at)) => remark = Some(tf(Text::LoginReplaced, &[&at.display()])),
+                    Ok(Some(note)) => remark = Some(note),
                     Err(why) => problem = Some(tf(Text::LoginNotChanged, &[&why])),
                 }
             }

@@ -325,6 +325,24 @@ pub fn register(item: Item, exe: &Path, args: &[String]) -> io::Result<Option<Pa
     Ok(write_entry(&entry)?.then_some(entry.path))
 }
 
+/// 지금 등록돼 있는 것이 `exe` · `args`로 적을 것과 **다른가** — 다르면 그 자리. 없으면 `None`.
+/// 끄기 전에 본다: 그 자리는 손으로 둔 정의의 자리와 같아서, 지우면 거기 적어 둔 옵션이 사라진다.
+/// Windows(레지스트리 값)는 견주지 않는다 — 언제나 `None`.
+pub fn differs(item: Item, exe: &Path, args: &[String]) -> Option<PathBuf> {
+    let home = user_home().ok()?;
+    let entry = entry(
+        crate::platform::OS_KIND,
+        item,
+        &home,
+        &here(&home),
+        exe.to_str()?,
+        args,
+    )?;
+    std::fs::read(&entry.path)
+        .is_ok_and(|old| old != entry.text.as_bytes())
+        .then_some(entry.path)
+}
+
 /// Windows: `program`이 대신 띄우게 등록한다 — 콘솔 프로그램인 에이전트를 `Run`에 바로 적으면 로그인해 있는
 /// 동안 까만 창이 떠 있다. 창 프로그램(콘솔이 없다)이 `--start-agent`로 조용히 띄운다.
 pub fn register_command(item: Item, program: &Path, args: &[String]) -> io::Result<()> {

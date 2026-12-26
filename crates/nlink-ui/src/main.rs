@@ -299,18 +299,12 @@ pub(crate) fn logins() -> (Option<bool>, bool) {
     )
 }
 
-/// 로그인 항목을 켜거나 끈다(설정 화면의 스위치 — 에이전트 쪽은 `nexa-link autostart --enable`과 같은 일).
-pub(crate) fn set_login(
+/// 로그인 항목에 적을 것: (프로그램, 인자, 그 프로그램을 그대로 적는가 — Windows의 에이전트는 아니다).
+fn login_plan(
     item: nlink_plat::login::Item,
-    on: bool,
     home: &Path,
-) -> Result<Option<PathBuf>, String> {
-    use nlink_plat::login::{self, Item};
-    if !on {
-        return login::unregister(item)
-            .map(|()| None)
-            .map_err(|e| e.to_string());
-    }
+) -> Result<(PathBuf, Vec<String>, bool), String> {
+    use nlink_plat::login::Item;
     let system = WATCHING_SYSTEM.load(std::sync::atomic::Ordering::Relaxed);
     if item == Item::Agent && system {
         return Err(t(Msg::StartIsService).to_owned());
@@ -322,22 +316,47 @@ pub(crate) fn set_login(
     let direct = !cfg!(windows);
     let args = login_command(item, home, system, direct);
     match item {
-        Item::Window => login::register(item, &window, &args),
+        Item::Window => Ok((window, args, true)),
         Item::Agent => {
             let agent = agent_program();
             if !agent.is_absolute() {
                 // PATH에서 찾는 이름뿐이다 — 로그인 항목에는 정해진 자리만 적는다.
                 return Err(t(Msg::LoginNoAgent).to_owned());
             }
-            if direct {
-                // 명령줄(`autostart --enable --relay …`)로 둔 정의를 덮으면 그 옵션이 사라진다 — 알린다.
-                login::register(item, &agent, &args)
+            Ok(if direct {
+                (agent, args, true)
             } else {
-                login::register_command(item, &window, &args).map(|()| None)
-            }
+                (window, args, false)
+            })
         }
     }
-    .map_err(|e| e.to_string())
+}
+
+/// 로그인 항목을 켜거나 끈다(설정 화면의 스위치 — 에이전트 쪽은 `nexa-link autostart --enable`과 같은 일).
+/// 돌려주는 것 = 알릴 것(실패는 아니다): 이 창이 적을 것과 **다른 정의**를 덮었거나 지웠다 — 그 자리는
+/// 명령줄(`autostart --enable --relay …`)이나 손으로 둔 정의의 자리와 같아서, 거기 적혀 있던 옵션이 사라진다.
+pub(crate) fn set_login(
+    item: nlink_plat::login::Item,
+    on: bool,
+    home: &Path,
+) -> Result<Option<String>, String> {
+    use nlink_plat::login;
+    if !on {
+        // 지우기 전에 견준다(무엇을 적었을지 알 수 없으면 견주지 않고 지운다 — 끄는 것은 막지 않는다).
+        let other = login_plan(item, home)
+            .ok()
+            .and_then(|(program, args, _)| login::differs(item, &program, &args));
+        login::unregister(item).map_err(|e| e.to_string())?;
+        return Ok(other.map(|at| tf(Msg::LoginRemovedOther, &[&at.display()])));
+    }
+    let (program, args, direct) = login_plan(item, home)?;
+    let replaced = if direct {
+        login::register(item, &program, &args)
+    } else {
+        login::register_command(item, &program, &args).map(|()| None)
+    }
+    .map_err(|e| e.to_string())?;
+    Ok(replaced.map(|at| tf(Msg::LoginReplaced, &[&at.display()])))
 }
 
 /// 덤프의 `nth`번째 버튼이 하는 일을 한다(창 없이 — 확인 단계도 없다).
