@@ -84,7 +84,7 @@ cargo build --release          # needs the sibling repository ../nexa-ui next to
 - `--dump` prints the same lines as text and exits without opening a window.
 - On Windows and macOS it adds a tray icon (a dot: green = running, grey = not running, amber = unknown). With the icon, closing the window only hides it; open it again from the icon, and use the icon's menu to quit the window program (the agent keeps running). `--no-tray` turns the icon off, and closing then quits. Linux has no tray icon yet.
 
-It is not in the packages or the portable bundle yet. The tray icon is new code that nobody has seen on a real desktop yet. Adding a device still needs the command line (`nexa-link allow …`). So far it has been checked by tests that draw into an off-screen buffer and drive a real agent, and on CI runners for the three OSes the window opens and draws both the "not running" screen and a running agent with its allow list and buttons (checked from screenshots). Pressing the buttons with a mouse and real displays have not been tried by hand yet.
+It is not in the packages or the portable bundle yet. The tray icon has been seen to come up on the Windows and macOS CI runners, but nobody has clicked it by hand yet. Adding a device still needs the command line (`nexa-link allow …`). So far it has been checked by tests that draw into an off-screen buffer and drive a real agent, and on CI runners for the three OSes the window opens and draws both the "not running" screen and a running agent with its allow list and buttons (checked from screenshots). Pressing the buttons with a mouse and real displays have not been tried by hand yet.
 
 ## Quick start
 
