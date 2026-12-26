@@ -296,11 +296,17 @@ async fn loopback_datagrams() {
         assert_eq!(recv_dgram(&cb).await, b"direct");
 
         // 3) 너무 큰 것은 TooLarge.
-        let max = ca.max_datagram_size().unwrap();
-        assert_eq!(
-            ca.send_datagram(&vec![0u8; max + 1], false),
-            Err(DatagramError::TooLarge)
-        );
+        //    상한을 읽은 뒤 보내기 전에 경로 MTU 탐색이 한 걸음 나가면 상한이 커져 한 바이트 큰 것이
+        //    들어간다(이 시험만 100회 중 2회 — 협업 세션 재현) — 보낸 뒤에도 상한이 그대로일 때만 본다.
+        //    그 사이에 나간 것은 뒤에서 읽지 않는다.
+        loop {
+            let max = ca.max_datagram_size().unwrap();
+            let sent = ca.send_datagram(&vec![0u8; max + 1], false);
+            if ca.max_datagram_size() == Some(max) {
+                assert_eq!(sent, Err(DatagramError::TooLarge));
+                break;
+            }
+        }
         assert_eq!(
             ca.send_datagram(&vec![0u8; 64 * 1024], true),
             Err(DatagramError::TooLarge)
