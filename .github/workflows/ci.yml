@@ -100,6 +100,12 @@ jobs:
           # 유휴 반납을 끈 것과 견준다(DR-17 — 반납이 이 OS에서 실제로 줄이는가). 메모리 줄만 남긴다.
           NLINK_MEASURE_NO_BUDGET=1 NLINK_MEASURE_SETTINGS="mem.reclaim_idle_secs=0" bash scripts/measure.sh > no-reclaim.log 2>&1 || { cat no-reclaim.log; exit 1; }
           echo "# without reclaim (mem.reclaim_idle_secs=0)"; grep -E '_kb=|^settings=|★' no-reclaim.log
+          # (임시 · T-66) macOS 러너의 UDP 묶음 손실 20~36%는 접속 측 → 제공 측 구간에서 난다(8ad9ed8의 구간 자료).
+          # 송신 대기열을 넷 배로 하면 주는지 본다 — 줄면 대기열, 그대로면 소켓이나 OS 쪽이다. 원인이 가려지면 지운다.
+          if [ "$RUNNER_OS" = macOS ]; then
+            NLINK_MEASURE_NO_BUDGET=1 NLINK_MEASURE_SETTINGS="udp.send_buffer_bytes=262144" bash scripts/measure.sh > big-queue.log 2>&1 || true
+            echo "# with udp.send_buffer_bytes=262144"; grep -E 'udp_|^settings=|★' big-queue.log || true
+          fi
       # Windows 측정(T-28): 같은 흐름을 Git Bash로 — 프로세스 수치는 PowerShell로 읽는다.
       - name: measure (windows)
         if: runner.os == 'Windows'
