@@ -465,7 +465,8 @@ pub fn control_serve(
         fs::DirBuilder::new().mode(0o700).create(&nursery)?;
     }
     let newborn = nursery.join("s");
-    let opened = tokio::net::UnixListener::bind(&newborn).and_then(|listener| {
+    let opened = socket_path_fits(&newborn).and_then(|()| tokio::net::UnixListener::bind(&newborn));
+    let opened = opened.and_then(|listener| {
         fs::set_permissions(&newborn, fs::Permissions::from_mode(0o600))?;
         fs::rename(&newborn, &path)?;
         Ok(listener)
@@ -629,11 +630,49 @@ pub fn control_cleanup(home: &Path) {
     let _ = home;
 }
 
+/// 유닉스 소켓 경로가 들어가는 칸의 크기(끝의 0까지 — macOS · BSD 104 · 그 밖 108).
+#[cfg(unix)]
+const SOCKET_PATH_ROOM: usize = if cfg!(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+)) {
+    104
+} else {
+    108
+};
+
+/// 소켓 경로가 OS의 칸에 들어가는가. 넘으면 **사용자가 할 일을 적은** 오류를 낸다 — OS의 원문
+/// ("path must be shorter than SUN_LEN")으로는 무엇을 고쳐야 하는지 알 수 없다(포터블 묶음을 깊은 폴더에
+/// 풀었을 때 `status` · `stop`이 그 문구로 실패했다 — T-71).
+#[cfg(unix)]
+fn socket_path_fits(path: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let len = path.as_os_str().as_bytes().len();
+    if len < SOCKET_PATH_ROOM {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "the settings folder path is too long for the control channel ({len} bytes, at most {} fit); \
+             'status', 'stop' and the window need it: move the folder (or the portable bundle) to a \
+             shorter path, or point --home at one",
+            SOCKET_PATH_ROOM - 1
+        ),
+    ))
+}
+
 /// 떠 있는 에이전트에게 요청 한 줄을 보내고 답 전체를 받는다(런타임 없이 · 기다림에 상한).
 #[cfg(unix)]
 pub fn control_ask(home: &Path, request: &str) -> io::Result<String> {
     use std::io::{Read, Write};
-    let mut stream = std::os::unix::net::UnixStream::connect(home.join(CONTROL_SOCKET))?;
+    let path = home.join(CONTROL_SOCKET);
+    socket_path_fits(&path)?;
+    let mut stream = std::os::unix::net::UnixStream::connect(path)?;
     stream.set_read_timeout(Some(CONTROL_TIMEOUT))?;
     stream.set_write_timeout(Some(CONTROL_TIMEOUT))?;
     stream.write_all(request.as_bytes())?;
@@ -1070,6 +1109,13 @@ mod tests {
             }
         });
         let asked = std::time::Instant::now();
+        // 경로가 길면 OS의 원문 대신 할 일을 적은 오류가 난다(묻는 쪽 · 여는 쪽 모두 같은 글).
+        let deep = dir.join("d".repeat(SOCKET_PATH_ROOM));
+        let long = control_ask(&deep, "x\n").expect_err("too long");
+        assert_eq!(long.kind(), io::ErrorKind::InvalidInput);
+        assert!(long.to_string().contains("shorter path"), "{long}");
+        assert!(socket_path_fits(Path::new(&"p".repeat(SOCKET_PATH_ROOM - 1))).is_ok());
+        assert!(socket_path_fits(Path::new(&"p".repeat(SOCKET_PATH_ROOM))).is_err());
         let got = control_ask(&dir, "x\n");
         let took = asked.elapsed();
         let _ = fs::remove_dir_all(&dir);
