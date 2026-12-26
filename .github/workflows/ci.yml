@@ -145,8 +145,11 @@ jobs:
           key: relay
       - name: clippy (relay-test)
         run: cargo clippy -p nlink-iroh --features relay-test --all-targets -- -D warnings
+      # 회차를 늘려 돌리고 출력을 남긴다 — Windows에서 가끔 멈추는 것이 느려서인지 진짜 멈춤인지 가리려고(T-65).
       - name: relay tests
-        run: cargo test -p nlink-iroh --features relay-test --test relay
+        env:
+          NLINK_TEST_ROUNDS: 12
+        run: cargo test -p nlink-iroh --features relay-test --test relay -- --nocapture
       # 이름이 바뀌거나 #[ignore]가 빠지면 0개를 돌리고도 통과하므로 "1 passed"를 확인한다.
       - name: two real programs through a loopback relay
         shell: bash

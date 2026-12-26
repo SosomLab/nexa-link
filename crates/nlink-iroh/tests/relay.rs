@@ -155,7 +155,7 @@ async fn a_stream_opened_before_the_direct_path_is_not_stranded() {
 /// 나가지 않았다(협업 세션 재현: 고정한 경로가 닫힌 8번 중 1번 · 6초 무응답).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stream_survives_its_pinned_direct_path_closing() {
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicU8, Ordering};
     // 갈고리가 "고정한 경로가 닫힌 뒤에 바이트를 넘기는" 틈을 일부러 벌린다. 틈이 생긴 회차는 지켜 주는 것이
     // 없으면 멈춘다(협업 세션 실측: 수정 전 60회 중 닫힌 54회 모두 멈춤 · 수정 뒤 60회 모두 정상). 틈이
     // 생기지 않는 회차도 있어 여러 번 돌린다(지킴이를 끄면 20회 중 19회 멈춤 — 협업 세션 실측).
@@ -173,10 +173,14 @@ async fn a_stream_survives_its_pinned_direct_path_closing() {
             SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
         ];
         let (a, b, ca, cb) = meet_bound(&url, DatagramGuard::Strict, binds).await;
+        // 멈추면 어느 쪽이 어디까지 갔는지 남긴다(T-65 — 느린 것인지 멈춘 것인지 가리려고).
+        let (at_a, at_b) = (AtomicU8::new(0), AtomicU8::new(0));
         let asked = async {
             let (mut sa, mut ra) = ca.open_stream().await.unwrap();
+            at_a.store(1, Ordering::Relaxed);
             sa.restrict_to_direct().unwrap();
             sa.write_all(b"hello").await.unwrap();
+            at_a.store(2, Ordering::Relaxed);
             let mut buf = [0u8; 5];
             // `open_service`가 하듯 답을 기다리는 동안 고정을 지킨다.
             tokio::select! {
@@ -184,23 +188,41 @@ async fn a_stream_survives_its_pinned_direct_path_closing() {
                 () = read_exact(&mut ra, &mut buf) => {}
                 () = sa.keep_direct() => unreachable!(),
             }
+            at_a.store(3, Ordering::Relaxed);
             sa.finish().await.unwrap();
             buf
         };
         let answered = async {
             let (mut sb, mut rb) = cb.accept_stream().await.unwrap();
+            at_b.store(1, Ordering::Relaxed);
             sb.restrict_to_direct().unwrap();
             let mut buf = [0u8; 5];
             read_exact(&mut rb, &mut buf).await;
+            at_b.store(2, Ordering::Relaxed);
             sb.write_all(&buf).await.unwrap();
+            at_b.store(3, Ordering::Relaxed);
             sb.finish().await.unwrap();
         };
+        let started = std::time::Instant::now();
         let both = timeout(Duration::from_secs(10), async {
             tokio::join!(asked, answered)
         })
         .await;
         nlink_iroh::PIN_UNSELECTED_FOR_TEST.store(round + 1 < rounds, Ordering::Relaxed);
-        let (got, ()) = both.unwrap_or_else(|_| panic!("round {round}: the stream was stranded"));
+        println!("relay: round {round} took {:?}", started.elapsed());
+        let (got, ()) = both.unwrap_or_else(|_| {
+            // 단계: 0 = 스트림 전 · 1 = 스트림 열림/받음 · 2 = 머리말 씀/읽음 · 3 = 답 읽음/씀.
+            panic!(
+                "round {round}: the stream was stranded (asking side at step {}, answering side at step {}; \
+                 path a={:?} b={:?}; bytes a={:?} b={:?})",
+                at_a.load(Ordering::Relaxed),
+                at_b.load(Ordering::Relaxed),
+                ca.path_state(),
+                cb.path_state(),
+                ca.path_bytes(),
+                cb.path_bytes()
+            )
+        });
         assert_eq!(&got, b"hello");
         a.close().await;
         b.close().await;
