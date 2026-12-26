@@ -34,8 +34,9 @@ hostname = ["relay.example"]
 contact = "admin@relay.example"
 cert_dir = "/var/lib/iroh-relay"
 
-# What one client may send to the relay. Session data does not go through the relay
-# (Nexa Link is direct-only), so a low limit is enough; these are starting values, not measured ones.
+# What one client may send to the relay. Nexa Link sends no session data through the relay
+# (it is direct-only), so a low limit does not slow it down. What this limit holds back is other
+# iroh programs relaying their data through an open relay. Starting values, not measured ones.
 [limits.client.rx]
 bytes_per_second = 65536
 max_burst_bytes = 262144

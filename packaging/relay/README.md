@@ -9,9 +9,10 @@ The relay is not part of Nexa Link. It is `iroh-relay`, the server of the [iroh]
 project, version **1.7.0** to match the iroh version Nexa Link is built with. This folder holds the
 settings and the service definition to run it for Nexa Link on a Linux server with systemd.
 
-What has been checked: one server set up exactly this way (certificate issued, two `nexa-link`
-programs met through it and moved to a direct path, 2026-12-27). Not checked: certificate renewal,
-other init systems, other versions of `iroh-relay`, the shared-token setting on that server.
+What has been checked: one server with these settings and this service definition (certificate
+issued, two `nexa-link` programs met through it and moved to a direct path, 2026-12-27). Not checked:
+the install steps below as written, certificate renewal, other init systems, other versions of
+`iroh-relay`, the token and device-list settings (`access.shared_token`, `access.allowlist`) on that server.
 
 ## What you need
 
@@ -37,7 +38,9 @@ other init systems, other versions of `iroh-relay`, the shared-token setting on 
    ```
 
 3. Copy `config.toml.example` to `/etc/iroh-relay/config.toml`, replace `relay.example` and the
-   contact address, and decide who may use the relay (the `access` lines):
+   contact address, and decide who may use the relay (the `access` lines). As it comes, the example
+   leaves the relay open to everyone: for a relay only you and your devices use, pick the device list
+   or a token.
 
    ```sh
    sudo install -m 0640 -o root -g iroh-relay config.toml.example /etc/iroh-relay/config.toml
@@ -56,8 +59,7 @@ other init systems, other versions of `iroh-relay`, the shared-token setting on 
 6. Check from another machine: `bash check.sh relay.example` prints `RELAY OK`. The first start needs
    a few seconds to get its certificate.
 
-On a server with SELinux in enforcing mode, a program under `/opt` started by systemd ran without
-extra rules on the server that was checked; if yours refuses, look at `journalctl -u iroh-relay` and the audit log.
+If SELinux blocks the program, look at `journalctl -u iroh-relay` and the audit log.
 
 ## Use it from Nexa Link
 
@@ -73,15 +75,19 @@ net.relay=https://relay.example
 net.relay_token=<token>        # only if the relay asks for one (access.shared_token)
 ```
 
+If you list more than one relay in `net.relay`, put the same one first on both devices: the
+connecting side looks for the other device on the first relay.
+
 `nexa-link doctor` says whether the relay and its address discovery answer. A line `relay ready` from
 `expose` means it has its seat on the relay; `path direct` means the two devices now talk directly.
 
 ## Keeping it
 
 - **Who may use it.** An open relay can be used by anyone who knows its name, for any iroh program,
-  not only Nexa Link. Session data does not pass through it, so the cost is connections and memory,
-  but you may still prefer a token or an allow list (see the settings file). Address discovery on
-  UDP 7842 answers everyone regardless.
+  not only Nexa Link. Nexa Link sends no session data through it, but other iroh programs may relay
+  theirs: that costs you bandwidth, and their traffic leaves from your server's address. The
+  per-client rate limit in the settings file only caps it. Use the device list or a token unless you
+  mean to run a public relay. Address discovery on UDP 7842 answers everyone regardless.
 - **What it logs.** The service log (`journalctl -u iroh-relay`) holds the IP addresses and the first
   characters of the IDs of the devices that connect. Decide how long you keep it.
 - **Stopping.** The service stops the server with SIGINT so that it cleans up.

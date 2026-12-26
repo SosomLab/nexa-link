@@ -30,7 +30,8 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 
-# About 160 KB per connected device was measured on one machine; 192M is room for roughly 1,000.
+# About 160 KB per connected device was measured on one machine (up to 200 devices); 192M is room
+# for roughly 1,000 (an estimate). At the limit the service is ended and starts again.
 MemoryMax=192M
 
 [Install]
