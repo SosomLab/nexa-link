@@ -36,6 +36,8 @@ pub(crate) struct Model {
 /// (`nexa-link stop` · `nexa-link revoke` — 창에만 있는 기능은 없다 · DR-18).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
+    /// 에이전트를 띄운다(명령줄 `nexa-link expose`와 같다 — 창이 그 프로그램을 대신 띄운다).
+    Start,
     /// 에이전트를 끝낸다.
     Stop,
     /// 그 줄의 허용을 거둔다.
@@ -49,15 +51,22 @@ impl Action {
     /// 버튼에 적는 글.
     pub(crate) fn label(&self) -> &'static str {
         match self {
+            Self::Start => "Start",
             Self::Stop => "Stop",
             Self::Revoke { .. } => "Revoke",
         }
+    }
+
+    /// 두 번 눌러야 하는가 — 열린 세션을 끊는 것(끝내기 · 거두기)만. 띄우기는 잃는 것이 없어 한 번에 한다.
+    pub(crate) fn confirms(&self) -> bool {
+        !matches!(self, Self::Start)
     }
 
     /// 보낼 요청들. 요청 하나가 실을 수 있는 서비스 수에는 상한이 있다(`control::MAX_SERVICES`) — 허용 목록의
     /// 한 줄은 그보다 길 수 있으므로(같은 기한의 서비스가 모두 한 줄에 모인다) 나눠 보낸다.
     fn requests(&self) -> Vec<Request> {
         match self {
+            Self::Start => Vec::new(),
             Self::Stop => vec![Request::Stop],
             Self::Revoke { peer, services } => services
                 .chunks(control::MAX_SERVICES)
@@ -81,7 +90,7 @@ impl Action {
         use std::io::ErrorKind;
         // 결과 줄은 맨 위에 오른다 — 확인할 곳은 그 아래다.
         let where_ = match self {
-            Self::Stop => "status",
+            Self::Start | Self::Stop => "status",
             Self::Revoke { .. } => "list",
         };
         let send = |request: &Request| {
@@ -99,6 +108,8 @@ impl Action {
             other => format!("could not confirm ({other}); check the {where_} below"),
         };
         match self {
+            // 띄우기는 제어 통로의 요청이 아니다(받을 에이전트가 아직 없다) — `main::start_agent`가 한다.
+            Self::Start => Err("not done; starting is not a request to a running agent".to_owned()),
             Self::Stop => {
                 let reply = send(&Request::Stop)?;
                 control::parse_ack(&reply)
@@ -296,9 +307,13 @@ impl Model {
                 out.push((Tone::Dim, why.clone()));
             }
             Agent::NotRunning(why) => {
+                actions.push((out.len(), Action::Start));
                 out.push((Tone::Bad, "not running".to_owned()));
                 out.push((Tone::Dim, why.clone()));
-                out.push((Tone::Dim, "start it with: nexa-link expose".to_owned()));
+                out.push((
+                    Tone::Dim,
+                    "Start runs 'nexa-link expose' for this folder".to_owned(),
+                ));
             }
             Agent::Running { status, rules } => {
                 actions.push((out.len(), Action::Stop));
@@ -496,11 +511,14 @@ mod tests {
             Err(std::io::ErrorKind::NotFound.into())
         });
         let dump = model.dump();
-        assert!(dump.contains("! not running\n"), "{dump}");
+        assert!(dump.contains("! not running  [1 Start]\n"), "{dump}");
         assert!(
-            dump.contains(". start it with: nexa-link expose\n"),
+            dump.contains(". Start runs 'nexa-link expose' for this folder\n"),
             "{dump}"
         );
+        // 띄우기는 한 번에 한다(잃는 것이 없다) — 끝내기 · 거두기만 두 번 누른다.
+        assert!(!Action::Start.confirms());
+        assert!(Action::Stop.confirms());
         assert!(!dump.contains("Sessions"), "{dump}");
     }
 
@@ -600,15 +618,11 @@ mod tests {
                 "{dump}"
             );
             assert_eq!(
-                dump.contains("! not running\n"),
+                dump.contains("! not running  [1 Start]\n"),
                 not_running,
                 "{kind:?}: {dump}"
             );
-            assert_eq!(
-                dump.contains("start it with"),
-                not_running,
-                "{kind:?}: {dump}"
-            );
+            assert_eq!(dump.contains("[1 Start]"), not_running, "{kind:?}: {dump}");
             assert_eq!(
                 dump.contains("! cannot tell whether it is running\n"),
                 !not_running,

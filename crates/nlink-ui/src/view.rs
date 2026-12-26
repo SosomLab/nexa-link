@@ -206,7 +206,8 @@ impl Controls {
         redraw |= !inv.is_empty();
         let mut fire = None;
         if let Some(action) = clicked {
-            if self.armed.as_ref().map(|(a, _)| a) == Some(&action) {
+            if !action.confirms() || self.armed.as_ref().map(|(a, _)| a) == Some(&action) {
+                // 확인이 필요 없는 동작(띄우기)은 한 번에 — 다른 버튼이 기다리던 확인은 물린다.
                 self.armed = None;
                 fire = Some(action);
             } else {

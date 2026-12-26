@@ -119,9 +119,75 @@ fn load(home: &Path) -> model::Model {
     model::Model::load(home, |request| platform::control_ask(home, request))
 }
 
-/// 버튼이 시킨 일을 제어 통로로 보낸다.
+/// 버튼이 시킨 일을 한다 — 띄우기는 프로그램을 띄우고, 나머지는 제어 통로로 보낸다.
 fn act(home: &Path, action: &model::Action) -> Result<String, String> {
+    if *action == model::Action::Start {
+        return start_agent(home);
+    }
     action.perform(|request| platform::control_ask(home, request))
+}
+
+/// 기기 공용 에이전트(`--system`)를 보는 중인가 — 그것은 OS의 서비스라 창이 띄우지 않는다.
+static WATCHING_SYSTEM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 띄울 `nexa-link` 프로그램: `NLINK_BIN`(개발 · 시험) → 이 프로그램 옆의 것(설치본 · 포터블 묶음) → PATH의 것.
+fn agent_program() -> PathBuf {
+    if let Some(bin) = std::env::var_os("NLINK_BIN").filter(|v| !v.is_empty()) {
+        return PathBuf::from(bin);
+    }
+    let name = if cfg!(windows) {
+        "nexa-link.exe"
+    } else {
+        "nexa-link"
+    };
+    platform::program_path()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
+        .filter(|beside| beside.is_file())
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
+/// 에이전트가 답하기를 기다리는 횟수 · 간격(합쳐 3초).
+const START_TRIES: u32 = 30;
+const START_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// 에이전트를 띄운다(`nexa-link expose --home <이 폴더>`) — 창과 따로 돌고, 창이 끝나도 남는다.
+fn start_agent(home: &Path) -> Result<String, String> {
+    if WATCHING_SYSTEM.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(
+            "not done; this is the installed service - start it with the system's service tools"
+                .to_owned(),
+        );
+    }
+    let program = agent_program();
+    let mut child = platform::background_command(&program)
+        .arg("expose")
+        .arg("--home")
+        .arg(home)
+        .spawn()
+        .map_err(|e| format!("not done; could not run {}: {e}", program.display()))?;
+    let mut ended = None;
+    for _ in 0..START_TRIES {
+        if let Ok(Some(status)) = child.try_wait() {
+            ended = Some(status);
+            break;
+        }
+        let status = nlink_core::control::Request::Status.encode();
+        if platform::control_ask(home, &status).is_ok() {
+            break;
+        }
+        std::thread::sleep(START_WAIT);
+    }
+    // 끝난 자식을 거둬 준다(창이 떠 있는 동안 죽은 프로세스로 남지 않게).
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    match ended {
+        Some(status) => Err(format!(
+            "not done; the agent ended right away ({status}) - run 'nexa-link expose' in a terminal to see why"
+        )),
+        None => Ok("the agent is starting".to_owned()),
+    }
 }
 
 /// 덤프의 `nth`번째 버튼이 하는 일을 한다(창 없이 — 확인 단계도 없다).
@@ -156,6 +222,7 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    WATCHING_SYSTEM.store(args.system, std::sync::atomic::Ordering::Relaxed);
     if args.dump {
         print!("{}", load(&home).dump());
         return ExitCode::SUCCESS;

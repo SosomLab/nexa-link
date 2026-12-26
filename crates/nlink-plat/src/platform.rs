@@ -364,6 +364,33 @@ pub fn edit_lock(home: &Path, patient: bool) -> io::Result<EditLock> {
     }
 }
 
+/// 뒤에서 돌 프로그램을 띄울 준비를 한다 — 창(GUI)이 에이전트를 띄울 때 쓰는 **한 곳**이다.
+///
+/// - 표준 입출력을 모두 닫는다(부모의 터미널 · 파이프에 매이지 않게 — 부모가 끝나도 쓰기 오류가 나지 않는다).
+/// - Windows: 콘솔(까만 창)을 띄우지 않고 부모의 Ctrl-C 묶음에서 뺀다. `cmd /C`를 거치지 않는다.
+/// - 유닉스: 새 프로세스 묶음에 둔다(부모 터미널의 Ctrl-C가 함께 끝내지 않게).
+pub fn background_command(program: &Path) -> std::process::Command {
+    use std::process::Stdio;
+    let mut command = std::process::Command::new(program);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        /// `CREATE_NO_WINDOW` | `CREATE_NEW_PROCESS_GROUP`.
+        const QUIET: u32 = 0x0800_0000 | 0x0000_0200;
+        command.creation_flags(QUIET);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    command
+}
+
 /// "이 홈을 보는 창은 하나"를 지키는 잠금. 쥐고 있는 동안만 유효하고 프로세스가 끝나면 OS가 푼다.
 #[derive(Debug)]
 pub struct WindowLock {

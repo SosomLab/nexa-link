@@ -65,7 +65,7 @@ fn the_dump_follows_the_real_agent_through_the_control_channel() {
     // 떠 있는 에이전트가 없을 때.
     let id = run(&["id", "--home", &home_text]);
     let before = dump(&home_text);
-    assert!(before.contains("! not running\n"), "{before}");
+    assert!(before.contains("! not running  [1 Start]\n"), "{before}");
 
     // 띄운 뒤 — 같은 홈의 상태 · 허용 목록이 보인다.
     run(&["allow", &id, "ssh", "--home", &home_text]);
@@ -140,15 +140,38 @@ fn the_dump_follows_the_real_agent_through_the_control_channel() {
         "expose did not stop cleanly: {status:?}"
     );
 
-    // 끝난 뒤 — 다시 "떠 있지 않다" · 누를 버튼도 없다.
+    // 끝난 뒤 — 다시 "떠 있지 않다" · 버튼은 Start 하나다.
     drop(agent);
     let after = dump(&home_text);
-    assert!(after.contains("! not running\n"), "{after}");
+    assert!(after.contains("! not running  [1 Start]\n"), "{after}");
     let none = Command::new(UI)
-        .args(["--press", "1", "--home", &home_text])
+        .args(["--press", "2", "--home", &home_text])
         .env_remove("NLINK_HOME")
         .output()
         .expect("run nexa-link-ui");
     assert_eq!(none.status.code(), Some(1), "{none:?}");
+
+    // Start — 창이 에이전트를 띄운다(이 시험의 프로그램으로 · loopback에만 묶이게 설정해 둔다).
+    std::fs::write(home.join("settings.conf"), "net.bind=127.0.0.1:0\n").expect("settings");
+    let started = Command::new(UI)
+        .args(["--press", "1", "--home", &home_text])
+        .env_remove("NLINK_HOME")
+        .env("NLINK_BIN", &bin)
+        .output()
+        .expect("run nexa-link-ui");
+    assert!(started.status.success(), "{started:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&started.stdout),
+        "Start: the agent is starting\n"
+    );
+    let again = dump(&home_text);
+    assert!(again.contains("[1 Stop]\n"), "{again}");
+    // 창이 띄운 에이전트를 창으로 끝낸다(남기지 않는다).
+    assert_eq!(press(&home_text, "1"), "Stop: the agent is stopping\n");
+    let until = Instant::now() + Duration::from_secs(10);
+    while !dump(&home_text).contains("! not running") {
+        assert!(Instant::now() < until, "the started agent did not stop");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let _ = std::fs::remove_dir_all(&home);
 }
