@@ -172,6 +172,17 @@ fn main() -> ExitCode {
             }
         };
     }
+    // 창은 설정 폴더마다 하나만 띄운다 — 숨은 창(트레이)을 두고 또 켜면 아이콘이 둘이 된다.
+    let _seat = match take_seat(&home) {
+        Seat::Taken => {
+            eprintln!("nexa-link-ui: {ALREADY_OPEN}");
+            leave_note(&home.join(ERROR_NOTE), ALREADY_OPEN, cfg!(windows));
+            return ExitCode::SUCCESS;
+        }
+        Seat::Mine(file) => Some(file),
+        // 폴더가 아직 없거나 쓸 수 없다 — 막지 않고 띄운다(창은 보여 주기만 한다).
+        Seat::Unknown => None,
+    };
     let note = home.join(ERROR_NOTE);
     match window::run(
         home,
@@ -189,6 +200,39 @@ fn main() -> ExitCode {
             leave_note(&note, &e, cfg!(windows));
             ExitCode::from(1)
         }
+    }
+}
+
+/// 창이 떠 있는 동안 잡고 있는 잠금 파일(설정 폴더 안 · 내용 없음 · 프로그램이 끝나면 OS가 잠금을 푼다).
+const SEAT_FILE: &str = "nexa-link-ui.lock";
+
+const ALREADY_OPEN: &str =
+    "the window is already open for this settings folder; look for its tray icon";
+
+/// 이 설정 폴더의 창 자리.
+#[derive(Debug)]
+enum Seat {
+    /// 내가 잡았다 — 이 파일을 쥐고 있는 동안 내 자리다.
+    Mine(std::fs::File),
+    /// 다른 창이 잡고 있다.
+    Taken,
+    /// 알 수 없다(폴더가 없다 · 쓸 수 없다 · 잠금을 지원하지 않는다).
+    Unknown,
+}
+
+fn take_seat(home: &Path) -> Seat {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.join(SEAT_FILE));
+    let Ok(file) = file else {
+        return Seat::Unknown;
+    };
+    match file.try_lock() {
+        Ok(()) => Seat::Mine(file),
+        Err(std::fs::TryLockError::WouldBlock) => Seat::Taken,
+        Err(std::fs::TryLockError::Error(_)) => Seat::Unknown,
     }
 }
 
@@ -212,6 +256,21 @@ fn leave_note(path: &Path, why: &str, enabled: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_window_per_settings_folder() {
+        let dir = std::env::temp_dir().join(format!("nlink-ui-seat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let first = take_seat(&dir);
+        assert!(matches!(first, Seat::Mine(_)), "{first:?}");
+        assert!(matches!(take_seat(&dir), Seat::Taken));
+        // 먼저 뜬 창이 끝나면 자리가 난다(파일은 남아도 된다).
+        drop(first);
+        assert!(matches!(take_seat(&dir), Seat::Mine(_)));
+        // 폴더가 없으면 막지 않는다.
+        assert!(matches!(take_seat(&dir.join("missing")), Seat::Unknown));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn arguments_are_read_and_conflicts_refused() {
