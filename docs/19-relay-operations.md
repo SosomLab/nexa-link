@@ -7,7 +7,7 @@
 
 - **릴레이가 하는 일**: 두 PC가 서로의 주소를 모를 때 공개 키(ID)로 만나게 해 주고, 홀펀칭 협상 패킷을 전해 준다. 선택적으로 QUIC 주소 발견(QAD — "밖에서 보이는 내 주소")을 알려 준다.
 - **하지 않는 일**: direct-only(기본 · DR-4)에서는 **세션 데이터를 나르지 않는다**. 이 PC 실측에서 양방향 8 MiB 전송 중 릴레이 경로 0~4.3 KB(탐침 패킷으로 추정 · §2).
-- **지금 상태**: 공용 릴레이는 아직 없다 — SosomLab이 운영하기로 확정했고(DR-29 · 12-27 · 쓰는 쪽은 스위치로 켬 · 기본 꺼짐) 설치는 T-69다. 시험은 iroh `test-utils`의 자체 서명 릴레이와 실제 `iroh-relay` 실행 파일로 했고, 둘 다 127.0.0.1에서만이다. 배포 실행 파일은 릴레이의 TLS 인증서를 정상 검증하므로 **공인 인증서를 단 실제 릴레이가 있어야** 실기 확인(R-3 · R-4)을 할 수 있다.
+- **지금 상태**: SosomLab의 공용 릴레이를 12-27에 실제 서버에 띄웠다(DR-29 · T-69 · [journal 12-27 §11](journal/2026-12-27.md)) — 프로그램에 켜는 스위치와 주소는 아직 없다. 공인 인증서로 실제 `nexa-link` 둘이 만나는 것까지 확인했다(두 프로그램은 같은 PC). 그 전의 시험은 iroh `test-utils`의 자체 서명 릴레이와 실제 `iroh-relay` 실행 파일로 했고, 둘 다 127.0.0.1에서만이다. 배포 실행 파일은 릴레이의 TLS 인증서를 정상 검증하므로 **공인 인증서를 단 실제 릴레이가 있어야** 실기 확인(R-3 · R-4)을 할 수 있다.
 - **릴레이 접근 토큰**은 설정 `net.relay_token`으로 보낸다(12-24 추가 · `https` 릴레이에서만 · §5-2). 릴레이 쪽의 ID 허용 목록(`access.allowlist`)도 쓸 수 있다(단 ID 표기 변환이 필요).
 
 ## 2. 릴레이의 역할과 부담 — 실측 수치로
@@ -51,7 +51,7 @@
 - 공식 README의 빌드 방법(iroh 작업공간에서): `cargo build --profile optimized-release --package iroh-relay --features server` → `target/optimized-release/iroh-relay` — 소스: iroh-relay 1.7.0 `README.md` "Build the server".
 - crates.io에서 바로 설치: `cargo install iroh-relay --version 1.7.0 --features server` — 위 `[[bin]]` 선언으로 보아 될 것으로 **추정 · 미확인**(실행해 보지 않았다). 같은 crate의 소스를 `cargo build --release --features server --bin iroh-relay`로 짓는 것은 확인했다(12-25 · 시험 전용 의존만 뺌 · 이 PC에서 2분 30초 · 12.9 MB).
 - 판 맞추기: Nexa Link는 iroh `=1.7.0`을 쓴다. 릴레이도 **같은 1.7.0**으로 맞추는 것을 권한다(프로토콜 판 협상이 있으나 판 차이 조합은 미확인).
-- 미리 빌드된 배포본(바이너리 · 컨테이너 이미지)의 유무는 **미확인**.
+- 미리 빌드된 배포본: iroh의 GitHub 릴리스 `v1.7.0`에 `iroh-relay-v1.7.0-x86_64-unknown-linux-musl.tar.gz`(정적 링크)가 있다 — 받은 파일의 sha256을 릴리스가 준 값과 대조하고 쓴다(확인 12-27). 컨테이너 이미지는 미확인.
 
 ### 3-2. 명령줄
 
@@ -96,7 +96,7 @@
 
 ### 3-4. 최소 설정 예 — 자동 인증서(권장안)
 
-`relay.example`(A/AAAA 레코드 → 192.0.2.10)을 가정한다. **이 설정의 키 이름과 값 형식으로 기동하는 것을 확인했다**(12-25 · 주소를 loopback으로 바꾸고 인증서 발급 주소는 이 PC의 닫힌 포트로 돌렸다). 실제 인증서 발급은 **미확인**이다.
+`relay.example`(A/AAAA 레코드 → 192.0.2.10)을 가정한다. **이 설정의 키 이름과 값 형식으로 기동하는 것을 확인했다**(12-25 · 주소를 loopback으로 바꾸고 인증서 발급 주소는 이 PC의 닫힌 포트로 돌렸다). 실제 인증서도 이 형식으로 발급됐다(확인 12-27 · 기동 11초 만에 · 자동 갱신은 미확인).
 
 ```toml
 # /etc/iroh-relay/config.toml
@@ -144,9 +144,9 @@ max_burst_bytes = 262144
 - 클라이언트 쪽 설정은 릴레이 URL에서 QAD 포트를 기본 7842로 잡는다(소스: iroh-relay 1.7.0 `src/relay_map.rs`의 `impl From<RelayUrl> for RelayConfig` → `RelayQuicConfig::default()`). 서버에서 QAD를 꺼도 연결은 되지만 릴레이에 붙기까지 약 3초가 걸린다(확인 12-25 · 켜면 0.29초).
 - Nexa Link는 `presets::Minimal`로 끝점을 만든다(`crates/nlink-iroh/src/lib.rs` `bind_inner`) — 이 구성에서도 QAD 탐침이 돈다(확인 12-25 · 끝점 2개에 `qad_connections` 2).
 
-### 3-7. 서비스로 돌리기(Linux systemd 예 — 미확인)
+### 3-7. 서비스로 돌리기(Linux systemd 예 — 기동 확인 12-27)
 
-아래는 일반적인 systemd 작성법이며 이 릴레이로 검증하지 않았다.
+아래 예에 제한을 더한 것으로 실제 서버에서 기동을 확인했다. 더한 것 = `CapabilityBoundingSet` · `NoNewPrivileges` · `ProtectSystem=strict` · `ProtectHome` · `PrivateTmp` · `StateDirectoryMode=0700` · `MemoryMax`. `KillSignal=SIGINT`의 종료 동작은 아직 보지 못했다.
 
 ```ini
 # /etc/systemd/system/iroh-relay.service
@@ -256,7 +256,9 @@ nexa-link connect <peer-id> rdp --relay https://relay.example
 
 ## 7. 남은 일(체크리스트)
 
-- [ ] 실제 서버(공인 IP · `relay.example` 같은 실제 도메인 · 공인 인증서)에 `iroh-relay` 1.7.0을 띄워 §3-4 설정이 그대로 기동하는지 확인 — 키 이름 · `min_protocol_version` 형식은 ✅ 12-25(loopback) · 남은 것 = LetsEncrypt 발급과 공인 주소
+- [x] 실제 서버(공인 주소 · 공인 인증서)에 `iroh-relay` 1.7.0을 띄워 §3-4 설정이 기동하는지 — 12-27(LetsEncrypt 발급 · `/healthz` · 실제 `nexa-link` 둘이 만남)
+- [ ] 인증서 자동 갱신 · systemd 종료 동작 확인
+- [ ] 공용 릴레이의 접근 제한 · 로그 보존 기간 · 판 올리기 책임 정하기([journal 12-27 §11](journal/2026-12-27.md))
 - [ ] 서로 다른 망의 PC 2대로 직접 연결 성립 여부 · 걸리는 시간(R-3) · 릴레이를 지나는 바이트(연결당 · 유휴 · 재펀칭 · R-4)를 실제 릴레이 지표로 확인
 - [ ] 동시 접속 상한 실측(접속당 메모리는 ✅ 12-25 약 160 KB · 200개까지 · §2-3)
 - [ ] 클라이언트당 수신 속도 제한 값 결정 — loopback에서는 8 KiB/s까지 늘지 않음 ✅ 12-25(§5-3) · 남은 것 = 실제 망 · 여러 연결 동시
