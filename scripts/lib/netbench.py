@@ -11,9 +11,11 @@
       왕복 지연만 잰다(부하가 도는 동안의 값을 볼 때): <이름> rtt_p50_us=.. rtt_p90_us=.. rtt_p99_us=.. rtt_max_us=..
 
   netbench.py serve-udp                   빈 포트에 UDP 메아리 서버를 띄우고 포트를 한 줄로 찍는다
-  netbench.py uping <포트> <이름> [--pings N] [--ping-bytes N] [--gap-ms N]
+  netbench.py uping <포트> <이름> [--pings N] [--ping-bytes N] [--gap-ms N] [--burst N]
       UDP 데이터그램을 일정 간격으로 보내고 되받는다(기다리지 않고 보낸다 — 잃은 것은 잃은 대로):
       <이름> sent=.. lost_pct=.. rtt_p50_us=.. rtt_p90_us=.. rtt_p99_us=.. rtt_max_us=..
+      --burst N(기본 1) = 간격마다 N개를 한꺼번에 보낸다(화면 한 장이 여러 데이터그램으로 몰려 나가는 모양 —
+      송신 대기열이 작으면 여기서 버려진다).
   netbench.py tping <포트> <이름> [--pings N] [--ping-bytes N] [--gap-ms N]
       같은 방식(일정 간격 · 기다리지 않음)을 TCP로 — 앞 메시지가 늦으면 뒤 메시지도 함께 늦는다.
 
@@ -213,8 +215,17 @@ def bench(port, name, pings, ping_bytes, mib):
           f'mbps={mbps:.0f} bytes={total} secs={secs:.2f}', flush=True)
 
 
+def roomy(sock):
+    """받는 버퍼를 넉넉히 잡는다 — 한꺼번에 몰려온 것을 측정 도구가 버리면 재려는 것(터널)이 아니라 도구가 재어진다."""
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+    except OSError:
+        pass
+    return sock
+
+
 def serve_udp():
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock = roomy(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
     sock.bind((HOST, 0))
     print(sock.getsockname()[1], flush=True)
     while True:
@@ -233,11 +244,13 @@ def report_paced(name, sent, rtts):
           f'rtt_p99_us={pct(0.99)} rtt_max_us={rtts[-1] // 1000 if rtts else -1}', flush=True)
 
 
-def paced(kind, port, name, pings, ping_bytes, gap_ms):
-    """일정 간격으로 번호 붙은 메시지를 보내고(답을 기다리지 않는다) 되돌아온 것의 왕복 시간을 잰다."""
+def paced(kind, port, name, pings, ping_bytes, gap_ms, burst=1):
+    """일정 간격으로 번호 붙은 메시지를 보내고(답을 기다리지 않는다) 되돌아온 것의 왕복 시간을 잰다.
+    burst > 1이면 간격마다 그만큼을 한꺼번에 보낸다."""
     size = max(ping_bytes, 16)
+    burst = max(burst, 1)
     if kind == 'udp':
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock = roomy(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
         sock.connect((HOST, port))
     else:
         sock = connect(port)
@@ -279,7 +292,7 @@ def paced(kind, port, name, pings, ping_bytes, gap_ms):
     pad = bytes(size - 8)
     start = time.perf_counter()
     for seq in range(pings):
-        wait = start + seq * gap_ms / 1000.0 - time.perf_counter()
+        wait = start + (seq // burst) * gap_ms / 1000.0 - time.perf_counter()
         if wait > 0:
             time.sleep(wait)
         sent_at[seq] = time.perf_counter_ns()
@@ -308,14 +321,14 @@ def main(argv):
     if len(argv) == 2 and argv[1] == 'serve-udp':
         return serve_udp()
     if len(argv) >= 4 and argv[1] in ('uping', 'tping'):
-        opts = {'--pings': 1000, '--ping-bytes': 64, '--gap-ms': 10}
+        opts = {'--pings': 1000, '--ping-bytes': 64, '--gap-ms': 10, '--burst': 1}
         rest = argv[4:]
         for i in range(0, len(rest), 2):
             if rest[i] not in opts or i + 1 >= len(rest):
                 sys.exit(__doc__)
             opts[rest[i]] = int(rest[i + 1])
         return paced('udp' if argv[1] == 'uping' else 'tcp', int(argv[2]), argv[3],
-                     opts['--pings'], opts['--ping-bytes'], opts['--gap-ms'])
+                     opts['--pings'], opts['--ping-bytes'], opts['--gap-ms'], opts['--burst'])
     if len(argv) in (4, 5) and argv[1] == 'flood':
         return flood(int(argv[2]), float(argv[3]), float(argv[4]) if len(argv) == 5 else 0)
     if len(argv) >= 4 and argv[1] == 'multi':

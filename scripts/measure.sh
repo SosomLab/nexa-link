@@ -95,7 +95,11 @@ PORT="$(cat "${OUT}/echo.port")"
 
 ID_A="$("${BIN}" id --home "${OUT}/home-a")" || fail "id a"
 ID_B="$("${BIN}" id --home "${OUT}/home-b")" || fail "id b"
-"${BIN}" allow "${ID_A}" "tcp:${PORT}" --home "${OUT}/home-b" >/dev/null || fail "allow"
+python3 scripts/lib/netbench.py serve-udp > "${OUT}/echo-udp.port" &
+PIDS="${PIDS} $!"
+wait_for 10 test -s "${OUT}/echo-udp.port" || fail "udp echo server"
+UPORT="$(cat "${OUT}/echo-udp.port")"
+"${BIN}" allow "${ID_A}" "tcp:${PORT},udp:${UPORT}" --home "${OUT}/home-b" >/dev/null || fail "allow"
 # NLINK_MEASURE_SETTINGS="키=값;키=값" — 양쪽 설정 파일에 적어 설정값별로 비교한다.
 if [ -n "${NLINK_MEASURE_SETTINGS:-}" ]; then
   for home in "${OUT}/home-a" "${OUT}/home-b"; do printf '%s\n' "${NLINK_MEASURE_SETTINGS}" | tr ';' '\n' > "${home}/settings.conf"; done
@@ -164,6 +168,21 @@ sleep 2
 kill "${CONNECT}" 2>/dev/null; wait "${CONNECT}" 2>/dev/null
 sleep 13
 echo "released_expose_mem_kb=$(mem_kb "${EXPOSE}")" >> "${SUM}"
+# 한꺼번에 몰리는 UDP — 1,200바이트 40개를 40ms마다(약 9.6 Mbps · 화면 한 장이 여러 데이터그램으로 나가는 모양)
+# 150번 보내고 메아리로 돌아오지 않은 비율. 송신 대기열(`udp.send_buffer_bytes`)이 작으면 여기서 크게 버린다
+# (12-26 실측: 64 KiB 0.4~2.3% · 16 KiB 37~52% — 기본값을 줄였다가 이 측정이 없어 놓쳤다 · T-63).
+# 메모리 측정이 다 끝난 뒤에 따로 접속해서 잰다(앞의 수치를 흔들지 않게).
+"${BIN}" connect "${ID_B}" "udp:${UPORT}" --port 0 --addr "${ADDR}" --home "${OUT}/home-a" --bind 127.0.0.1:0 \
+  > "${OUT}/connect-udp.out" 2> "${OUT}/connect-udp.err" &
+CONNECT_UDP=$!; PIDS="${PIDS} ${CONNECT_UDP}"
+wait_for 20 grep -q '^forward-udp ' "${OUT}/connect-udp.out" || fail "udp connect did not start forwarding"
+UDP_LOCAL="$(sed -n 's/^forward-udp 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "${OUT}/connect-udp.out" | head -1)"
+[ -n "${UDP_LOCAL}" ] || fail "no local udp port"
+# 흐름이 열리고 경로가 잡힐 때까지의 첫 몇 개는 재지 않는다.
+python3 scripts/lib/netbench.py uping "${UDP_LOCAL}" udp_warmup --pings 40 --ping-bytes 1200 --gap-ms 20 > /dev/null || fail "udp warm-up"
+python3 scripts/lib/netbench.py uping "${UDP_LOCAL}" udp_burst --pings 6000 --ping-bytes 1200 --gap-ms 40 --burst 40 >> "${SUM}" || fail "udp burst"
+sed -n 's/^udp_burst .*lost_pct=\([0-9.]*\).*/udp_burst_lost_pct=\1/p' "${SUM}" >> "${SUM}"
+kill "${CONNECT_UDP}" 2>/dev/null; wait "${CONNECT_UDP}" 2>/dev/null
 # 무엇이 메모리를 붙들고 있는지(선택 · macOS) — NLINK_MEASURE_VMMAP=1이면 영역별 요약을 남긴다.
 if [ "${NLINK_MEASURE_VMMAP:-0}" = 1 ] && command -v vmmap >/dev/null 2>&1; then
   vmmap --summary "${EXPOSE}" > "${OUT}/vmmap-released.txt" 2>&1 || true
