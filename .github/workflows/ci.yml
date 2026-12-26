@@ -214,6 +214,9 @@ jobs:
           if command -v cygpath >/dev/null 2>&1; then BIN="$(cygpath -w "$BIN")"; fi
           NLINK_BIN="$BIN" cargo test --test dump -- --ignored 2>&1 | tee dump.log
           grep -q 'test result: ok. 1 passed' dump.log
+          # 설정 화면의 공용 릴레이 스위치가 실제 `nexa-link config`를 거쳐 읽고 쓰는가(설정 파일만 고친다).
+          NLINK_BIN="$BIN" cargo test --bin nexa-link-ui -- --ignored 2>&1 | tee switch.log
+          grep -q 'test result: ok. 1 passed' switch.log
       # 창을 실제로 띄워 몇 장 그리고 스스로 끝나게 한다(일회용 러너 — 개인 PC에서는 창을 띄우지 않는다).
       # 창 · 그릴 면 · 화면에 올리기 가운데 하나라도 안 되면 0이 아닌 코드로 끝난다. Linux는 화면이 없어 가상
       # 화면(Xvfb)에서 돈다. 장 수는 에이전트의 첫 답이 온 뒤부터 센다 — 떠 있는 에이전트가 없으므로 "not running"

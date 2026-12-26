@@ -49,6 +49,10 @@ ui_check() {
     # 이름이 바뀌거나 #[ignore]가 빠지면 0개를 돌리고도 통과하므로 "1 passed"를 확인한다.
     out="$(NLINK_BIN="${bin}" cargo test --quiet --test dump -- --ignored 2>&1)"; rc=$?
     printf '%s\n' "${out}"
+    [ "${rc}" -eq 0 ] && printf '%s\n' "${out}" | grep -q 'test result: ok. 1 passed' || exit 1
+    # 설정 화면의 공용 릴레이 스위치가 실제 `nexa-link config`를 거쳐 읽고 쓰는가(설정 파일만 고친다).
+    out="$(NLINK_BIN="${bin}" cargo test --quiet --bin nexa-link-ui -- --ignored 2>&1)"; rc=$?
+    printf '%s\n' "${out}"
     [ "${rc}" -eq 0 ] && printf '%s\n' "${out}" | grep -q 'test result: ok. 1 passed'
   )
 }

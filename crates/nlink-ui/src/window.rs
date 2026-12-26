@@ -495,6 +495,7 @@ impl App {
         if did.opened {
             // 열 때마다 OS에 다시 묻는다(밖에서 켜고 껐을 수 있다 — 평소에는 묻지 않는다).
             self.show_logins();
+            self.show_relay();
         }
         if did.redraw {
             // 설정 화면을 여닫으면 확인을 기다리던 버튼은 물린다.
@@ -524,6 +525,17 @@ impl App {
             self.pane.set_remark(remark);
             self.request_redraw();
         }
+        if let Some(on) = did.relay {
+            let (problem, remark) = match crate::set_public_relay(&self.home, on) {
+                Ok(note) => (None, Some(note)),
+                Err(why) => (Some(tf(Text::RelayNotChanged, &[&why])), None),
+            };
+            // 된 대로 다시 보인다(못 했으면 스위치가 제자리로 돌아간다).
+            self.show_relay();
+            self.pane.set_problem(problem);
+            self.pane.set_remark(remark);
+            self.request_redraw();
+        }
         if self.pane.is_open() {
             // 설정 화면이 떠 있는 동안 상태 화면의 버튼은 보이지 않는다 — 누름을 넘기지 않는다.
             return;
@@ -541,6 +553,12 @@ impl App {
     fn show_logins(&mut self) {
         let (agent, window) = crate::logins();
         self.pane.set_logins(agent, window);
+    }
+
+    /// 공용 릴레이 스위치의 지금 값을 설정 화면에 올린다(`nexa-link config`를 한 번 돌린다).
+    fn show_relay(&mut self) {
+        self.pane
+            .set_relay(crate::relay_state(&self.home).map(|s| s.on));
     }
 
     /// 설정 화면에서 고른 것을 반영하고 저장한다.
@@ -590,6 +608,7 @@ impl App {
         self.controls = view::Controls::with_confirm_ms(self.prefs.confirm_ms);
         self.pane = Pane::new(&self.prefs, self.pane.is_open());
         self.show_logins();
+        self.show_relay();
         // 언어를 바꾼 뒤의 글로 적는다. 다음 저장이 되면 사라진다(새 Pane에는 없다).
         self.pane
             .set_problem(problem.map(|why| tf(Text::SettingsNotSaved, &[&why])));

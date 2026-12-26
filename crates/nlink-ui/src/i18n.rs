@@ -130,6 +130,13 @@ catalog! {
     LoginNotChanged => "Not changed: {}", "바꾸지 못했습니다: {}";
     LoginReplaced => "On. It replaced a different definition at {}", "켰습니다. {}에 있던 다른 정의를 덮어썼습니다";
     LoginRemovedOther => "Off. The definition it removed was not the one this window writes: {}", "껐습니다. 지운 정의는 이 창이 적는 것과 달랐습니다: {}";
+    FindingPeers => "Finding peers", "상대 찾기";
+    UsePublicRelay => "Use the SosomLab public relay", "SosomLab 공용 릴레이 사용";
+    RelayNotChanged => "Not changed: {}", "바꾸지 못했습니다: {}";
+    RelayOn => "On. The public relay sees this device's ID and IP address and which device it looks for, never session data. The other PC must turn it on too.", "켰습니다. 공용 릴레이는 이 기기의 ID와 IP 주소, 찾는 상대를 봅니다(세션 데이터는 보지 않습니다). 상대 PC도 켜야 합니다.";
+    RelayOff => "Off.", "껐습니다.";
+    RelayOwn => "It has no effect while net.relay names relays of your own.", "net.relay에 직접 정한 릴레이가 있는 동안에는 쓰이지 않습니다.";
+    RelayRestart => "Stop the agent and start it again to apply.", "에이전트를 멈췄다가 다시 시작해야 적용됩니다.";
     LoginNoAgent => "cannot find the nexa-link program beside this window", "이 창 옆에서 nexa-link 프로그램을 찾지 못했습니다";
     // 에이전트에 닿지 못한 까닭.
     Unreadable => "the agent answered in a way this window cannot read: {}", "에이전트의 답을 이 창이 읽지 못했습니다: {}";

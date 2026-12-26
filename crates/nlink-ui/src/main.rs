@@ -300,6 +300,95 @@ fn last_line(stderr: &str) -> Option<String> {
     Some(line.chars().take(MAX_CHARS).collect())
 }
 
+/// 공용 릴레이 스위치(`net.public_relay` · DR-29)의 지금 상태.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RelayState {
+    /// 스위치가 켜져 있는가(설정 파일에 적힌 대로).
+    pub(crate) on: bool,
+    /// 직접 정한 릴레이(`net.relay`)가 있는가 — 있으면 스위치는 쓰이지 않는다.
+    pub(crate) own: bool,
+}
+
+/// `nexa-link config`가 찍은 글에서 스위치의 상태를 읽는다(순수). 그 줄이 없으면(옛 판) `None`.
+fn relay_state_in(config: &str) -> Option<RelayState> {
+    let value = |key: &str| {
+        config
+            .lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+            .map(str::trim)
+    };
+    let on = match value("net.public_relay")? {
+        "on" => true,
+        "off" => false,
+        _ => return None,
+    };
+    Some(RelayState {
+        on,
+        own: value("net.relay").is_some_and(|v| !v.is_empty()),
+    })
+}
+
+fn relay_state_with(program: &Path, home: &Path) -> Option<RelayState> {
+    let out = platform::background_command(program)
+        .arg("config")
+        .arg("--home")
+        .arg(home)
+        .stdout(std::process::Stdio::piped())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    relay_state_in(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// 공용 릴레이 스위치의 지금 상태 — 터널의 설정이라 `nexa-link config`에 묻는다(창은 그 파일을 읽지 않는다).
+/// 알 수 없으면(프로그램이 없다 · 설정 파일이 틀렸다 · 옛 판) `None` — 스위치를 보이지 않는다.
+pub(crate) fn relay_state(home: &Path) -> Option<RelayState> {
+    relay_state_with(&agent_program(), home)
+}
+
+fn set_public_relay_with(program: &Path, home: &Path, on: bool) -> Result<(), String> {
+    let pair = format!("net.public_relay={}", if on { "on" } else { "off" });
+    let out = platform::background_command(program)
+        .arg("config")
+        .arg("--set")
+        .arg(pair)
+        .arg("--home")
+        .arg(home)
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .map_err(|e| tf(Msg::CouldNotRun, &[&program.display(), &e]))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(last_line(&String::from_utf8_lossy(&out.stderr)).unwrap_or_else(|| out.status.to_string()))
+}
+
+/// 공용 릴레이 스위치를 켜거나 끈다 — `nexa-link config --set net.public_relay=on|off`와 같은 일(DR-18).
+/// 돌려주는 것 = 알릴 것: 켰을 때 누구에게 무엇이 가는가 · 쓰이지 않는 경우 · 다시 띄워야 적용된다는 것.
+pub(crate) fn set_public_relay(home: &Path, on: bool) -> Result<String, String> {
+    let program = agent_program();
+    set_public_relay_with(&program, home, on)?;
+    let own = relay_state_with(&program, home).is_some_and(|s| s.own);
+    let status = nlink_core::control::Request::Status.encode();
+    let running = platform::control_ask(home, &status).is_ok();
+    Ok(relay_remark(on, own, running))
+}
+
+/// 스위치를 바꾼 뒤 알릴 글(순수).
+fn relay_remark(on: bool, own: bool, running: bool) -> String {
+    let mut parts = vec![t(if on { Msg::RelayOn } else { Msg::RelayOff })];
+    if on && own {
+        parts.push(t(Msg::RelayOwn));
+    }
+    // 직접 정한 릴레이를 쓰는 에이전트는 이 스위치로 달라질 것이 없다.
+    if running && !own {
+        parts.push(t(Msg::RelayRestart));
+    }
+    parts.join(" ")
+}
+
 /// 로그인 항목이 띄울 명령(순수): (프로그램, 인자). `direct` = 에이전트를 로그인 항목에 바로 적는가 —
 /// Windows에서는 아니다(콘솔 프로그램이라 까만 창이 떠 있게 된다 — 창 프로그램이 `--start-agent`로 띄운다).
 fn login_command(
@@ -563,6 +652,95 @@ const COULD_NOT_OPEN: &str = "nexa-link-ui could not open its window";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_relay_switch_is_read_from_what_config_prints() {
+        let text = "# settings file: x\n_schema=1\n# on = find peers (off | on)\nnet.public_relay=on\nnet.relay=\nnet.relay_quic_port=7842\n";
+        assert_eq!(
+            relay_state_in(text),
+            Some(RelayState {
+                on: true,
+                own: false
+            })
+        );
+        assert_eq!(
+            relay_state_in("net.relay=https://relay.example\nnet.public_relay=off\n"),
+            Some(RelayState {
+                on: false,
+                own: true
+            })
+        );
+        // 그 줄이 없거나(옛 판) 모르는 값이면 스위치를 보이지 않는다. 주석 줄은 값이 아니다.
+        assert_eq!(relay_state_in("net.relay=\n"), None);
+        assert_eq!(relay_state_in("net.public_relay=maybe\n"), None);
+        assert_eq!(
+            relay_state_in("# net.public_relay=on: peers are found through x\n"),
+            None
+        );
+    }
+
+    /// 실제 `nexa-link`로 스위치를 읽고 켜고 끈다(격리 폴더 · 망을 쓰지 않는다 — 설정 파일만 고친다).
+    #[test]
+    #[ignore = "needs NLINK_BIN (scripts/gate.sh runs it)"]
+    fn the_relay_switch_reads_and_writes_through_the_real_program() {
+        let bin = std::env::var("NLINK_BIN").expect("set NLINK_BIN to the nexa-link program");
+        let bin = Path::new(&bin);
+        let home = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/ui/tmp")
+            .join(format!("relay-switch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("home");
+        let off = RelayState {
+            on: false,
+            own: false,
+        };
+        assert_eq!(relay_state_with(bin, &home), Some(off));
+        set_public_relay_with(bin, &home, true).expect("on");
+        assert_eq!(
+            relay_state_with(bin, &home),
+            Some(RelayState { on: true, ..off })
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.join("settings.conf")).expect("conf"),
+            "net.public_relay=on\n"
+        );
+        set_public_relay_with(bin, &home, false).expect("off");
+        assert_eq!(relay_state_with(bin, &home), Some(off));
+        // 틀린 설정 파일: 상태를 알 수 없고(스위치를 숨긴다) 바꾸려 하면 까닭이 돌아온다.
+        std::fs::write(home.join("settings.conf"), "net.bind=not-an-address\n").expect("bad");
+        assert_eq!(relay_state_with(bin, &home), None);
+        let why = set_public_relay_with(bin, &home, true).expect_err("bad file");
+        assert!(why.contains("net.bind"), "{why}");
+        // 없는 프로그램.
+        assert_eq!(
+            relay_state_with(Path::new("/nonexistent/nexa-link"), &home),
+            None
+        );
+        assert!(set_public_relay_with(Path::new("/nonexistent/nexa-link"), &home, true).is_err());
+        std::fs::remove_dir_all(&home).expect("clean up");
+    }
+
+    #[test]
+    fn the_remark_after_the_relay_switch_says_what_follows() {
+        // 켰다: 누구에게 무엇이 가는지를 늘 말한다.
+        let on = relay_remark(true, false, false);
+        assert!(
+            on.starts_with("On. ") && on.contains("ID and IP address"),
+            "{on}"
+        );
+        assert!(!on.contains("again"), "{on}");
+        // 에이전트가 떠 있으면 다시 띄우라고 한다.
+        assert!(relay_remark(true, false, true).ends_with("start it again to apply."));
+        assert_eq!(
+            relay_remark(false, false, true),
+            "Off. Stop the agent and start it again to apply."
+        );
+        assert_eq!(relay_remark(false, false, false), "Off.");
+        // 직접 정한 릴레이가 있으면 쓰이지 않는다 — 다시 띄울 것도 없다.
+        let own = relay_remark(true, true, true);
+        assert!(own.contains("no effect") && !own.contains("again"), "{own}");
+        assert_eq!(relay_remark(false, true, true), "Off.");
+    }
 
     /// 창은 자식 프로세스를 직접 띄우지 않는다 — `nlink_plat::platform::background_command`로만
     /// (docs/15 §2-7 · Windows에서 까만 창이 뜨지 않게). 이 크레이트의 소스에 자식을 직접 만드는 호출이 생기면 실패한다.

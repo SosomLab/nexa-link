@@ -2,7 +2,8 @@
 //!
 //! 고른 것은 곧바로 화면에 반영되고 저장된다(저장 버튼이 없다 — 고를 것이 셋뿐이고 모두 되돌릴 수 있다).
 //! 여기 있는 것은 모두 `ui.conf`를 고치는 일이다: 창 없이도 같은 일을 할 수 있다
-//! (`nexa-link-ui --set <key>=<value>` · DR-18). 터널의 설정(`settings.conf`)은 다루지 않는다.
+//! (`nexa-link-ui --set <key>=<value>` · DR-18). 터널의 설정(`settings.conf`)은 하나만 다룬다 — 공용 릴레이
+//! 스위치(`net.public_relay` · DR-29). 그것도 파일을 직접 고치지 않고 `nexa-link config --set`에 맡긴다.
 
 use nexa_ctl::controls::button::Button;
 use nexa_ctl::controls::radio::{RadioGroup, RadioOption};
@@ -36,6 +37,9 @@ pub(crate) struct Pane {
     agent_login: Switch,
     /// 에이전트 스위치를 보일 것인가 — 설치된 서비스(`--system`)를 보는 창에서는 숨긴다(부팅 때 이미 뜬다).
     agent_switch: bool,
+    /// 공용 릴레이 스위치(`net.public_relay`) — 터널의 설정이다. 지금 값을 읽지 못했으면 숨긴다.
+    relay: Switch,
+    relay_switch: bool,
     /// 마지막 저장이 되지 않은 까닭(되면 지운다) — 안내 줄 자리에 보인다.
     problem: Option<String>,
     /// 알릴 것(실패는 아니다 — 예: 다른 정의를 덮었다). `problem`이 없을 때 안내 줄 자리에 보인다.
@@ -78,6 +82,8 @@ pub(crate) struct Outcome {
     pub(crate) changes: Vec<Change>,
     /// 켜거나 끈 로그인 항목.
     pub(crate) logins: Vec<(Item, bool)>,
+    /// 켜거나 끈 공용 릴레이 스위치.
+    pub(crate) relay: Option<bool>,
 }
 
 fn toggle_label(open: bool) -> &'static str {
@@ -143,6 +149,8 @@ impl Pane {
             window_login: Switch::new(t(Msg::OpenWindowAtLogin), false),
             agent_login: Switch::new(t(Msg::StartAgentAtLogin), false),
             agent_switch: true,
+            relay: Switch::new(t(Msg::UsePublicRelay), false),
+            relay_switch: false,
             problem: None,
             remark: None,
         }
@@ -153,6 +161,12 @@ impl Pane {
         self.agent_switch = agent.is_some();
         self.agent_login.set_on(agent.unwrap_or(false));
         self.window_login.set_on(window);
+    }
+
+    /// 공용 릴레이 스위치의 지금 값을 올린다(`None` = 읽지 못했다 — 스위치를 숨긴다).
+    pub(crate) fn set_relay(&mut self, on: Option<bool>) {
+        self.relay_switch = on.is_some();
+        self.relay.set_on(on.unwrap_or(false));
     }
 
     pub(crate) fn set_problem(&mut self, problem: Option<String>) {
@@ -202,7 +216,12 @@ impl Pane {
         }
         let mut changes = Vec::new();
         let mut logins = Vec::new();
+        let mut relay = None;
         if self.open {
+            if self.relay_switch {
+                self.relay.on_event(ev, &mut inv);
+                relay = self.relay.take_toggled();
+            }
             self.window_login.on_event(ev, &mut inv);
             if let Some(on) = self.window_login.take_toggled() {
                 logins.push((Item::Window, on));
@@ -229,6 +248,7 @@ impl Pane {
             opened,
             changes,
             logins,
+            relay,
         }
     }
 
@@ -294,6 +314,23 @@ impl Pane {
             switch.paint(dc, theme);
             y += line_h + px(4.0);
         }
+        if self.relay_switch {
+            y += px(8.0);
+            dc.text(
+                pad + px(10.0),
+                y,
+                full,
+                t(Msg::FindingPeers),
+                theme.text_dim,
+            );
+            y += line_h;
+            self.relay.set_scale(scale);
+            let width = self.relay.wanted_width(dc);
+            self.relay
+                .set_bounds(Rect::new(pad + px(10.0), y, width, line_h), &mut inv);
+            self.relay.paint(dc, theme);
+            y += line_h + px(4.0);
+        }
         y += px(8.0);
         let (note, color) = match (&self.problem, &self.remark) {
             (Some(why), _) => (why.as_str(), theme.danger),
@@ -352,6 +389,18 @@ mod tests {
         // 설치된 서비스를 보는 창: 에이전트 스위치가 없다.
         pane.set_logins(None, true);
         assert!(!pane.agent_switch && pane.window_login.is_on());
+    }
+
+    #[test]
+    fn the_relay_switch_shows_only_when_its_value_could_be_read() {
+        let mut pane = Pane::new(&Prefs::default(), true);
+        assert!(!pane.relay_switch, "hidden until the value is known");
+        pane.set_relay(Some(true));
+        assert!(pane.relay_switch && pane.relay.is_on());
+        pane.set_relay(Some(false));
+        assert!(pane.relay_switch && !pane.relay.is_on());
+        pane.set_relay(None);
+        assert!(!pane.relay_switch && !pane.relay.is_on());
     }
 
     #[test]
