@@ -172,6 +172,13 @@ echo "released_expose_mem_kb=$(mem_kb "${EXPOSE}")" >> "${SUM}"
 # 150번 보내고 메아리로 돌아오지 않은 비율. 송신 대기열(`udp.send_buffer_bytes`)이 작으면 여기서 크게 버린다
 # (12-26 실측: 64 KiB 0.4~2.3% · 16 KiB 37~52% — 기본값을 줄였다가 이 측정이 없어 놓쳤다 · T-63).
 # 메모리 측정이 다 끝난 뒤에 따로 접속해서 잰다(앞의 수치를 흔들지 않게).
+# 같은 기기의 접속을 하나 더 살려 둔 채로 잰다 — 전송은 선택 경로를 상대 기기마다 하나만 두어서, 둘째 접속의
+# UDP가 직접 경로 보호(`udp.direct_guard=selected`)에 전부 막힌 적이 있다(12-26 · Windows 러너에서 100% 손실로
+# 드러났다 · 앞 접속이 닫는 말 없이 죽은 뒤에도 같다).
+"${BIN}" connect "${ID_B}" "tcp:${PORT}" --port 0 --addr "${ADDR}" --home "${OUT}/home-a" --bind 127.0.0.1:0 \
+  > "${OUT}/connect-2.out" 2> "${OUT}/connect-2.err" &
+CONNECT2=$!; PIDS="${PIDS} ${CONNECT2}"
+wait_for 20 grep -q '^path direct ' "${OUT}/connect-2.out" || fail "the second connect did not get a direct path"
 "${BIN}" connect "${ID_B}" "udp:${UPORT}" --port 0 --addr "${ADDR}" --home "${OUT}/home-a" --bind 127.0.0.1:0 \
   > "${OUT}/connect-udp.out" 2> "${OUT}/connect-udp.err" &
 CONNECT_UDP=$!; PIDS="${PIDS} ${CONNECT_UDP}"
@@ -196,8 +203,11 @@ if grep -q '^udp_burst_lost_pct=100' "${SUM}"; then
       tail -n 12 "${OUT}/${f}" 2>/dev/null | sed 's/^/#   /'
     done
   } >> "${SUM}"
+  # 손실률 예산을 판정하지 않는 곳(CI 러너)에서도 실패다 — 길이 막힌 것은 흔들림이 아니다.
+  cat "${SUM}"
+  fail "udp burst: nothing came back"
 fi
-kill "${CONNECT_UDP}" 2>/dev/null; wait "${CONNECT_UDP}" 2>/dev/null
+kill "${CONNECT_UDP}" "${CONNECT2}" 2>/dev/null; wait "${CONNECT_UDP}" "${CONNECT2}" 2>/dev/null
 # 무엇이 메모리를 붙들고 있는지(선택 · macOS) — NLINK_MEASURE_VMMAP=1이면 영역별 요약을 남긴다.
 if [ "${NLINK_MEASURE_VMMAP:-0}" = 1 ] && command -v vmmap >/dev/null 2>&1; then
   vmmap --summary "${EXPOSE}" > "${OUT}/vmmap-released.txt" 2>&1 || true
