@@ -526,6 +526,31 @@ mod tests {
             dump.contains(&format!("# Sessions (1)\n  rdp  udp  1m  {peer}\n")),
             "{dump}"
         );
+        // UDP 세션이 보낸 결과가 줄에 붙는다 — 막힌 것은 나쁜 일의 색(덤프에서는 '!')이다.
+        let session_line = |sending| {
+            let mut status = status();
+            status.sessions[0].udp_sending = Some(sending);
+            Model {
+                home: PathBuf::from("/x"),
+                agent: Agent::Running {
+                    status,
+                    rules: Ok(String::new()),
+                },
+            }
+            .dump_at(0)
+        };
+        assert!(
+            session_line(true).contains(&format!("\n  rdp  udp  sending  1m  {peer}\n")),
+            "{}",
+            session_line(true)
+        );
+        assert!(
+            session_line(false).contains(&format!(
+                "\n! rdp  udp  held (udp.direct_guard)  1m  {peer}\n"
+            )),
+            "{}",
+            session_line(false)
+        );
         assert!(
             dump.contains(&format!(
                 "# Allowed devices (2)\n  rdp,ssh  {peer}  [2 Revoke]\n  tcp:8080  2h left  {peer}  [3 Revoke]\n"

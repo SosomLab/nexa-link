@@ -456,7 +456,7 @@ mod tests {
         use nlink_core::service::Service;
         use nlink_core::wire::Kind;
         let peer = PeerId::from_bytes([9; 32]);
-        let text = status_text(&Status {
+        let mut status = Status {
             id: peer,
             uptime_secs: 3720,
             version: "0.1.0".to_owned(),
@@ -471,12 +471,26 @@ mod tests {
                 age_secs: 65,
                 udp_sending: None,
             }],
-        });
+        };
+        let text = status_text(&status);
         assert_eq!(
             text,
             format!(
                 "id {peer}\nuptime 1h2m\nversion 0.1.0\nrelay https://relay.example/ refused\nsessions 1\nsession {peer} rdp udp 1m5s\n"
             )
+        );
+        // UDP 세션이 한 번이라도 보냈으면 그 결과가 줄 끝에 붙는다.
+        status.sessions[0].udp_sending = Some(true);
+        assert!(
+            status_text(&status).ends_with(" rdp udp 1m5s sending\n"),
+            "{}",
+            status_text(&status)
+        );
+        status.sessions[0].udp_sending = Some(false);
+        assert!(
+            status_text(&status).ends_with(" rdp udp 1m5s held (udp.direct_guard)\n"),
+            "{}",
+            status_text(&status)
         );
     }
 
