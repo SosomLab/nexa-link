@@ -259,6 +259,9 @@ impl ApplicationHandler<Msg> for App {
                             // 시험 스크립트가 이 줄을 보고 화면을 찍는다. 띄워 두는 동안에도 이벤트 루프는 돈다
                             // (멈춰 있으면 창을 찍는 쪽이 답을 못 받고, 마지막 장이 화면에 오르지 않는 OS도 있다)
                             // — 끝은 `about_to_wait`가 본다.
+                            // 트레이 아이콘이 OS에 올랐는지도 적는다(시험 스크립트가 Windows · macOS에서 본다).
+                            let shown = self.tray.as_ref().is_some_and(|t| t.is_shown());
+                            eprintln!("tray {}", if shown { "shown" } else { "not shown" });
                             eprintln!("frames presented");
                             self.hold_until = Some(Instant::now() + self.hold);
                         } else {

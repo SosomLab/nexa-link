@@ -6,7 +6,7 @@
 #
 # 창은 에이전트의 첫 답 뒤 3장을 그리고 "frames presented"를 찍은 채 떠 있다가, 홈 폴더에 ui-hold-done
 # 파일이 생기면 끝난다(시간으로 맞추지 않는다). 판정 = 창 프로그램의 종료 코드(창 · 그릴 면 · 화면에 올리기
-# 가운데 하나라도 안 되면 0이 아니다). 그림(window-<이름>-<os>.png)은 사람이 본다 — 찍기가 안 되는 러너는
+# 가운데 하나라도 안 되면 0이 아니다) + Windows · macOS에서는 "tray shown" 줄. 그림(window-<이름>-<os>.png)은 사람이 본다 — 찍기가 안 되는 러너는
 # 그림 없이 넘어간다. Linux는 DISPLAY가 잡혀 있어야 한다(부르는 쪽이 Xvfb를 띄운다).
 set -u
 NAME="$1"; UI="$2"; HOME_DIR="$3"
@@ -49,4 +49,11 @@ wait "$PID"; CODE=$?
 rm -f "$HOME_DIR/ui-hold-done"
 cat "$LOG"
 echo "window '$NAME' exit code: $CODE"
-[ "$CODE" = 0 ]
+[ "$CODE" = 0 ] || exit 1
+# 트레이 아이콘이 있는 OS에서는 OS가 아이콘을 받아들였는지도 본다(창 프로그램이 스스로 적은 줄 — Windows = 셸이
+# 등록을 받음 · macOS = 메뉴 막대 항목이 만들어짐). 눈에 보이는지는 그림에서 사람이 본다. Linux에는 아이콘이 없다.
+case "$OS" in
+  Windows|macOS)
+    grep -q '^tray shown$' "$LOG" || { echo "the tray icon was not accepted by the OS"; exit 1; } ;;
+esac
+exit 0
