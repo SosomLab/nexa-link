@@ -30,12 +30,18 @@ pkg_build_release() {
   printf '%s\n' "${PKG_ROOT}/target/${NLINK_TARGET:+${NLINK_TARGET}/}release/${exe}"
 }
 
-# 문서 · 라이선스를 한 폴더에 모은다(모든 설치본이 같은 파일을 싣는다).
+# 문서 · 라이선스 · 제3자 고지문을 한 폴더에 모은다(모든 설치본이 같은 파일을 싣는다).
 pkg_stage_docs() {
   local dir="$1"
   mkdir -p "${dir}"
   cp "${PKG_ROOT}/LICENSE.md" "${PKG_ROOT}/LICENSE.ko.md" "${PKG_ROOT}/README.md" \
     "${PKG_ROOT}/PRIVACY.md" "${PKG_ROOT}/PRIVACY.ko.md" "${dir}/"
+  # 들어간 외부 crate의 라이선스 고지문(MIT · BSD · ISC · Apache-2.0은 배포할 때 함께 주라고 요구한다).
+  # 다섯 대상의 것을 한 파일로 만든다 — 어느 설치본이든 같은 파일이다.
+  local py=python3
+  command -v python3 >/dev/null 2>&1 || py=python
+  (cd "${PKG_ROOT}" && "${py}" scripts/third-party.py "${dir}/THIRD-PARTY.txt" >&2) \
+    || pkg_fail "third-party notices"
 }
 
 pkg_fail() { echo "★ PACKAGE 실패: $*"; exit 1; }

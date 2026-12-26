@@ -8,7 +8,7 @@ Nexa Link runs a small agent on both PCs: the one you connect from and the one y
 
 ## Status
 
-**Early, pre-release.** There is no installer, no package and no release yet. You build it from source and run it from a terminal.
+**Early preview.** Preview packages and portable bundles are on the [releases page](https://github.com/SosomLab/nexa-link/releases); they are not code-signed yet. You run it from a terminal.
 
 Works today (covered by tests on one machine, and by a real `ssh` client):
 
@@ -42,7 +42,7 @@ Run `nexa-link` with no arguments to print the usage. A binary built this way ha
 
 ### Packages
 
-There is no public release yet; the packages are built from this repository (CI keeps them as build artifacts).
+Preview packages are on the [releases page](https://github.com/SosomLab/nexa-link/releases), with a `SHA256SUMS` file to check the download against (`shasum -a 256 <file>`, `sha256sum <file>`, or `certutil -hashfile <file> SHA256`). They are **not code-signed yet**: Windows SmartScreen may stop a downloaded file (*More info* → *Run anyway*), and macOS refuses to open an unsigned package by double-click (use the `installer` command below). Each package also carries `THIRD-PARTY.txt`, the license notices of the open-source crates it is built with. The same packages can be built from this repository:
 
 | OS | Build | Install | Remove |
 | --- | --- | --- | --- |

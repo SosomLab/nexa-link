@@ -39,8 +39,9 @@ SRC_DIR="$(native "${ROOT}")"
 # TOML의 작은따옴표 문자열은 글자 그대로다(Windows 경로의 `\`를 그대로 넘긴다).
 FLAGS="['--remap-path-prefix=${CARGO_DIR}=/cargo','--remap-path-prefix=${RUSTUP_DIR}=/rustup','--remap-path-prefix=${SRC_DIR}=/nexa-link']"
 cd "${ROOT}" || exit 1
+# 릴리스는 Cargo.lock에 적힌 판 그대로 짓는다(`--locked` — 잠금 파일이 어긋나 있으면 실패한다).
 # shellcheck disable=SC2086
-cargo build --release -p nexa-link ${CROSS} --config "target.${TRIPLE}.rustflags=${FLAGS}" "$@" || exit 1
+cargo build --release --locked -p nexa-link ${CROSS} --config "target.${TRIPLE}.rustflags=${FLAGS}" "$@" || exit 1
 EXE="${OUT_DIR}/nexa-link"
 [ -f "${EXE}" ] || EXE="${OUT_DIR}/nexa-link.exe"
 check "${EXE}"

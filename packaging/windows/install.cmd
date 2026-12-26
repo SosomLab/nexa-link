@@ -16,6 +16,8 @@ copy /Y "%~dp0nexa-link.exe" "%DEST%\nexa-link.exe" >nul || exit /b 1
 copy /Y "%~dp0uninstall.cmd" "%DEST%\uninstall.cmd" >nul
 copy /Y "%~dp0LICENSE.md" "%DEST%\LICENSE.md" >nul
 copy /Y "%~dp0README.md" "%DEST%\README.md" >nul
+copy /Y "%~dp0PRIVACY.md" "%DEST%\PRIVACY.md" >nul
+copy /Y "%~dp0THIRD-PARTY.txt" "%DEST%\THIRD-PARTY.txt" >nul
 rem The program prints the registration commands for its own installed path; run them as they are.
 rem They are written next to the program (only administrators can write there), never to a temp folder:
 rem this prompt runs them elevated, and anyone who could swap the file in between would run as administrator.
