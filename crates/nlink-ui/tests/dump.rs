@@ -151,6 +151,21 @@ fn the_dump_follows_the_real_agent_through_the_control_channel() {
         .expect("run nexa-link-ui");
     assert_eq!(none.status.code(), Some(1), "{none:?}");
 
+    // 설정 파일이 틀리면 Start는 되지 않고, 에이전트가 곧바로 끝난 까닭을 보인다(터미널을 열지 않아도 알게).
+    std::fs::write(home.join("settings.conf"), "net.bind=not-an-address\n").expect("bad settings");
+    let refused = Command::new(UI)
+        .args(["--press", "1", "--home", &home_text])
+        .env_remove("NLINK_HOME")
+        .env("NLINK_BIN", &bin)
+        .output()
+        .expect("run nexa-link-ui");
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let why = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        why.contains("ended right away: ") && why.contains("bad value for 'net.bind'"),
+        "{why}"
+    );
+
     // Start — 창이 에이전트를 띄운다(이 시험의 프로그램으로 · loopback에만 묶이게 설정해 둔다).
     std::fs::write(home.join("settings.conf"), "net.bind=127.0.0.1:0\n").expect("settings");
     // 출력은 파이프가 아니라 **파일**로 받는다. Windows에서는 창이 띄운 에이전트가 창의 표준 출력 손잡이를

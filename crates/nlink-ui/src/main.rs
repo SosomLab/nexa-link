@@ -258,12 +258,46 @@ fn spawn_agent(home: &Path) -> Result<String, String> {
         let _ = child.wait();
     });
     match ended {
-        Some(status) => Err(tf(Msg::EndedRightAway, &[&status])),
+        // 까닭을 알 수 있으면 그것을 보인다(설정 파일이 틀린 경우) — 아니면 터미널에서 보라고 안내한다.
+        Some(status) => Err(match why_it_ended(&program, home) {
+            Some(why) => tf(Msg::EndedBecause, &[&why]),
+            None => tf(Msg::EndedRightAway, &[&status]),
+        }),
         // 어느 프로그램을 띄웠는지 보인다(PATH에서 찾았으면 다른 판일 수 있다).
         None if answered => Ok(tf(Msg::NowRunning, &[&program.display()])),
         // 띄웠지만 답을 받지 못했다 — 된 것으로 적지 않는다.
         None => Err(tf(Msg::StartedNoAnswer, &[&program.display()])),
     }
+}
+
+/// 에이전트가 곧바로 끝난 까닭을 찾는다. 에이전트의 표준 오류는 받지 않는다(뒤에서 오래 도는 프로그램이라
+/// 파이프나 파일에 묶어 둘 수 없다) — 대신 같은 설정을 읽고 **곧 끝나는** `nexa-link config`를 돌려 그것이
+/// 낸 오류를 본다. 설정 파일이 틀린 경우를 잡는다(Start는 설정 파일만으로 띄우므로 가장 흔한 까닭이다).
+/// 그 밖의 까닭(포트가 쓰이는 중 · 폴더 권한)은 잡지 못한다 — `None`.
+fn why_it_ended(program: &Path, home: &Path) -> Option<String> {
+    let out = platform::background_command(program)
+        .arg("config")
+        .arg("--home")
+        .arg(home)
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .ok()?;
+    if out.status.success() {
+        return None;
+    }
+    last_line(&String::from_utf8_lossy(&out.stderr))
+}
+
+/// 오류 글의 마지막 줄(프로그램 이름 머리는 떼고 · 화면에 올릴 만큼만).
+fn last_line(stderr: &str) -> Option<String> {
+    const MAX_CHARS: usize = 300;
+    let line = stderr
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())?;
+    let line = line.strip_prefix("nexa-link: ").unwrap_or(line);
+    Some(line.chars().take(MAX_CHARS).collect())
 }
 
 /// 로그인 항목이 띄울 명령(순수): (프로그램, 인자). `direct` = 에이전트를 로그인 항목에 바로 적는가 —
@@ -595,6 +629,17 @@ mod tests {
         assert!(matches!(take_seat(&dir.join("missing")), Seat::Unknown));
         assert!(!dir.join("missing").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_reason_shown_is_the_last_line_without_the_program_name() {
+        assert_eq!(
+            last_line("warning: x\nnexa-link: settings.conf: line 1: bad value\n\n"),
+            Some("settings.conf: line 1: bad value".to_owned())
+        );
+        assert_eq!(last_line("plain"), Some("plain".to_owned()));
+        assert_eq!(last_line(" \n\n"), None);
+        assert_eq!(last_line(&"x".repeat(1000)).map(|l| l.len()), Some(300));
     }
 
     #[test]

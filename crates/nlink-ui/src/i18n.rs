@@ -83,6 +83,7 @@ catalog! {
     CouldNotRun => "not done; could not run {}: {}", "되지 않았습니다. {}을(를) 실행하지 못했습니다: {}";
     EndedRightAway => "not done; the agent ended right away ({}) - run 'nexa-link expose' in a terminal to see why", "되지 않았습니다. 에이전트가 곧바로 끝났습니다({}) - 터미널에서 'nexa-link expose'를 실행해 까닭을 보세요";
     NowRunning => "the agent is running ({})", "에이전트가 실행 중입니다({})";
+    EndedBecause => "not done; the agent ended right away: {}", "되지 않았습니다. 에이전트가 곧바로 끝났습니다: {}";
     StartedNoAnswer => "started {}, but it has not answered yet; check the status below", "{}을(를) 띄웠지만 아직 답이 없습니다. 아래 상태를 확인하세요";
     // 상태 화면.
     Agent => "Agent", "에이전트";
