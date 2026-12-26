@@ -308,23 +308,31 @@ def paced(kind, port, name, pings, ping_bytes, gap_ms, burst=1):
     th.start()
     pad = bytes(size - 8)
     start = time.perf_counter()
-    # 묶음을 예정보다 늦게 보낸 정도 — 늦으면 기다리지 않고 바로 보내므로, 한 간격 넘게 늦은 묶음은 다음
-    # 묶음과 잇달아 나간다(터널의 송신 대기열에는 두 묶음이 한꺼번에 들어온다 · T-66). 손실이 터널 탓인지
-    # 이 도구가 몰아 보낸 탓인지 가르는 자료다.
+    # 묶음은 앞 묶음에서 한 간격 뒤에 보낸다 — 늦게 깨어도 밀린 묶음을 몰아 보내지 않는다. 전에는 처음
+    # 시각에 맞춰 따라잡느라 느린 기기(macOS arm64 CI 러너 · 150개 중 80개쯤이 한 간격 넘게 늦고 최대
+    # 150ms)에서 묶음 둘~넷이 0.2ms 간격으로 잇달아 나가, 터널의 송신 대기열(64 KiB)을 넘는 것이
+    # 손실 22~36%로 보였다(T-66 — 터널이 아니라 이 도구가 만든 값). 늦은 정도는 그대로 남긴다.
     late_bursts, late_max, min_gap, last_burst = 0, 0.0, float('inf'), None
+    next_at = start
     for seq in range(pings):
-        wait = start + (seq // burst) * gap_ms / 1000.0 - time.perf_counter()
-        if wait > 0:
-            time.sleep(wait)
-        if burst > 1 and seq % burst == 0:
-            now = time.perf_counter()
-            late = (now - (start + (seq // burst) * gap_ms / 1000.0)) * 1000.0
-            late_max = max(late_max, late)
-            if late > gap_ms:
-                late_bursts += 1
-            if last_burst is not None:
-                min_gap = min(min_gap, (now - last_burst) * 1000.0)
-            last_burst = now
+        if burst > 1:
+            if seq % burst == 0:
+                wait = next_at - time.perf_counter()
+                if wait > 0:
+                    time.sleep(wait)
+                now = time.perf_counter()
+                late = (now - next_at) * 1000.0
+                late_max = max(late_max, late)
+                if late > gap_ms:
+                    late_bursts += 1
+                if last_burst is not None:
+                    min_gap = min(min_gap, (now - last_burst) * 1000.0)
+                last_burst = now
+                next_at = now + gap_ms / 1000.0
+        else:
+            wait = start + seq * gap_ms / 1000.0 - time.perf_counter()
+            if wait > 0:
+                time.sleep(wait)
         sent_at[seq] = time.perf_counter_ns()
         try:
             sock.sendall(seq.to_bytes(8, 'big') + pad)
