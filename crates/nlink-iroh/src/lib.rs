@@ -761,10 +761,10 @@ impl IrohSend {
         self.pinned = None;
         self.refresh_affinity()?;
         if let Some(id) = self.pinned {
-            for _ in 0..500 {
-                if self.conn.paths().get(id).is_none() {
-                    break;
-                }
+            // 횟수가 아니라 시각으로 끊는다 — Windows에서는 1ms 잠이 15ms쯤이라 500번이 8초가 되어,
+            // 경로가 닫히지 않은 회차에 양쪽 쓰기만으로 시험의 10초 제한을 넘겼다(T-65).
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while self.conn.paths().get(id).is_some() && std::time::Instant::now() < until {
                 tokio::time::sleep(tick).await;
             }
         }
