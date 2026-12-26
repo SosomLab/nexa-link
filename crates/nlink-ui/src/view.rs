@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use nexa_ctl::controls::button::{Button, ButtonTone};
+use nexa_ctl::controls::timeout_button::TimeoutButton;
 use nexa_ctl::draw::{DrawCtx, FontSlot};
 use nexa_ctl::event::InputEvent;
 use nexa_ctl::geom::{Point, Rect};
@@ -11,13 +12,10 @@ use nexa_ctl::widget::{Invalidations, Widget};
 
 use crate::model::{Action, Row, Tone};
 
-/// 두 번째 누름을 기다리는 버튼에 적는 글 — 무엇을 확인하는지 남긴다(`Stop?` · `Revoke?`).
-fn confirm(action: &Action) -> String {
-    format!("{}?", action.label())
-}
-
-/// 확인을 기다리는 시간. 한 번 눌러 둔 채 자리를 비운 버튼이 한참 뒤의 한 번 누름으로 동작하지 않게 한다.
-const ARMED_FOR: Duration = Duration::from_secs(10);
+/// 확인을 기다리는 시간의 기본값(ms). 한 번 눌러 둔 채 자리를 비운 버튼이 뒤늦은 한 번 누름으로 동작하지
+/// 않게 한다 — 기다리는 동안 버튼은 줄어드는 게이지를 보이고(nexa-ctl의 타임아웃 버튼), 다 되면 처음으로
+/// 돌아간다(사용자 2026-12-27: 10초는 길다 · 3000ms · 글에 물음표를 붙이지 않는다).
+pub(crate) const CONFIRM_MS_DEFAULT: u64 = 3000;
 
 /// 버튼이 다른 줄로 옮겨진 직후 누름을 받지 않는 시간. 줄은 2초마다 바뀔 수 있다(세션이 붙고 떨어짐 · 결과 줄)
 /// — 누르려던 자리에 방금 다른 버튼이 와 있을 수 있다.
@@ -32,7 +30,7 @@ struct Slot {
     row: usize,
 }
 
-/// 줄에 붙은 버튼들. 버튼은 **두 번 눌러야** 동작한다 — 첫 누름은 그 버튼을 `Stop?`처럼 되묻는 글로 바꾸기만 하고,
+/// 줄에 붙은 버튼들. 버튼은 **두 번 눌러야** 동작한다 — 첫 누름은 그 버튼을 줄어드는 게이지로 바꾸기만 하고,
 /// 같은 버튼을 다시 눌러야 동작을 낸다(끝내기 · 거두기는 열린 세션을 끊는다). 다른 곳을 누르거나, 그 버튼의
 /// 줄이 옮겨지거나, 시간이 지나면 물린다.
 ///
@@ -43,6 +41,11 @@ pub(crate) struct Controls {
     slots: Vec<Slot>,
     /// 확인을 기다리는 동작과 기다리기 시작한 때.
     armed: Option<(Action, Instant)>,
+    /// 확인을 기다리는 버튼의 모습(게이지) — 누름은 여전히 그 줄의 `Button`이 받는다(빠른 두 번 누름을
+    /// 버리는 시계를 그대로 쓴다). 이것은 그리기와 남은 시간만 맡는다.
+    gauge: Option<TimeoutButton>,
+    /// 확인을 기다리는 시간(ms · `None` = 기본값).
+    confirm_ms: Option<u64>,
     /// 이때까지는 누름을 받지 않는다.
     quiet_until: Option<Instant>,
     /// 빠른 두 번 누름을 버리는 시간(`None` = nexa-ctl 기본 · 시험만 0으로 끈다).
@@ -115,18 +118,54 @@ impl Controls {
     fn relabel(&mut self) {
         let armed = self.armed.as_ref().map(|(a, _)| a);
         for slot in &mut self.slots {
-            let is_armed = armed == Some(&slot.action);
-            slot.button.set_label(if is_armed {
-                confirm(&slot.action)
-            } else {
-                slot.action.label().to_owned()
-            });
-            slot.button.set_tone(if is_armed {
+            slot.button.set_tone(if armed == Some(&slot.action) {
                 ButtonTone::Danger
             } else {
                 ButtonTone::Default
             });
         }
+        // 게이지는 기다리는 동작이 있을 때만 — 없으면 버리고, 새로 기다리기 시작했으면 만든다.
+        match &self.armed {
+            None => self.gauge = None,
+            Some((action, _)) => {
+                if self.gauge.is_none() {
+                    let mut gauge = TimeoutButton::new(action.label(), self.confirm_ms())
+                        .with_warn(true)
+                        .with_show_remaining(false);
+                    // 게이지의 시각은 기다리기 시작한 때부터 흐른 ms다(`tick`).
+                    gauge.start(0);
+                    self.gauge = Some(gauge);
+                }
+            }
+        }
+    }
+
+    fn confirm_ms(&self) -> u64 {
+        self.confirm_ms.unwrap_or(CONFIRM_MS_DEFAULT)
+    }
+
+    /// 확인을 기다리는 시간을 정한다(설정에서 · 지금 기다리는 버튼에는 다음부터).
+    #[allow(dead_code)] // 설정 화면이 붙으면 쓴다.
+    pub(crate) fn set_confirm_ms(&mut self, ms: u64) {
+        self.confirm_ms = Some(ms);
+    }
+
+    /// 확인을 기다리는 버튼이 있는가 — 있으면 창이 게이지를 움직이려고 자주 깨어난다.
+    pub(crate) fn waiting(&self) -> bool {
+        self.armed.is_some()
+    }
+
+    /// 시각을 알린다: 다 기다렸으면 물리고, 기다리는 중이면 게이지를 옮긴다. 다시 그려야 하면 `true`.
+    pub(crate) fn tick(&mut self, now: Instant) -> bool {
+        if self.expire(now) {
+            return true;
+        }
+        let Some((_, since)) = &self.armed else {
+            return false;
+        };
+        let elapsed =
+            u64::try_from(now.saturating_duration_since(*since).as_millis()).unwrap_or(u64::MAX);
+        self.gauge.as_mut().is_some_and(|g| g.tick(elapsed))
     }
 
     /// 확인을 기다리던 것을 물린다. 물린 것이 있었으면 `true`.
@@ -140,10 +179,9 @@ impl Controls {
 
     /// 확인을 기다린 지 오래됐으면 물린다. 물렸으면 `true`.
     pub(crate) fn expire(&mut self, now: Instant) -> bool {
-        let old = self
-            .armed
-            .as_ref()
-            .is_some_and(|(_, since)| now.saturating_duration_since(*since) >= ARMED_FOR);
+        let old = self.armed.as_ref().is_some_and(|(_, since)| {
+            now.saturating_duration_since(*since) >= Duration::from_millis(self.confirm_ms())
+        });
         old && self.disarm()
     }
 
@@ -171,6 +209,8 @@ impl Controls {
                 fire = Some(action);
             } else {
                 self.armed = Some((action, now));
+                // 다른 버튼으로 옮겨 갔어도 게이지는 처음부터.
+                self.gauge = None;
             }
             self.relabel();
             redraw = true;
@@ -306,6 +346,13 @@ pub(crate) fn paint(
     for slot in &mut controls.slots {
         slot.button.set_bounds(Rect::new(0, 0, 0, 0), &mut inv);
     }
+    let Controls {
+        slots,
+        armed,
+        gauge,
+        ..
+    } = controls;
+    let armed = armed.as_ref().map(|(a, _)| a);
     let button_w = px(84.0);
     let mut y = header_h + px(6.0);
     if skip > 0 {
@@ -344,10 +391,11 @@ pub(crate) fn paint(
             Tone::Good => (theme.ok, px(10.0)),
             Tone::Bad => (theme.danger, px(10.0)),
         };
+        let waiting = row.action.is_some() && row.action.as_ref() == armed;
         let button = row
             .action
             .as_ref()
-            .and_then(|action| controls.slots.iter_mut().find(|s| s.action == *action))
+            .and_then(|action| slots.iter_mut().find(|s| s.action == *action))
             .map(|slot| &mut slot.button);
         match button {
             None => {
@@ -370,7 +418,13 @@ pub(crate) fn paint(
                     Rect::new(x, y - px(1.0), button_w, line_h - px(4.0)),
                     &mut inv,
                 );
-                button.paint(dc, theme);
+                match gauge.as_mut().filter(|_| waiting) {
+                    Some(gauge) => {
+                        gauge.set_bounds(button.bounds(), &mut inv);
+                        gauge.paint(dc, theme);
+                    }
+                    None => button.paint(dc, theme),
+                }
                 dc.select_font(FontSlot::Base, false);
             }
         }
@@ -582,11 +636,16 @@ mod tests {
                 .on_event(&InputEvent::MouseUp { x, y }, self.now);
             a.or(b)
         }
-        fn labels(&self) -> Vec<&str> {
+        /// 버튼의 글 — 확인을 기다리는 버튼에는 (시험에서만) `?`를 붙여 보인다. 화면의 글은 그대로다.
+        fn labels(&self) -> Vec<String> {
+            let armed = self.controls.armed.as_ref().map(|(a, _)| a);
             self.controls
                 .slots
                 .iter()
-                .map(|s| s.button.label())
+                .map(|s| {
+                    let mark = if armed == Some(&s.action) { "?" } else { "" };
+                    format!("{}{mark}", s.button.label())
+                })
                 .collect()
         }
     }
@@ -600,7 +659,9 @@ mod tests {
         assert_eq!(screen.click(x, y), None);
         assert_eq!(screen.labels(), ["Stop", "Revoke?"]);
         let dc = screen.draw(600);
-        assert!(dc.texts.iter().any(|(t, _, _)| t == "Revoke?"));
+        // 글은 그대로다(물음표를 붙이지 않는다) — 기다리는 모습은 게이지가 보인다.
+        assert!(!dc.texts.iter().any(|(t, _, _)| t.contains('?')));
+        assert!(screen.controls.gauge.is_some());
         assert_eq!(
             screen.click(x, y),
             Some(rows_with_buttons()[2].action.clone().expect("action"))
@@ -842,8 +903,15 @@ mod tests {
         let (x, y) = screen.center(0);
         screen.click(x, y);
         assert_eq!(screen.labels(), ["Stop?", "Revoke"]);
-        assert!(!screen.controls.expire(t(9_000)));
-        assert!(screen.controls.expire(t(10_000)));
+        // 기다리는 동안에는 게이지가 움직인다(다시 그린다) — 다 되면 처음으로 돌아간다.
+        assert!(screen.controls.waiting());
+        assert!(screen.controls.tick(t(1_000)));
+        assert_eq!(screen.labels(), ["Stop?", "Revoke"]);
+        assert!(!screen.controls.expire(t(2_900)));
+        assert!(screen.controls.tick(t(3_000)));
+        assert!(!screen.controls.waiting());
+        assert!(screen.controls.gauge.is_none());
+        assert!(!screen.controls.tick(t(3_100)));
         assert_eq!(screen.labels(), ["Stop", "Revoke"]);
         // 물리지 않은 채 늦게 누른 경우도 같다.
         screen.click(x, y);

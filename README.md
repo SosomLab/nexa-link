@@ -81,7 +81,7 @@ cargo build --release          # needs the sibling repository ../nexa-ui next to
 ```
 
 - Shows whether the agent is running, its ID, relays, open sessions and the allow list, refreshed every 2 seconds. The mouse wheel scrolls.
-- **Stop** ends the agent; **Revoke** beside an allow-list line takes back the services of that line (that device's open sessions for those services are cut, as with `nexa-link revoke`). A button acts on the second press: the first press turns it into `Stop?` / `Revoke?`, and pressing anywhere else or `Esc` takes it back. The result appears as the first line.
+- **Stop** ends the agent; **Revoke** beside an allow-list line takes back the services of that line (that device's open sessions for those services are cut, as with `nexa-link revoke`). A button acts on the second press: the first press turns it red with a gauge that runs out in 3 seconds, and pressing it again within that time does it. Pressing anywhere else, `Esc`, or letting the gauge run out takes it back. The result appears as the first line.
 - `--dump` prints the same lines as text and exits without opening a window.
 - On Windows and macOS it adds a tray icon (a dot: green = running, grey = not running, amber = unknown). With the icon, closing the window only hides it; open it again from the icon, and use the icon's menu to quit the window program (the agent keeps running). `--no-tray` turns the icon off, and closing then quits. Linux has no tray icon yet. Only one window opens per settings folder: starting it again while one is open (or hidden behind its tray icon) does nothing but say so (on Windows, which has no console for it, the line is left in `nexa-link-ui-error.txt` in the settings folder).
 

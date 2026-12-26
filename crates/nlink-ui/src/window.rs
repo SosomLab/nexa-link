@@ -22,6 +22,8 @@ use crate::view;
 
 /// 상태를 다시 묻는 간격. 창이 떠 있는 동안에만 돈다.
 const REFRESH: Duration = Duration::from_secs(2);
+/// 확인을 기다리는 버튼의 게이지를 옮기는 간격.
+const GAUGE_TICK: Duration = Duration::from_millis(33);
 
 /// 다른 스레드가 화면 스레드에 넘기는 것.
 #[derive(Debug)]
@@ -181,6 +183,16 @@ impl ApplicationHandler<Msg> for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        // 확인을 기다리는 버튼이 있으면 게이지를 움직이려고 자주 깨어난다 — 없으면 일이 있을 때만.
+        let now = Instant::now();
+        if self.controls.tick(now) {
+            self.request_redraw();
+        }
+        el.set_control_flow(if self.controls.waiting() {
+            ControlFlow::WaitUntil(now + GAUGE_TICK)
+        } else {
+            ControlFlow::Wait
+        });
         self.check_hold(el);
     }
 
