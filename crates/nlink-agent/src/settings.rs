@@ -358,8 +358,10 @@ impl Default for Settings {
             max_conns_per_peer: tunnel.max_conns_per_peer,
             acl_hours: None,
             // 기본 = selected + 짧은 대기열(사용자 확정 2026-12-26 · DR-26): 릴레이로 만난 구성에서도
-            // UDP가 살고, 직접 경로가 죽는 순간 릴레이로 샐 수 있는 양을 대기열 하나(16 KiB)로 묶는다.
-            udp_send_buffer_bytes: 16_384,
+            // UDP가 산다. 직접 경로가 죽는 순간 릴레이로 샐 수 있는 양은 대기열 하나(`udp.send_buffer_bytes`)다.
+            // 대기열은 64 KiB — 16 KiB는 한꺼번에 몰리는 UDP를 크게 버렸다(1,200바이트 × 40개 묶음에서 손실
+            // 37~52% · 64 KiB는 0.4~2.3% · 12-26 실측). 틈을 더 좁히려면 사용자가 이 값을 줄인다.
+            udp_send_buffer_bytes: 65_536,
             udp_direct_guard: DatagramGuard::Selected,
             initial_mtu: 1280,
             // 전송 기본값(1.25 MB)보다 작게 — 포화 전송 중에도 터널 안에 덜 쌓이게(A-16 · 실측은

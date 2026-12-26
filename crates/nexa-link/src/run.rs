@@ -69,7 +69,7 @@ fn udp_gate_line(service: &str, open: bool) -> String {
     if open {
         format!("udp sending {service}")
     } else {
-        format!("udp held {service} (no direct path selected; datagrams are dropped, see udp.direct_guard)")
+        format!("udp held {service} (held back by udp.direct_guard; datagrams are dropped)")
     }
 }
 
@@ -1329,7 +1329,6 @@ mod tests {
         }
     }
 
-    /// 조건 둘(릴레이 설정 · 에이전트가 떠 있음)을 하나씩 뒤집는다.
     #[test]
     fn udp_gate_line_says_which_way_it_went() {
         assert_eq!(
@@ -1341,6 +1340,7 @@ mod tests {
         assert!(held.contains("udp.direct_guard"), "{held}");
     }
 
+    /// 조건 둘(릴레이 설정 · 에이전트가 떠 있음)을 하나씩 뒤집는다.
     #[test]
     fn shares_relay_seat_mcdc() {
         assert!(super::shares_relay_seat(true, true));
