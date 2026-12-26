@@ -109,6 +109,18 @@ catalog! {
     MoreNotShown => "... {} more lines are not shown", "... {}줄은 보이지 않습니다";
     LinesAbove => "... {} lines above (scroll up)", "... 위로 {}줄 (위로 스크롤)";
     LinesBelow => "... {} more lines (scroll down)", "... 아래로 {}줄 (아래로 스크롤)";
+    // 설정 화면.
+    Settings => "Settings", "설정";
+    Back => "Back", "돌아가기";
+    Theme => "Theme", "테마";
+    Language => "Language", "언어";
+    ConfirmTime => "Time to press Stop or Revoke again", "중지 · 회수를 다시 누를 시간";
+    FollowOs => "Follow the OS", "OS를 따름";
+    Light => "Light", "밝게";
+    Dark => "Dark", "어둡게";
+    SettingsNote => "Saved as you choose (ui.conf in the settings folder).", "고르는 대로 저장됩니다(설정 폴더의 ui.conf).";
+    SettingsNotSaved => "Settings - not saved: {}", "설정 - 저장하지 못했습니다: {}";
+    SettingsNowhere => "Settings - not saved: no settings folder for this user", "설정 - 저장하지 못했습니다: 이 사용자의 설정 폴더가 없습니다";
     // 에이전트에 닿지 못한 까닭.
     Unreadable => "the agent answered in a way this window cannot read: {}", "에이전트의 답을 이 창이 읽지 못했습니다: {}";
     NoAnswer => "no running 'nexa-link expose' answers for this folder", "이 폴더로 떠 있는 'nexa-link expose'가 없습니다";

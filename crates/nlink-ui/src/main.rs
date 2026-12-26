@@ -14,9 +14,8 @@
 
 mod i18n;
 mod model;
-// 테마 · 언어 고르기와 저장은 설정 화면이 붙을 때 쓴다 — 지금은 확인 대기 시간만 읽는다.
-#[allow(dead_code)]
 mod prefs;
+mod settings;
 mod tray;
 mod view;
 mod window;
@@ -28,13 +27,17 @@ use nlink_plat::{home, platform};
 
 use i18n::{t, tf, Msg};
 
-const USAGE: &str = "usage: nexa-link-ui [--dump] [--home <dir> | --system]
+const USAGE: &str = "usage: nexa-link-ui [--dump] [--set <key>=<value>] [--home <dir> | --system]
 
   --dump         print what the window would show and exit (no window)
   --home <dir>   settings folder of the agent to watch
                  (default: NLINK_HOME, then a 'nexa-link-data' folder beside
                  this program, then the per-user folder)
   --system       watch the device-wide agent (the installed service)
+  --set <key>=<value>
+                 change a setting of the window and exit (no window): ui.theme
+                 (system, light, dark), ui.lang (system, en, ko), ui.confirm_ms
+                 (1000 to 30000); the same choices as the Settings screen
   --no-tray      no tray icon; closing the window quits
                  (with a tray icon, closing only hides the window)
 ";
@@ -49,6 +52,8 @@ struct Args {
     home: Option<String>,
     system: bool,
     no_tray: bool,
+    /// `--set`으로 바꿀 설정(키, 값).
+    set: Option<(String, String)>,
 }
 
 fn parse(args: &[&str]) -> Result<Args, String> {
@@ -59,6 +64,13 @@ fn parse(args: &[&str]) -> Result<Args, String> {
             "--dump" => out.dump = true,
             "--system" => out.system = true,
             "--no-tray" => out.no_tray = true,
+            "--set" => {
+                let pair = it.next().ok_or("--set needs <key>=<value>")?;
+                let (key, value) = pair
+                    .split_once('=')
+                    .ok_or_else(|| format!("'{pair}' is not <key>=<value>"))?;
+                out.set = Some((key.to_owned(), value.to_owned()));
+            }
             "--frames" if cfg!(debug_assertions) => {
                 let n = it.next().ok_or("--frames needs a number")?;
                 let n: u32 = n
@@ -93,8 +105,13 @@ fn parse(args: &[&str]) -> Result<Args, String> {
             other => return Err(format!("unknown argument '{other}'")),
         }
     }
-    if u8::from(out.dump) + u8::from(out.press.is_some()) + u8::from(out.frames.is_some()) > 1 {
-        return Err("--dump, --press and --frames cannot be used together".to_owned());
+    if u8::from(out.dump)
+        + u8::from(out.press.is_some())
+        + u8::from(out.frames.is_some())
+        + u8::from(out.set.is_some())
+        > 1
+    {
+        return Err("--dump, --press, --frames and --set cannot be used together".to_owned());
     }
     if out.hold_secs > 0 && out.frames.is_none() {
         return Err("--hold-secs needs --frames".to_owned());
@@ -128,6 +145,17 @@ fn prefs_path(args: &Args, home: &Path) -> Option<PathBuf> {
     }
     let env = |name: &str| std::env::var(name).ok();
     home::resolve_home(None, env, None, platform::OS_KIND).map(|dir| dir.join(prefs::FILE))
+}
+
+/// 창의 설정 하나를 바꿔 저장한다(설정 화면과 같은 일 — 창 없이).
+fn set_pref<'a>(path: Option<&'a Path>, key: &str, value: &str) -> Result<&'a Path, String> {
+    let path = path.ok_or("cannot find a settings folder for this user")?;
+    let mut prefs = prefs::Prefs::load(path);
+    prefs.set(key, value)?;
+    prefs
+        .save(path)
+        .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+    Ok(path)
 }
 
 /// 제어 통로에 물어 상태를 만든다.
@@ -261,6 +289,18 @@ fn main() -> ExitCode {
         print!("{}", load(&home).dump());
         return ExitCode::SUCCESS;
     }
+    if let Some((key, value)) = &args.set {
+        return match set_pref(prefs_path(&args, &home).as_deref(), key, value) {
+            Ok(path) => {
+                println!("saved {key}={value} ({})", path.display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("nexa-link-ui: {e}");
+                ExitCode::from(1)
+            }
+        };
+    }
     if let Some(nth) = args.press {
         return match press(&home, nth) {
             Ok(what) => {
@@ -290,12 +330,15 @@ fn main() -> ExitCode {
         Seat::Unknown => None,
     };
     let note = home.join(ERROR_NOTE);
-    let prefs = prefs_path(&args, &home)
-        .map(|path| prefs::Prefs::load(&path))
+    let prefs_at = prefs_path(&args, &home);
+    let prefs = prefs_at
+        .as_deref()
+        .map(prefs::Prefs::load)
         .unwrap_or_default();
     match window::run(
         home,
-        &prefs,
+        prefs,
+        prefs_at,
         args.frames,
         std::time::Duration::from_secs(args.hold_secs),
         !args.no_tray,
@@ -386,6 +429,28 @@ mod tests {
     }
 
     #[test]
+    fn a_setting_is_changed_without_a_window_and_a_bad_one_is_refused() {
+        let dir = std::env::temp_dir().join(format!("nlink-ui-set-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(prefs::FILE);
+        let args = parse(&["--set", "ui.theme=light", "--home", "x"]).expect("args");
+        assert_eq!(args.set, Some(("ui.theme".to_owned(), "light".to_owned())));
+        set_pref(Some(&path), "ui.theme", "light").expect("saved");
+        set_pref(Some(&path), "ui.confirm_ms", "5000").expect("saved");
+        let saved = prefs::Prefs::load(&path);
+        assert_eq!(saved.theme, prefs::ThemeMode::Light);
+        assert_eq!(saved.confirm_ms, 5000);
+        // 틀린 값 · 모르는 키는 저장하지 않는다.
+        assert!(set_pref(Some(&path), "ui.confirm_ms", "5").is_err());
+        assert!(set_pref(Some(&path), "ui.nope", "1").is_err());
+        assert!(set_pref(None, "ui.theme", "dark").is_err());
+        assert_eq!(prefs::Prefs::load(&path), saved);
+        assert!(parse(&["--set", "ui.theme"]).is_err());
+        assert!(parse(&["--set", "a=b", "--dump"]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn one_window_per_settings_folder() {
         let dir = std::env::temp_dir().join(format!("nlink-ui-seat-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
@@ -414,6 +479,7 @@ mod tests {
                 home: Some("/x".to_owned()),
                 system: false,
                 no_tray: false,
+                set: None,
             })
         );
         assert!(parse(&["--home"]).is_err());

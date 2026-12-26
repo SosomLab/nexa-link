@@ -1,0 +1,271 @@
+//! 설정 화면 — 창의 설정(`ui.conf`)을 고르는 자리. 머리띠의 버튼으로 열고 닫는다.
+//!
+//! 고른 것은 곧바로 화면에 반영되고 저장된다(저장 버튼이 없다 — 고를 것이 셋뿐이고 모두 되돌릴 수 있다).
+//! 여기 있는 것은 모두 `ui.conf`를 고치는 일이다: 창 없이도 같은 일을 할 수 있다
+//! (`nexa-link-ui --set <key>=<value>` · DR-18). 터널의 설정(`settings.conf`)은 다루지 않는다.
+
+use nexa_ctl::controls::button::Button;
+use nexa_ctl::controls::radio::{RadioGroup, RadioOption};
+use nexa_ctl::controls::Control;
+use nexa_ctl::draw::DrawCtx;
+use nexa_ctl::event::InputEvent;
+use nexa_ctl::geom::Rect;
+use nexa_ctl::theme::Theme;
+use nexa_ctl::widget::{Invalidations, Widget};
+
+use crate::i18n::{t, Msg};
+use crate::prefs::{self, LangMode, Prefs, ThemeMode};
+
+/// 고를 수 있는 확인 대기 시간(ms). 설정 파일에 다른 값이 적혀 있으면 그것도 고를 것에 넣는다.
+const CONFIRM_CHOICES: [u64; 4] = [2000, 3000, 5000, 10_000];
+
+/// 화면에서 고른 것 — 설정 키와 값(`Prefs::set`에 그대로 넘긴다).
+pub(crate) type Change = (&'static str, String);
+
+#[derive(Debug)]
+pub(crate) struct Pane {
+    open: bool,
+    toggle: Button,
+    theme: RadioGroup,
+    lang: RadioGroup,
+    confirm: RadioGroup,
+}
+
+fn toggle_label(open: bool) -> &'static str {
+    t(if open { Msg::Back } else { Msg::Settings })
+}
+
+fn seconds(ms: u64) -> String {
+    if ms % 1000 == 0 {
+        format!("{} s", ms / 1000)
+    } else {
+        format!("{ms} ms")
+    }
+}
+
+impl Pane {
+    /// 지금 설정으로 만든다(글은 지금 언어로 — 언어를 바꾸면 다시 만든다).
+    pub(crate) fn new(prefs: &Prefs, open: bool) -> Self {
+        let pick = |options: Vec<RadioOption>, value: &str| {
+            let mut group = RadioGroup::new(options, 0);
+            group.select_value(value);
+            group
+        };
+        let theme_label = |m: ThemeMode| match m {
+            ThemeMode::System => t(Msg::FollowOs),
+            ThemeMode::Light => t(Msg::Light),
+            ThemeMode::Dark => t(Msg::Dark),
+        };
+        let lang_label = |m: LangMode| match m {
+            LangMode::System => t(Msg::FollowOs),
+            // 언어 이름은 그 언어로 적는다(읽을 수 없는 언어로 바꿔도 돌아올 수 있게).
+            LangMode::En => "English",
+            LangMode::Ko => "한국어",
+        };
+        let mut times = CONFIRM_CHOICES.to_vec();
+        if !times.contains(&prefs.confirm_ms) {
+            times.push(prefs.confirm_ms);
+            times.sort_unstable();
+        }
+        Self {
+            open,
+            toggle: Button::new(toggle_label(open)),
+            theme: pick(
+                ThemeMode::ALL
+                    .iter()
+                    .map(|m| RadioOption::new(m.code(), theme_label(*m)))
+                    .collect(),
+                prefs.theme.code(),
+            ),
+            lang: pick(
+                LangMode::ALL
+                    .iter()
+                    .map(|m| RadioOption::new(m.code(), lang_label(*m)))
+                    .collect(),
+                prefs.lang.code(),
+            ),
+            confirm: pick(
+                times
+                    .iter()
+                    .map(|ms| RadioOption::new(ms.to_string(), seconds(*ms)))
+                    .collect(),
+                &prefs.confirm_ms.to_string(),
+            ),
+        }
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// 닫는다. 열려 있었으면 `true`.
+    pub(crate) fn close(&mut self) -> bool {
+        let was = self.open;
+        self.set_open(false);
+        was
+    }
+
+    fn set_open(&mut self, open: bool) {
+        self.open = open;
+        self.toggle.set_label(toggle_label(open));
+    }
+
+    /// 입력을 넘긴다. 돌려주는 것 = (다시 그려야 하는가, 고른 것들).
+    pub(crate) fn on_event(&mut self, ev: &InputEvent) -> (bool, Vec<Change>) {
+        let mut inv = Invalidations::default();
+        self.toggle.on_event(ev, &mut inv);
+        let mut redraw = false;
+        if self.toggle.take_clicked() {
+            self.set_open(!self.open);
+            redraw = true;
+        }
+        let mut changes = Vec::new();
+        if self.open {
+            for (key, group) in [
+                (prefs::KEY_THEME, &mut self.theme),
+                (prefs::KEY_LANG, &mut self.lang),
+                (prefs::KEY_CONFIRM_MS, &mut self.confirm),
+            ] {
+                group.on_event(ev, &mut inv);
+                if let Some(value) = group.take_changed() {
+                    changes.push((key, value));
+                }
+            }
+        }
+        (redraw || !inv.is_empty(), changes)
+    }
+
+    /// 머리띠 오른쪽의 여닫는 버튼을 그린다(상태 화면 · 설정 화면 모두).
+    pub(crate) fn paint_toggle(&mut self, dc: &mut dyn DrawCtx, theme: &Theme, w: i32, scale: f32) {
+        #[allow(clippy::cast_possible_truncation)]
+        let px = |v: f32| (v * scale).round() as i32;
+        let line_h = dc.text_height() + px(6.0);
+        let width = dc.text_width(self.toggle.label()) + px(24.0);
+        let mut inv = Invalidations::default();
+        self.toggle.set_bounds(
+            Rect::new(w - px(14.0) - width, px(5.0), width, line_h),
+            &mut inv,
+        );
+        self.toggle.paint(dc, theme);
+    }
+
+    /// 설정 화면의 몸통을 그린다(머리띠 아래 — 머리띠와 바탕은 `view::paint`가 그린 것 위에).
+    pub(crate) fn paint_body(
+        &mut self,
+        dc: &mut dyn DrawCtx,
+        theme: &Theme,
+        w: i32,
+        h: i32,
+        scale: f32,
+    ) {
+        #[allow(clippy::cast_possible_truncation)]
+        let px = |v: f32| (v * scale).round() as i32;
+        let pad = px(14.0);
+        let line_h = dc.text_height() + px(6.0);
+        let full = Rect::new(0, 0, w, h);
+        let mut y = line_h + px(10.0) + px(10.0);
+        dc.text(pad, y, full, t(Msg::Settings), theme.accent);
+        y += line_h + px(4.0);
+        let mut inv = Invalidations::default();
+        for (label, group) in [
+            (Msg::Theme, &mut self.theme),
+            (Msg::Language, &mut self.lang),
+            (Msg::ConfirmTime, &mut self.confirm),
+        ] {
+            dc.text(pad + px(10.0), y, full, t(label), theme.text_dim);
+            y += line_h;
+            group.set_scale(scale);
+            group.set_horizontal(Some(132));
+            let height = group.preferred_height();
+            group.set_bounds(
+                Rect::new(pad + px(10.0), y, w - 2 * pad - px(10.0), height),
+                &mut inv,
+            );
+            group.paint(dc, theme);
+            y += height + px(12.0);
+        }
+        dc.text(
+            pad + px(10.0),
+            y,
+            full,
+            t(Msg::SettingsNote),
+            theme.text_dim,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pane_starts_from_the_saved_settings() {
+        let mut saved = Prefs::default();
+        saved.set(prefs::KEY_THEME, "light").expect("theme");
+        saved.set(prefs::KEY_CONFIRM_MS, "4500").expect("ms");
+        let pane = Pane::new(&saved, false);
+        assert!(!pane.is_open());
+        assert_eq!(pane.theme.selected_value(), Some("light"));
+        assert_eq!(pane.lang.selected_value(), Some("system"));
+        // 고를 것에 없는 값이 적혀 있으면 그것도 보인다(고른 적 없는 값으로 바뀌어 보이지 않게).
+        assert_eq!(pane.confirm.selected_value(), Some("4500"));
+        assert_eq!(seconds(3000), "3 s");
+        assert_eq!(seconds(4500), "4500 ms");
+    }
+
+    #[test]
+    fn every_choice_is_a_value_the_settings_file_takes() {
+        let pane = Pane::new(&Prefs::default(), true);
+        let mut prefs = Prefs::default();
+        for mode in ThemeMode::ALL {
+            prefs.set(prefs::KEY_THEME, mode.code()).expect("theme");
+        }
+        for mode in LangMode::ALL {
+            prefs.set(prefs::KEY_LANG, mode.code()).expect("lang");
+        }
+        for ms in CONFIRM_CHOICES {
+            prefs
+                .set(prefs::KEY_CONFIRM_MS, &ms.to_string())
+                .expect("confirm time");
+        }
+        assert_eq!(pane.confirm.selected_value(), Some("3000"));
+    }
+
+    /// 실제 글꼴로 그려 본다: 설정 화면에는 머리띠 아래에 글과 고를 것이 그려진다(밝게 · 어둡게 모두).
+    #[test]
+    fn the_pane_draws_its_choices_in_both_themes() {
+        use nexa_ctl::raster::RasterCtx;
+        use nexa_gfx::{Font, Surface};
+        let found = nexa_font::system_ui_font().expect("this test needs a system UI font");
+        let font = Font::from_static(found.data, found.index).expect("font");
+        for theme in [Theme::dark(), Theme::light()] {
+            let (w, h) = (640_usize, 400_usize);
+            let mut buf = vec![0_u32; w * h];
+            let mut pane = Pane::new(&Prefs::default(), true);
+            {
+                let mut gfx = Surface::new(&mut buf, w, h);
+                let mut dc = RasterCtx::new(&mut gfx, &font, 1.0);
+                let frame = crate::view::Frame {
+                    w: 640,
+                    h: 400,
+                    scale: 1.0,
+                    skip: 0,
+                };
+                let mut controls = crate::view::Controls::default();
+                crate::view::paint(&mut dc, &theme, &[], &mut controls, frame);
+                pane.paint_body(&mut dc, &theme, 640, 400, 1.0);
+                pane.paint_toggle(&mut dc, &theme, 640, 1.0);
+            }
+            let body = &buf[w * 60..w * 300];
+            let mut colors: Vec<u32> = body.to_vec();
+            colors.sort_unstable();
+            colors.dedup();
+            assert!(colors.len() > 8, "only {} distinct colors", colors.len());
+            // 고를 것 세 묶음의 경계가 창 안에 있다.
+            for group in [&pane.theme, &pane.lang, &pane.confirm] {
+                let b = group.bounds();
+                assert!(b.y > 30 && b.y + b.h < 400 && b.w > 300, "{b:?}");
+            }
+        }
+    }
+}

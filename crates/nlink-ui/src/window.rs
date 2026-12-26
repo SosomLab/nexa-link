@@ -20,6 +20,7 @@ use winit::window::{Window, WindowId};
 use crate::i18n::{tf, Msg as Text};
 use crate::model::{Action, Agent, Model, Row, Tone};
 use crate::prefs::ThemeMode;
+use crate::settings::Pane;
 use crate::view;
 
 /// 상태를 다시 묻는 간격. 창이 떠 있는 동안에만 돈다.
@@ -92,6 +93,10 @@ struct App {
     theme: Theme,
     /// 설정의 테마 고르기(`ui.theme`) — `System`이면 OS가 바뀔 때 따라 바꾼다.
     theme_mode: ThemeMode,
+    /// 창의 설정과 그것을 저장할 자리(없으면 저장하지 못한다) · 설정 화면.
+    prefs: crate::prefs::Prefs,
+    prefs_at: Option<PathBuf>,
+    pane: Pane,
     scale: f32,
     home: PathBuf,
     proxy: EventLoopProxy<Msg>,
@@ -235,8 +240,8 @@ impl ApplicationHandler<Msg> for App {
                 if event.state == ElementState::Pressed
                     && event.logical_key == Key::Named(NamedKey::Escape) =>
             {
-                // 확인을 기다리는 버튼이 있으면 그것부터 물린다 · 없으면 창을 닫는다.
-                if self.controls.disarm() {
+                // 설정 화면이 떠 있으면 그것부터 닫고, 확인을 기다리는 버튼이 있으면 그것을 물린다 · 없으면 창을 닫는다.
+                if self.pane.close() || self.controls.disarm() {
                     self.request_redraw();
                 } else {
                     self.close(el);
@@ -408,6 +413,19 @@ impl App {
 
     /// 마우스 입력을 버튼에 넘기고, 확인까지 끝난 동작이 있으면 시킨다.
     fn input(&mut self, ev: &InputEvent) {
+        let (redraw, changes) = self.pane.on_event(ev);
+        if redraw {
+            // 설정 화면을 여닫으면 확인을 기다리던 버튼은 물린다.
+            self.controls.disarm();
+            self.request_redraw();
+        }
+        if !changes.is_empty() {
+            self.apply(&changes);
+        }
+        if self.pane.is_open() {
+            // 설정 화면이 떠 있는 동안 상태 화면의 버튼은 보이지 않는다 — 누름을 넘기지 않는다.
+            return;
+        }
         let (redraw, fire) = self.controls.on_event(ev, Instant::now());
         if redraw {
             self.request_redraw();
@@ -415,6 +433,48 @@ impl App {
         if let Some(action) = fire {
             self.start(action);
         }
+    }
+
+    /// 설정 화면에서 고른 것을 반영하고 저장한다.
+    fn apply(&mut self, changes: &[crate::settings::Change]) {
+        let mut failed = None;
+        for (key, value) in changes {
+            if let Err(why) = self.prefs.set(key, value) {
+                failed = Some(why);
+            }
+        }
+        let saved = match &self.prefs_at {
+            Some(path) => self
+                .prefs
+                .save(path)
+                .map_err(|e| tf(Text::SettingsNotSaved, &[&e])),
+            None => Err(crate::i18n::t(Text::SettingsNowhere).to_owned()),
+        };
+        // 화면에는 저장하지 못해도 반영한다(이번 창 동안은 고른 대로 보인다) — 못 한 까닭은 결과 줄에.
+        self.theme_mode = self.prefs.theme;
+        let os = self.window.as_ref().and_then(|w| {
+            w.set_theme(match self.theme_mode {
+                ThemeMode::System => None,
+                ThemeMode::Light => Some(winit::window::Theme::Light),
+                ThemeMode::Dark => Some(winit::window::Theme::Dark),
+            });
+            w.theme()
+        });
+        self.theme = theme_for(self.theme_mode, os);
+        crate::i18n::set_lang(crate::i18n::resolve(
+            self.prefs.lang,
+            nexa_sys::locale::ui_language().as_deref(),
+        ));
+        // 글이 바뀌었을 수 있다 — 버튼과 설정 화면을 새 언어로 다시 만든다.
+        self.controls = view::Controls::with_confirm_ms(self.prefs.confirm_ms);
+        self.pane = Pane::new(&self.prefs, self.pane.is_open());
+        if let Some(why) = failed.or(saved.err()) {
+            self.notice = Some(Row::new(Tone::Bad, why));
+        }
+        self.rows = compose(&self.model, self.notice.as_ref());
+        self.controls.sync(&self.rows, Instant::now());
+        self.sync_tray();
+        self.request_redraw();
     }
 
     /// 동작을 따로 도는 스레드에서 시키고, 결과와 그 뒤의 상태를 화면 스레드로 넘긴다.
@@ -454,8 +514,18 @@ impl App {
                 scale: self.scale,
                 skip: self.scroll.skip,
             };
-            self.scroll.hidden =
-                view::paint(&mut dc, &self.theme, &self.rows, &mut self.controls, frame);
+            if self.pane.is_open() {
+                // 바탕과 머리띠만 그리고(줄 없이) 그 아래에 설정 화면을 올린다.
+                view::paint(&mut dc, &self.theme, &[], &mut self.controls, frame);
+                self.pane
+                    .paint_body(&mut dc, &self.theme, frame.w, frame.h, frame.scale);
+                self.scroll.hidden = 0;
+            } else {
+                self.scroll.hidden =
+                    view::paint(&mut dc, &self.theme, &self.rows, &mut self.controls, frame);
+            }
+            self.pane
+                .paint_toggle(&mut dc, &self.theme, frame.w, frame.scale);
         }
         buf.present()
             .map_err(|e| format!("cannot show the drawn frame: {e}"))
@@ -478,7 +548,8 @@ fn refresher(home: PathBuf, proxy: EventLoopProxy<Msg>, epoch: Epoch) {
 /// (시험용 — 한 장도 못 그리면 실패).
 pub(crate) fn run(
     home: PathBuf,
-    prefs: &crate::prefs::Prefs,
+    prefs: crate::prefs::Prefs,
+    prefs_at: Option<PathBuf>,
     frames: Option<u32>,
     hold: Duration,
     want_tray: bool,
@@ -519,6 +590,9 @@ pub(crate) fn run(
         model,
         notice: None,
         controls: view::Controls::with_confirm_ms(prefs.confirm_ms),
+        pane: Pane::new(&prefs, false),
+        prefs,
+        prefs_at,
         cursor: (0, 0),
         scroll: view::Scroll::default(),
         frames_left: frames,
