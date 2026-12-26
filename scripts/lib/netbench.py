@@ -241,7 +241,7 @@ def serve_udp():
                 print(f'serve-udp: {e!r}', file=sys.stderr, flush=True)
 
 
-def report_paced(name, sent, rtts):
+def report_paced(name, sent, rtts, extra=''):
     rtts.sort()
 
     def pct(p):
@@ -249,7 +249,7 @@ def report_paced(name, sent, rtts):
 
     lost = 100.0 * (sent - len(rtts)) / sent
     print(f'{name} sent={sent} lost_pct={lost:.2f} rtt_p50_us={pct(0.50)} rtt_p90_us={pct(0.90)} '
-          f'rtt_p99_us={pct(0.99)} rtt_max_us={rtts[-1] // 1000 if rtts else -1}', flush=True)
+          f'rtt_p99_us={pct(0.99)} rtt_max_us={rtts[-1] // 1000 if rtts else -1}{extra}', flush=True)
 
 
 def paced(kind, port, name, pings, ping_bytes, gap_ms, burst=1):
@@ -308,10 +308,23 @@ def paced(kind, port, name, pings, ping_bytes, gap_ms, burst=1):
     th.start()
     pad = bytes(size - 8)
     start = time.perf_counter()
+    # 묶음을 예정보다 늦게 보낸 정도 — 늦으면 기다리지 않고 바로 보내므로, 한 간격 넘게 늦은 묶음은 다음
+    # 묶음과 잇달아 나간다(터널의 송신 대기열에는 두 묶음이 한꺼번에 들어온다 · T-66). 손실이 터널 탓인지
+    # 이 도구가 몰아 보낸 탓인지 가르는 자료다.
+    late_bursts, late_max, min_gap, last_burst = 0, 0.0, float('inf'), None
     for seq in range(pings):
         wait = start + (seq // burst) * gap_ms / 1000.0 - time.perf_counter()
         if wait > 0:
             time.sleep(wait)
+        if burst > 1 and seq % burst == 0:
+            now = time.perf_counter()
+            late = (now - (start + (seq // burst) * gap_ms / 1000.0)) * 1000.0
+            late_max = max(late_max, late)
+            if late > gap_ms:
+                late_bursts += 1
+            if last_burst is not None:
+                min_gap = min(min_gap, (now - last_burst) * 1000.0)
+            last_burst = now
         sent_at[seq] = time.perf_counter_ns()
         try:
             sock.sendall(seq.to_bytes(8, 'big') + pad)
@@ -325,7 +338,11 @@ def paced(kind, port, name, pings, ping_bytes, gap_ms, burst=1):
     done.set()
     th.join()
     sock.close()
-    report_paced(name, len(sent_at), rtts)
+    extra = ''
+    if burst > 1:
+        gap = min_gap if min_gap != float('inf') else -1.0
+        extra = f' late_bursts={late_bursts} late_max_ms={late_max:.1f} min_gap_ms={gap:.1f}'
+    report_paced(name, len(sent_at), rtts, extra)
 
 
 def main(argv):
