@@ -1253,6 +1253,8 @@ fn autostart_enable_state_and_disable_work_on_the_users_login_items() {
         let out = Command::new(BIN)
             .args(args)
             .env("HOME", &user)
+            // 이것이 정해져 있으면 등록 자리가 HOME 밖(실제 사용자 설정 폴더)이 된다 — 반드시 지운다.
+            .env_remove("XDG_CONFIG_HOME")
             .env_remove("NLINK_HOME")
             .output()
             .expect("run");

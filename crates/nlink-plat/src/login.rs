@@ -457,12 +457,16 @@ mod tests {
             Some(home.join(".config/systemd/user/default.target.wants/nexa-link.service"))
         );
         assert_ne!(run_name(Item::Agent), run_name(Item::Window));
-        // 설정 폴더를 옮겨 둔 사용자는 systemd와 데스크톱이 읽는 그 자리에.
-        let moved = config_dir(home, Some(std::ffi::OsStr::new("/x/cfg")));
-        assert_eq!(
-            entry(OsKind::Xdg, Item::Window, home, &moved, "/p", &[]).map(|e| e.path),
-            Some(PathBuf::from("/x/cfg/autostart/nexa-link-ui.desktop"))
-        );
+        // 설정 폴더를 옮겨 둔 사용자는 systemd와 데스크톱이 읽는 그 자리에(유닉스에서만 본다 — Windows에서는
+        // 드라이브 없는 "/x/cfg"가 절대 경로가 아니고, 이 값은 Linux에서만 뜻이 있다).
+        #[cfg(unix)]
+        {
+            let moved = config_dir(home, Some(std::ffi::OsStr::new("/x/cfg")));
+            assert_eq!(
+                entry(OsKind::Xdg, Item::Window, home, &moved, "/p", &[]).map(|e| e.path),
+                Some(PathBuf::from("/x/cfg/autostart/nexa-link-ui.desktop"))
+            );
+        }
         // 상대 경로는 규격대로 무시한다.
         assert_eq!(
             config_dir(home, Some(std::ffi::OsStr::new("cfg"))),
