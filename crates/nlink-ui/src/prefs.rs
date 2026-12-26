@@ -82,6 +82,8 @@ pub(crate) struct Prefs {
     pub(crate) confirm_ms: u64,
     /// 이 판이 모르는 키 — 그대로 되쓴다.
     unknown: Vec<(String, String)>,
+    /// 읽으면서 쓰지 못한 것(틀린 값 · 읽지 못한 파일) — 창이 알린다. 파일에 쓰이지 않는다.
+    pub(crate) problems: Vec<String>,
 }
 
 impl Default for Prefs {
@@ -91,6 +93,7 @@ impl Default for Prefs {
             lang: LangMode::default(),
             confirm_ms: CONFIRM_MS_DEFAULT,
             unknown: Vec::new(),
+            problems: Vec::new(),
         }
     }
 }
@@ -100,8 +103,11 @@ impl Prefs {
     pub(crate) fn parse(text: &str) -> Self {
         let mut out = Self::default();
         for (key, value) in nexa_conf::parse(text).pairs {
-            if out.set(&key, &value).is_err() && !Self::knows(&key) {
-                out.unknown.push((key, value));
+            match out.set(&key, &value) {
+                Ok(()) => {}
+                // 아는 키인데 값이 틀렸다 — 기본값으로 두고 알린다(말없이 넘기면 고친 줄 알게 된다).
+                Err(why) if Self::knows(&key) => out.problems.push(why),
+                Err(_) => out.unknown.push((key, value)),
             }
         }
         out
@@ -154,7 +160,10 @@ impl Prefs {
 
     /// 파일에서 읽는다 — 없거나 읽을 수 없으면 기본값(창을 띄울 때 — 보여 주기만 한다).
     pub(crate) fn load(path: &Path) -> Self {
-        Self::read(path).unwrap_or_default()
+        Self::read(path).unwrap_or_else(|e| Self {
+            problems: vec![format!("cannot read {}: {e}", path.display())],
+            ..Self::default()
+        })
     }
 
     /// 고쳐 쓰려고 읽는다 — 파일이 없으면 기본값이고, **있는데 읽지 못하면 오류**다(권한 · 깨진 글자).
@@ -248,6 +257,34 @@ mod tests {
         assert!(prefs.serialize().contains("ui.later=kept\n"));
         // 틀린 값의 줄은 되쓸 때 아는 키의 기본값 한 줄만 남는다(같은 키 두 줄 금지).
         assert_eq!(prefs.serialize().matches("ui.theme=").count(), 1);
+        // 틀린 값 셋은 알릴 것으로 남는다(모르는 키와 줄이 아닌 것은 아니다) · 파일에는 쓰이지 않는다.
+        assert_eq!(prefs.problems.len(), 3, "{:?}", prefs.problems);
+        assert!(prefs.problems[0].contains("ui.theme") && prefs.problems[0].contains("purple"));
+        assert!(!prefs.serialize().contains("purple"));
+        assert!(Prefs::parse("ui.theme=dark\nui.later=1\n")
+            .problems
+            .is_empty());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_reported_and_a_missing_one_is_not() {
+        let dir = std::env::temp_dir().join(format!("nlink-ui-prefs-load-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join(FILE);
+        assert!(
+            Prefs::load(&path).problems.is_empty(),
+            "no file is the normal first run"
+        );
+        std::fs::write(&path, [0xff_u8, 0xfe]).expect("broken");
+        let broken = Prefs::load(&path);
+        assert_eq!(broken.theme, ThemeMode::System);
+        assert!(
+            broken.problems.iter().any(|p| p.contains("cannot read")),
+            "{:?}",
+            broken.problems
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 확인 대기 시간은 버튼이 두 번째 누름을 받을 수 있는 범위여야 한다.

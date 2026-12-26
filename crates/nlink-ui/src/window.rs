@@ -667,6 +667,13 @@ pub(crate) fn run(
         agent: Agent::Loading,
     };
     let epoch = Epoch::default();
+    // 설정 파일에서 쓰지 못한 것이 있으면 첫 줄에 알린다(값이 틀렸다 · 읽지 못했다 — 기본값으로 떴다).
+    let notice = prefs.problems.first().map(|why| {
+        crate::model::Row::new(
+            crate::model::Tone::Bad,
+            tf(Text::SettingsFileProblem, &[why]),
+        )
+    });
     let mut app = App {
         window: None,
         surface: None,
@@ -680,9 +687,9 @@ pub(crate) fn run(
         proxy: el.create_proxy(),
         epoch: Epoch::clone(&epoch),
         shown: 0,
-        rows: compose(&model, None),
+        rows: compose(&model, notice.as_ref()),
         model,
-        notice: None,
+        notice,
         controls: view::Controls::with_confirm_ms(prefs.confirm_ms),
         pane: Pane::new(&prefs, false),
         prefs,
