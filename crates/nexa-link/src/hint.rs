@@ -124,7 +124,7 @@ pub(crate) fn relay_line(url: &str, state: &nlink_iroh::RelayState) -> Option<(b
             Some((
                 false,
                 format!(
-                    "warning: relay {url} refused this device{reason} (check net.relay_token, or have the relay's operator allow the ID that 'nexa-link relay-id' prints); peers cannot find this device through it"
+                    "warning: relay {url} refused this device{reason} (with a relay of your own: check net.relay_token, or have its operator allow the ID that 'nexa-link relay-id' prints); peers cannot find this device through it"
                 ),
             ))
         }
@@ -145,13 +145,13 @@ pub(crate) fn cause_lines(causes: &[nlink_core::diag::Cause]) -> Vec<&'static st
         .iter()
         .map(|cause| match cause {
             Cause::Offline => "this device has no network address besides loopback (not connected, or 'net.bind' is loopback-only)",
-            Cause::NoWayToFindPeer => "there is no way to find the peer: no relay is set and no peer address was given (set 'net.relay' on both devices, or pass the peer's address)",
-            Cause::RelayRefused => "the relay refused this device (check 'net.relay_token')",
+            Cause::NoWayToFindPeer => "there is no way to find the peer: no relay is set and no peer address was given (set 'net.relay' on both devices, or switch on 'net.public_relay' on both, or pass the peer's address)",
+            Cause::RelayRefused => "the relay refused this device (with a relay of your own, check 'net.relay_token' or its allow list)",
             Cause::RelayUnreachable => "the relay cannot be reached from this network (it may be down, or this network blocks it; check 'net.relay')",
             Cause::RelayNotReady => "the relay was still connecting when the attempt ended (try again; 'path.direct_wait_secs' sets how long to wait)",
-            Cause::PeerNotFound => "the relay is connected but the peer is not there (is 'nexa-link expose' running on the peer, with the same 'net.relay'?)",
+            Cause::PeerNotFound => "the relay is connected but the peer is not there (is 'nexa-link expose' running on the peer, with the same 'net.relay', or with 'net.public_relay' switched on there too?)",
             Cause::PeerAddrsUnreachable => "the peer did not answer at the address given (it may be off, the address may have changed, or UDP is blocked on the way)",
-            Cause::NoRelay => "no relay is set: peers can reach this device only at an address you give them (set 'net.relay' to let them find it)",
+            Cause::NoRelay => "no relay is set: peers can reach this device only at an address you give them (set 'net.relay', or switch on 'net.public_relay', to let them find it)",
             Cause::PunchFailed => "the peer was found through the relay but no direct path could be opened: UDP is blocked on one side, or both sides are behind NATs that cannot be traversed (try a fixed 'net.bind' port with a port forward on the peer's router)",
         })
         .collect()
@@ -426,7 +426,7 @@ mod tests {
         );
         let (_, bare) = relay_line(url, &RelayState::Denied(String::new())).expect("line");
         assert!(
-            bare.contains("refused this device (check net.relay_token"),
+            bare.contains("refused this device (with a relay of your own: check net.relay_token"),
             "{bare}"
         );
         let (fixed, failed) =

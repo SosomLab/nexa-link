@@ -1,6 +1,6 @@
 # Privacy notice
 
-Nexa Link connects two of your own devices directly. There is no Nexa Link account, no Nexa Link server that your sessions pass through, and the program collects nothing for its developer: no analytics, no usage reports, no crash reports, no update checks.
+Nexa Link connects two of your own devices directly. There is no Nexa Link account, no Nexa Link server that your sessions pass through, and the program collects nothing for its developer: no analytics, no usage reports, no crash reports, no update checks. One thing reaches a server run by the developer, and only if you switch it on: the public relay (`net.public_relay`, off by default), which is described below.
 
 This notice lists everything the program sends over the network, to whom, and how to send less. It describes the program as it is built from this repository. ([Korean](PRIVACY.ko.md))
 
@@ -14,10 +14,10 @@ This notice lists everything the program sends over the network, to whom, and ho
 
 | Who receives it | What they receive | When |
 | --- | --- | --- |
-| The developer, or any analytics, telemetry or update service | Nothing | Never |
+| The developer (SosomLab), or any analytics, telemetry or update service | Nothing, except what the public relay below receives if you switch it on | Never, with that one exception |
 | Public relay, discovery or DNS services you did not configure or switch on | Nothing | Never |
-| The public relay run by SosomLab (`https://nlink.sosomlab.com`) | The same as a relay you configured (next rows): your device ID, your public IP address, when you connect, the ID of the device you are looking for, and the size and timing of the packets used to find it. The server's system log keeps the IP address and the first characters of the device ID of devices that connect; how long it is kept has not been set yet. Your relay token (`net.relay_token`) is **not** sent to it. | Only if you switch it on (`net.public_relay=on`) and have not set a relay of your own. It is off by default. |
-| The DNS server your device already uses | The host name of your relay | Only if you set a relay by name |
+| The public relay run by SosomLab (`https://nlink.sosomlab.com`) | The same as a relay you configured (next rows): your device ID, your public IP address, when you connect, the ID of the device you are looking for, and the size and timing of the packets used to find it. The server's system log keeps the IP address and port and the first characters of the device ID of devices that connect; how long it is kept has not been set yet. Your relay token (`net.relay_token`) is **not** sent to it. | Only if you switch it on (`net.public_relay=on`) and have not set a relay of your own. It is off by default. |
+| The DNS server your device already uses | The host name of your relay | Only if you set a relay by name or switch on the public relay |
 | A relay you configured (`net.relay`) | Your device ID, your public IP address, when you connect, the ID of the device you are looking for, and the size and timing of the packets used to find it. Your relay token (`net.relay_token`), over HTTPS only, to every relay you configured. | Only if you set a relay. None is set by default. |
 | A relay you configured | Your session data: **nothing**, with one narrow exception. Sessions travel directly between the two devices and are end-to-end encrypted. The exception: when you forward UDP with the default `udp.direct_guard=selected`, up to one send queue of UDP datagrams (`udp.send_buffer_bytes`, 64 KiB by default) may leave through the relay at the moment a direct path dies. They stay end-to-end encrypted, so the relay cannot read them. Set `udp.direct_guard=strict` to rule this out. | Only at that moment, and only when forwarding UDP |
 | A device you allowed | The session you opened to it (remote desktop, SSH and so on), and whether the service you asked for is running | While connected |
@@ -28,9 +28,9 @@ This notice lists everything the program sends over the network, to whom, and ho
 
 ## How to send less
 
-- **Do not set a relay** (the default) and give the other device your address yourself. Then nothing is sent to any server.
+- **Do not set a relay and leave the public relay off** (the default) and give the other device your address yourself. Then nothing is sent to any server.
 - **Run your own relay** if you need one, and protect it with a token, so that only your devices can use it. A relay in `net.relay` takes the place of the public one.
-- **Leave `net.public_relay` off** (the default) unless you want SosomLab's relay to introduce your devices.
+- **Leave `net.public_relay` off** (the default) unless you want SosomLab's relay to introduce your devices. Both devices must have it on to meet through it.
 - **Bind to one address** (`net.bind`) so that only that address is offered to other devices, instead of every address your computer has.
 - **Turn on `acl.silent_deny`** so that devices you have not allowed get no answer at all.
 - **Keep your device ID to yourself.** A device needs your ID before it can attempt a connection.
