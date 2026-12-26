@@ -1508,19 +1508,22 @@ fn connect_keeps_its_local_port_and_redials_when_the_tunnel_drops() {
     let port = echo_service();
     let service = format!("tcp:{port}");
     run_ok(&["allow", &id_a, &service, "--home", home_b.path()]);
-    // 제공 측이 다시 떠도 같은 주소이게 포트를 정해 둔다(빈 포트를 하나 얻어 그 번호를 쓴다).
-    let fixed = std::net::UdpSocket::bind("127.0.0.1:0")
-        .expect("probe port")
-        .local_addr()
-        .expect("addr");
-    let bind = fixed.to_string();
-    let expose = || {
-        let mut agent = Agent::spawn(&["expose", "--home", home_b.path(), "--bind", &bind]);
-        agent.wait_line("ready", &mut Vec::new());
-        agent
+    // 처음에는 OS가 고른 포트로 띄우고, 그 주소를 다시 띄울 때 그대로 쓴다(제공 측이 다시 떠도 같은 주소이게).
+    // 빈 포트를 미리 얻어 놓고 그 번호로 띄우면, 놓은 뒤 띄우기 전에 함께 도는 시험이 그 포트를 가져가
+    // 'ready'가 나오지 않는 일이 있었다(T-72). 다시 띄울 때의 짧은 틈은 남는다.
+    let expose = |bind: &str| {
+        let mut agent = Agent::spawn(&["expose", "--home", home_b.path(), "--bind", bind]);
+        let mut seen = Vec::new();
+        agent.wait_line("ready", &mut seen);
+        let addr = seen
+            .iter()
+            .find_map(|l| l.strip_prefix("listen "))
+            .expect("listen line")
+            .to_owned();
+        (agent, addr)
     };
 
-    let mut exposer = expose();
+    let (mut exposer, bind) = expose("127.0.0.1:0");
     let (mut conn, local) = connect(&home_a, &id_b, &service, &bind);
     assert_eq!(round_trip(&local, b"first life"), b"first life");
 
@@ -1533,7 +1536,11 @@ fn connect_keeps_its_local_port_and_redials_when_the_tunnel_drops() {
     );
 
     // 제공 측이 다시 뜬다 → 같은 로컬 포트로 다시 통한다.
-    let _exposer = expose();
+    let (_exposer, again) = expose(&bind);
+    assert_eq!(
+        again, bind,
+        "the restarted agent listens on the same address"
+    );
     conn.wait_line("reconnected", &mut Vec::new());
     assert_eq!(round_trip(&local, b"second life"), b"second life");
 }
