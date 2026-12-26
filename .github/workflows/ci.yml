@@ -123,6 +123,41 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # 릴레이로 만나는 길 — 게이트의 relay 단계와 같은 것(scripts/gate.sh relay_test): 시험용 loopback 릴레이로
+  # 만나 직접 경로로 넘어가는 시험과, 실제 실행 파일 둘이 평문 loopback 릴레이로 만나는 시험. 러너 밖으로는
+  # 아무것도 보내지 않는다. 앞에는 개발 PC(macOS)의 게이트에서만 돌았다 — Linux · Windows에서 처음 돌리는
+  # 것이라 실험 작업으로 둔다(실패해도 실행 전체를 빨강으로 만들지 않는다 · 결과는 작업별 결론으로 읽는다).
+  # macOS는 러너 대기가 길고 개발 PC가 같은 OS라 넣지 않았다.
+  relay:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    continue-on-error: true
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: relay
+      - name: clippy (relay-test)
+        run: cargo clippy -p nlink-iroh --features relay-test --all-targets -- -D warnings
+      - name: relay tests
+        run: cargo test -p nlink-iroh --features relay-test --test relay
+      # 이름이 바뀌거나 #[ignore]가 빠지면 0개를 돌리고도 통과하므로 "1 passed"를 확인한다.
+      - name: two real programs through a loopback relay
+        shell: bash
+        run: |
+          cargo build -q -p nexa-link
+          EXE=""; [ "$RUNNER_OS" = Windows ] && EXE=".exe"
+          BIN="$PWD/target/debug/nexa-link$EXE"
+          if command -v cygpath >/dev/null 2>&1; then BIN="$(cygpath -w "$BIN")"; fi
+          NLINK_BIN="$BIN" cargo test -p nlink-iroh --features relay-test --test relay -- --ignored two_real_programs 2>&1 | tee relay.log
+          grep -q 'test result: ok. 1 passed' relay.log
+
   # UI(창) 크레이트 — 작업 공간 밖이라 작업을 따로 둔다(crates/nlink-ui). 형제 저장소 nexa-ui를 path 의존으로
   # 쓰므로 둘을 나란히 체크아웃한다(형제 nexa-clip의 CI와 같은 방식). 창은 띄우지 않는다.
   ui:
