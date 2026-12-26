@@ -190,6 +190,9 @@ UDP_LOCAL="$(sed -n 's/^forward-udp 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "${OUT}/con
 # 덥히기의 결과도 남긴다(판정하지 않는다) — 본 측정이 하나도 못 받았을 때 처음부터 안 됐는지를 가른다.
 python3 scripts/lib/netbench.py uping "${UDP_LOCAL}" udp_warmup --pings 40 --ping-bytes 1200 --gap-ms 20 2>> "${OUT}/udp-bench.err" \
   | sed 's/^udp_warmup /# udp_warmup /' >> "${SUM}"
+# 같은 묶음을 터널 없이 메아리 서버에 바로 — 여기서도 잃으면 측정 도구나 그 기기 탓이다(판정하지 않는다 · T-66).
+python3 scripts/lib/netbench.py uping "${UPORT}" udp_burst_direct --pings 6000 --ping-bytes 1200 --gap-ms 40 --burst 40 2>> "${OUT}/udp-bench.err" \
+  | sed 's/^udp_burst_direct /# udp_burst_direct /' >> "${SUM}"
 python3 scripts/lib/netbench.py uping "${UDP_LOCAL}" udp_burst --pings 6000 --ping-bytes 1200 --gap-ms 40 --burst 40 \
   >> "${SUM}" 2>> "${OUT}/udp-bench.err" || fail "udp burst"
 sed -n 's/^udp_burst .*lost_pct=\([0-9.]*\).*/udp_burst_lost_pct=\1/p' "${SUM}" >> "${SUM}"
@@ -208,6 +211,10 @@ if grep -q '^udp_burst_lost_pct=100' "${SUM}"; then
   fail "udp burst: nothing came back"
 fi
 kill "${CONNECT_UDP}" "${CONNECT2}" 2>/dev/null; wait "${CONNECT_UDP}" "${CONNECT2}" 2>/dev/null
+# 어디서 잃었는지 가르는 자료(판정하지 않는다 · T-66): 제공 측이 흐름을 닫으며 남기는 수 —
+# 6000 - 24 - received = 가는 길 · received - sent = 메아리 서버까지 · sent - 돌아온 수 = 오는 길.
+wait_for 5 sh -c "[ \"\$(grep -c '^flow peer=' '${OUT}/expose.err')\" -ge 2 ]" || true
+grep '^flow peer=' "${OUT}/expose.err" | sed 's/^flow peer=[^ ]* /# udp_flow_expose /' >> "${SUM}"
 # 무엇이 메모리를 붙들고 있는지(선택 · macOS) — NLINK_MEASURE_VMMAP=1이면 영역별 요약을 남긴다.
 if [ "${NLINK_MEASURE_VMMAP:-0}" = 1 ] && command -v vmmap >/dev/null 2>&1; then
   vmmap --summary "${EXPOSE}" > "${OUT}/vmmap-released.txt" 2>&1 || true
