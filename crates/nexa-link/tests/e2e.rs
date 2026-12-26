@@ -1402,7 +1402,6 @@ fn autostart_system_prints_a_boot_time_definition_for_the_device_wide_folder() {
 }
 
 /// 실패해야 하는 명령을 돌리고 표준 오류를 돌려준다.
-#[cfg(unix)]
 fn run_err(args: &[&str]) -> String {
     let out = Command::new(BIN)
         .args(args)
