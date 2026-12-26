@@ -1,0 +1,41 @@
+# Settings for an iroh-relay 1.7.0 server used by Nexa Link.
+# Copy to /etc/iroh-relay/config.toml (owner root, group iroh-relay, mode 0640) and replace
+# relay.example and the contact address. See README.md in this folder.
+#
+# CAUTION: if the file named by --config-path does not exist, iroh-relay starts anyway with its
+# defaults: plain HTTP on port 80, open to everyone. The service file refuses to start without it.
+
+enable_relay = true
+# Address discovery over QUIC (UDP 7842): tells a device what its address looks like from outside.
+enable_quic_addr_discovery = true
+relay_urls = ["https://relay.example/"]
+min_protocol_version = "iroh-relay-v3"
+
+# Metrics have no authentication: keep them on this machine.
+metrics_bind_addr = "127.0.0.1:9090"
+
+# Who may use the relay. Pick ONE of the three; with none of them the relay is open to everyone.
+#
+# 1. Only the holders of a token. On each device: net.relay_token=<token> in settings.conf.
+#    Changing or withdrawing a token means editing this file and restarting the service.
+# access.shared_token = ["replace-with-a-long-random-string"]
+#
+# 2. Only the listed devices. Get the ID in this form with: nexa-link relay-id [<peer-id>]
+# access.allowlist = ["<id-1>", "<id-2>"]
+#
+# 3. Everyone (the default).
+# access = "everyone"
+
+[tls]
+# A certificate from Let's Encrypt, requested and renewed by the server itself (TLS-ALPN-01):
+# TCP 443 must reach this machine directly, not through a proxy that terminates TLS.
+cert_mode = "LetsEncrypt"
+hostname = ["relay.example"]
+contact = "admin@relay.example"
+cert_dir = "/var/lib/iroh-relay"
+
+# What one client may send to the relay. Session data does not go through the relay
+# (Nexa Link is direct-only), so a low limit is enough; these are starting values, not measured ones.
+[limits.client.rx]
+bytes_per_second = 65536
+max_burst_bytes = 262144

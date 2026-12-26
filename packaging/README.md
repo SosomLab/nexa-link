@@ -17,5 +17,6 @@
 - **검증은 CI 러너에서 실제로 설치해 본다**: `scripts/system-service-<os>.sh`에 `NLINK_PKG=<설치본>`을 주면 설치 → 서비스 응답 → 터널 왕복 → 제거 → 잔여 0을 확인한다(개인 PC에서는 돌리지 않는다 — `NLINK_CI_SYSTEM=1` 필요). 로컬 게이트(`gate.sh full`의 `package` 단계)는 만들기까지만 한다.
 - **포터블 묶음은 설치본과 따로 둔다.** 설치 zip에 표지 폴더(`nexa-link-data/`)를 섞으면 설치하려던 사람의 설정 폴더가 바뀐다. 묶음 스크립트는 만든 것을 풀어 실제로 돌려 본다(신원이 옆 폴더에 생기고 가짜 사용자 폴더는 비어 있는지).
 - **Mac은 아키텍처별 묶음이다**(유니버설 아님). `NLINK_TARGET=x86_64-apple-darwin`(또는 `aarch64-apple-darwin`)을 주면 포터블 묶음을 그 대상으로 교차 빌드한다 — CI는 Apple Silicon 러너에서 Intel용도 만들어 돌려 본다. 이 기기에서 돌지 않는 대상은 `NOT RUN` 줄을 내고 만들기만 한다.
+- **릴레이 서버(`relay/`)**: 직접 운영하려는 사람을 위한 `iroh-relay` 1.7.0의 설정 본보기 · systemd 서비스 정의 · 밖에서 보는 점검 스크립트 · 안내문(영어 · DR-29). 실행 파일은 싣지 않는다(iroh 릴리스에서 받아 해시를 대조한다). 설치본 · 포터블 묶음에는 들어가지 않는다 — 저장소에서 본다. 근거와 판단은 [docs/19](../docs/19-relay-operations.md).
 - **아직 없는 것**: 코드 서명 · 공증(개발자 인증서 필요) · rpm · Windows 설치기(MSI/NSIS) · macOS 유니버설 · 오래된 glibc용 빌드(지금 하한 = 빌드한 러너의 glibc).
 - **릴리스**: 버전 태그(`v<Cargo.toml의 version>`)를 올리면 `.github/workflows/release.yml`이 위 스크립트로 3-OS 설치본과 포터블 묶음을 만들고, 러너에 실제로 설치해 본 뒤, `SHA256SUMS`와 함께 GitHub 릴리스에 시험판(prerelease)으로 붙인다. 릴리스 글 = `RELEASE-NOTES.md`(영어). 태그는 사용자 승인 뒤에만 올린다(DR-5).
