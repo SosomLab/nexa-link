@@ -353,9 +353,41 @@ pub fn read_unlinked_text(path: &Path) -> io::Result<Option<String>> {
     if meta.nlink() != 1 {
         return Err(refused("has another name (hard link)"));
     }
+    // 하드 링크를 걸어 두고, 연 뒤 확인하기 전에 그 이름을 지우면 위의 검사를 지나간다. 그 경우 연 파일은
+    // 폴더 주인의 것이 아니다 — 폴더 주인이 읽을 수 없는 남의 파일이면 읽지 않는다(관리자가 만든, 누구나
+    // 읽는 설정 파일은 그대로 된다).
+    if let Some(folder) = path.parent().and_then(|dir| fs::metadata(dir).ok()) {
+        if foreign_and_closed(meta.uid(), folder.uid(), meta.mode()) {
+            return Err(refused(
+                "belongs to another user and the owner of its folder may not read it",
+            ));
+        }
+    }
     let mut text = String::new();
     file.read_to_string(&mut text)?;
     Ok(Some(text))
+}
+
+/// 폴더 주인의 것이 아니면서 남(other)이 읽을 수 없는 파일인가(순수).
+#[cfg(unix)]
+fn foreign_and_closed(file_uid: u32, folder_uid: u32, mode: u32) -> bool {
+    file_uid != folder_uid && mode & 0o004 == 0
+}
+
+#[cfg(all(test, unix))]
+mod unlinked_tests {
+    use super::foreign_and_closed;
+
+    #[test]
+    fn only_a_file_of_another_user_that_others_cannot_read_is_refused() {
+        // 폴더 주인의 파일: 권한이 무엇이든 읽는다.
+        assert!(!foreign_and_closed(501, 501, 0o600));
+        assert!(!foreign_and_closed(501, 501, 0o644));
+        // 남의 파일: 누구나 읽는 것은 되고(관리자가 만든 설정 파일), 닫힌 것은 안 된다(root만 읽는 파일).
+        assert!(!foreign_and_closed(0, 501, 0o644));
+        assert!(foreign_and_closed(0, 501, 0o600));
+        assert!(foreign_and_closed(0, 501, 0o640));
+    }
 }
 
 /// Windows: 연결 파일을 만들려면 보통 관리자 권한이 필요하다 — 심볼릭 링크만 거절한다.
