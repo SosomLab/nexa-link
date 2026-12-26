@@ -304,10 +304,12 @@ pub(crate) fn set_login(
     item: nlink_plat::login::Item,
     on: bool,
     home: &Path,
-) -> Result<(), String> {
+) -> Result<Option<PathBuf>, String> {
     use nlink_plat::login::{self, Item};
     if !on {
-        return login::unregister(item).map_err(|e| e.to_string());
+        return login::unregister(item)
+            .map(|()| None)
+            .map_err(|e| e.to_string());
     }
     let system = WATCHING_SYSTEM.load(std::sync::atomic::Ordering::Relaxed);
     if item == Item::Agent && system {
@@ -320,7 +322,7 @@ pub(crate) fn set_login(
     let direct = !cfg!(windows);
     let args = login_command(item, home, system, direct);
     match item {
-        Item::Window => login::register(item, &window, &args).map(|_| ()),
+        Item::Window => login::register(item, &window, &args),
         Item::Agent => {
             let agent = agent_program();
             if !agent.is_absolute() {
@@ -328,9 +330,10 @@ pub(crate) fn set_login(
                 return Err(t(Msg::LoginNoAgent).to_owned());
             }
             if direct {
-                login::register(item, &agent, &args).map(|_| ())
+                // 명령줄(`autostart --enable --relay …`)로 둔 정의를 덮으면 그 옵션이 사라진다 — 알린다.
+                login::register(item, &agent, &args)
             } else {
-                login::register_command(item, &window, &args)
+                login::register_command(item, &window, &args).map(|()| None)
             }
         }
     }

@@ -125,6 +125,7 @@ catalog! {
     OpenWindowAtLogin => "Open this window", "이 창 열기";
     StartAgentAtLogin => "Start the agent", "에이전트 시작";
     LoginNotChanged => "Not changed: {}", "바꾸지 못했습니다: {}";
+    LoginReplaced => "On. It replaced a different definition at {}", "켰습니다. {}에 있던 다른 정의를 덮어썼습니다";
     LoginNoAgent => "cannot find the nexa-link program beside this window", "이 창 옆에서 nexa-link 프로그램을 찾지 못했습니다";
     // 에이전트에 닿지 못한 까닭.
     Unreadable => "the agent answered in a way this window cannot read: {}", "에이전트의 답을 이 창이 읽지 못했습니다: {}";

@@ -45,6 +45,27 @@ fn close_hides(tray_shown: bool, self_ending: bool) -> bool {
     tray_shown && !self_ending
 }
 
+/// 숨긴 채 뜬 창이 아이콘을 기다려 주는 시간 — 지나도 오르지 않았으면 창을 연다.
+const HIDDEN_START_GRACE: Duration = Duration::from_secs(10);
+
+#[derive(Debug, PartialEq, Eq)]
+enum HiddenStart {
+    /// 아직 기다린다.
+    Wait,
+    /// 아이콘이 올랐다 — 더 보지 않는다.
+    Settled,
+    /// 끝내 오르지 않았다 — 창을 연다(창도 아이콘도 없이 "이미 떠 있다"에 막히는 일이 없게).
+    Reveal,
+}
+
+fn hidden_start_check(waited: Duration, tray_shown: bool) -> HiddenStart {
+    match (tray_shown, waited >= HIDDEN_START_GRACE) {
+        (true, _) => HiddenStart::Settled,
+        (false, false) => HiddenStart::Wait,
+        (false, true) => HiddenStart::Reveal,
+    }
+}
+
 /// 상태를 물은 차례. 버튼이 시킨 일이 끝날 때마다 하나 오른다 — 그 전에 묻기 시작한 답은 일이 반영되기
 /// 전의 모습일 수 있으므로 화면에 올리지 않는다(늦게 온 옛 답이 방금 뺀 줄을 잠깐 되살리지 않게).
 type Epoch = std::sync::Arc<std::sync::atomic::AtomicU64>;
@@ -126,6 +147,8 @@ struct App {
     want_tray: bool,
     /// 숨긴 채 시작한다(`--hidden` — 로그인할 때 띄운 창).
     start_hidden: bool,
+    /// 숨긴 채 뜬 때 — 아이콘이 오르는지 지켜보는 동안만 있다.
+    hidden_since: Option<Instant>,
     tray: Option<nexa_tray::TrayHandle>,
     tray_shown: Option<nexa_tray::TrayContent>,
 }
@@ -178,14 +201,32 @@ impl ApplicationHandler<Msg> for App {
         self.request_redraw();
         self.start_tray();
         // 숨긴 채 떴는데 아이콘을 올리지 못했으면 연다(다시 열 길이 없는 창이 남지 않게).
-        if self.start_hidden && self.tray.is_none() {
-            if let Some(w) = &self.window {
-                w.set_visible(true);
+        if self.start_hidden {
+            if self.tray.is_none() {
+                self.reveal();
+            } else {
+                // 손잡이는 있어도 셸이 아직 받지 않았을 수 있다(Windows — 로그인 직후) — 조금 뒤에 다시 본다.
+                self.hidden_since = Some(Instant::now());
             }
         }
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, msg: Msg) {
+        // 상태 갱신이 올 때마다(약 2초) 한 번 본다 — 숨긴 채 뜬 창의 아이콘이 끝내 오르지 않았으면 창을 연다.
+        if let Some(since) = self.hidden_since {
+            let shown = self
+                .tray
+                .as_ref()
+                .is_some_and(nexa_tray::TrayHandle::is_shown);
+            match hidden_start_check(since.elapsed(), shown) {
+                HiddenStart::Wait => {}
+                HiddenStart::Settled => self.hidden_since = None,
+                HiddenStart::Reveal => {
+                    self.hidden_since = None;
+                    self.reveal();
+                }
+            }
+        }
         match msg {
             Msg::Model(asked, _) if !fresh(self.shown, asked) => {}
             Msg::Model(asked, model) => {
@@ -390,6 +431,13 @@ impl App {
         }
     }
 
+    fn reveal(&self) {
+        if let Some(w) = &self.window {
+            w.set_visible(true);
+            w.request_redraw();
+        }
+    }
+
     /// 창을 닫으라고 했다 — 트레이 아이콘이 있으면 숨기고, 없으면 끝낸다.
     fn close(&mut self, el: &ActiveEventLoop) {
         // 아이콘이 **지금** OS에 올라 있을 때만 숨긴다 — 띄우긴 했어도 셸이 받아 주지 않았으면(Windows) 다시 열
@@ -437,15 +485,18 @@ impl App {
             self.apply(&did.changes);
         }
         if !did.logins.is_empty() {
-            let mut problem = None;
+            let (mut problem, mut remark) = (None, None);
             for (item, on) in did.logins {
-                if let Err(why) = crate::set_login(item, on, &self.home) {
-                    problem = Some(tf(Text::LoginNotChanged, &[&why]));
+                match crate::set_login(item, on, &self.home) {
+                    Ok(None) => {}
+                    Ok(Some(at)) => remark = Some(tf(Text::LoginReplaced, &[&at.display()])),
+                    Err(why) => problem = Some(tf(Text::LoginNotChanged, &[&why])),
                 }
             }
             // 된 대로 다시 보인다(못 했으면 스위치가 제자리로 돌아간다).
             self.show_logins();
             self.pane.set_problem(problem);
+            self.pane.set_remark(remark);
             self.request_redraw();
         }
         if self.pane.is_open() {
@@ -645,6 +696,7 @@ pub(crate) fn run(
         error: None,
         want_tray,
         start_hidden,
+        hidden_since: None,
         tray: None,
         tray_shown: None,
     };
@@ -661,6 +713,15 @@ pub(crate) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hidden_start_opens_the_window_when_the_icon_never_shows() {
+        let (soon, late) = (Duration::from_secs(2), HIDDEN_START_GRACE);
+        assert_eq!(hidden_start_check(soon, false), HiddenStart::Wait);
+        assert_eq!(hidden_start_check(soon, true), HiddenStart::Settled);
+        assert_eq!(hidden_start_check(late, true), HiddenStart::Settled);
+        assert_eq!(hidden_start_check(late, false), HiddenStart::Reveal);
+    }
 
     #[test]
     fn the_theme_follows_the_setting_and_then_the_os() {

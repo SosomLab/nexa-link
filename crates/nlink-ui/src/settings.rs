@@ -38,6 +38,33 @@ pub(crate) struct Pane {
     agent_switch: bool,
     /// 마지막 저장이 되지 않은 까닭(되면 지운다) — 안내 줄 자리에 보인다.
     problem: Option<String>,
+    /// 알릴 것(실패는 아니다 — 예: 다른 정의를 덮었다). `problem`이 없을 때 안내 줄 자리에 보인다.
+    remark: Option<String>,
+}
+
+/// 긴 글을 폭에 맞춰 낱말 단위로 나눈다(많아야 `max_lines`줄 — 넘는 것은 마지막 줄에 이어 붙어 잘린다).
+/// 안내 줄의 실패 까닭은 "어떻게 하라"가 뒤에 온다 — 한 줄로 그리면 그 부분이 창 밖으로 나간다.
+fn wrap(
+    text: &str,
+    max_w: i32,
+    max_lines: usize,
+    width: &mut dyn FnMut(&str) -> i32,
+) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) => {
+                let longer = format!("{line} {word}");
+                if width(&longer) <= max_w || lines.len() >= max_lines {
+                    *lines.last_mut().expect("a line") = longer;
+                } else {
+                    lines.push(word.to_owned());
+                }
+            }
+            None => lines.push(word.to_owned()),
+        }
+    }
+    lines
 }
 
 /// 설정 화면에서 일어난 일.
@@ -117,6 +144,7 @@ impl Pane {
             agent_login: Switch::new(t(Msg::StartAgentAtLogin), false),
             agent_switch: true,
             problem: None,
+            remark: None,
         }
     }
 
@@ -129,6 +157,10 @@ impl Pane {
 
     pub(crate) fn set_problem(&mut self, problem: Option<String>) {
         self.problem = problem;
+    }
+
+    pub(crate) fn set_remark(&mut self, remark: Option<String>) {
+        self.remark = remark;
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -253,11 +285,16 @@ impl Pane {
             y += line_h + px(4.0);
         }
         y += px(8.0);
-        let (note, color) = match &self.problem {
-            Some(why) => (why.as_str(), theme.danger),
-            None => (t(Msg::SettingsNote), theme.text_dim),
+        let (note, color) = match (&self.problem, &self.remark) {
+            (Some(why), _) => (why.as_str(), theme.danger),
+            (None, Some(remark)) => (remark.as_str(), theme.warn),
+            (None, None) => (t(Msg::SettingsNote), theme.text_dim),
         };
-        dc.text(pad + px(10.0), y, full, note, color);
+        let room = w - 2 * pad - px(10.0);
+        for line in wrap(note, room, 4, &mut |s| dc.text_width(s)) {
+            dc.text(pad + px(10.0), y, full, &line, color);
+            y += line_h;
+        }
     }
 }
 
@@ -278,6 +315,22 @@ mod tests {
         assert_eq!(pane.confirm.selected_value(), Some("4500"));
         assert_eq!(seconds(3000), "3 s");
         assert_eq!(seconds(4500), "4500 ms");
+    }
+
+    #[test]
+    fn a_long_note_is_split_at_words_and_never_past_the_line_limit() {
+        // 글자 하나 = 폭 1로 센다.
+        let mut width = |s: &str| i32::try_from(s.chars().count()).expect("short");
+        assert_eq!(
+            wrap("one two three", 7, 4, &mut width),
+            ["one two", "three"]
+        );
+        assert_eq!(wrap("short", 80, 4, &mut width), ["short"]);
+        // 줄 수가 다 차면 마지막 줄에 이어 붙인다(줄을 더 늘리지 않는다).
+        assert_eq!(wrap("a b c d", 1, 2, &mut width), ["a", "b c d"]);
+        // 폭보다 긴 낱말은 쪼개지 않는다.
+        assert_eq!(wrap("looooong x", 3, 4, &mut width), ["looooong", "x"]);
+        assert!(wrap("", 10, 4, &mut width).is_empty());
     }
 
     #[test]
