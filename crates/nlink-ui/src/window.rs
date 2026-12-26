@@ -124,6 +124,8 @@ struct App {
     error: Option<String>,
     /// 트레이 아이콘을 쓸 것인가(`--no-tray`면 아니다) · 떠 있는 아이콘 · 거기 올려 둔 내용.
     want_tray: bool,
+    /// 숨긴 채 시작한다(`--hidden` — 로그인할 때 띄운 창).
+    start_hidden: bool,
     tray: Option<nexa_tray::TrayHandle>,
     tray_shown: Option<nexa_tray::TrayContent>,
 }
@@ -145,6 +147,8 @@ impl ApplicationHandler<Msg> for App {
         let attrs = Window::default_attributes()
             .with_title(view::TITLE)
             .with_inner_size(winit::dpi::LogicalSize::new(640.0, 560.0))
+            // 로그인할 때 띄운 창(`--hidden`)은 트레이 아이콘만 보인다 — 아이콘을 쓰지 않으면 그대로 연다.
+            .with_visible(!(self.start_hidden && self.want_tray && self.frames_left.is_none()))
             // 밝게/어둡게를 골랐으면 제목 막대도 그렇게(`None` = OS를 따른다).
             .with_theme(match self.theme_mode {
                 ThemeMode::System => None,
@@ -173,6 +177,12 @@ impl ApplicationHandler<Msg> for App {
         self.window = Some(win);
         self.request_redraw();
         self.start_tray();
+        // 숨긴 채 떴는데 아이콘을 올리지 못했으면 연다(다시 열 길이 없는 창이 남지 않게).
+        if self.start_hidden && self.tray.is_none() {
+            if let Some(w) = &self.window {
+                w.set_visible(true);
+            }
+        }
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, msg: Msg) {
@@ -413,14 +423,30 @@ impl App {
 
     /// 마우스 입력을 버튼에 넘기고, 확인까지 끝난 동작이 있으면 시킨다.
     fn input(&mut self, ev: &InputEvent) {
-        let (redraw, changes) = self.pane.on_event(ev);
-        if redraw {
+        let did = self.pane.on_event(ev);
+        if did.opened {
+            // 열 때마다 OS에 다시 묻는다(밖에서 켜고 껐을 수 있다 — 평소에는 묻지 않는다).
+            self.show_logins();
+        }
+        if did.redraw {
             // 설정 화면을 여닫으면 확인을 기다리던 버튼은 물린다.
             self.controls.disarm();
             self.request_redraw();
         }
-        if !changes.is_empty() {
-            self.apply(&changes);
+        if !did.changes.is_empty() {
+            self.apply(&did.changes);
+        }
+        if !did.logins.is_empty() {
+            let mut problem = None;
+            for (item, on) in did.logins {
+                if let Err(why) = crate::set_login(item, on, &self.home) {
+                    problem = Some(tf(Text::LoginNotChanged, &[&why]));
+                }
+            }
+            // 된 대로 다시 보인다(못 했으면 스위치가 제자리로 돌아간다).
+            self.show_logins();
+            self.pane.set_problem(problem);
+            self.request_redraw();
         }
         if self.pane.is_open() {
             // 설정 화면이 떠 있는 동안 상태 화면의 버튼은 보이지 않는다 — 누름을 넘기지 않는다.
@@ -433,6 +459,12 @@ impl App {
         if let Some(action) = fire {
             self.start(action);
         }
+    }
+
+    /// 로그인 항목의 지금 상태를 설정 화면의 스위치에 올린다.
+    fn show_logins(&mut self) {
+        let (agent, window) = crate::logins();
+        self.pane.set_logins(agent, window);
     }
 
     /// 설정 화면에서 고른 것을 반영하고 저장한다.
@@ -477,6 +509,7 @@ impl App {
         // 글이 바뀌었을 수 있다 — 버튼과 설정 화면을 새 언어로 다시 만든다.
         self.controls = view::Controls::with_confirm_ms(self.prefs.confirm_ms);
         self.pane = Pane::new(&self.prefs, self.pane.is_open());
+        self.show_logins();
         // 언어를 바꾼 뒤의 글로 적는다. 다음 저장이 되면 사라진다(새 Pane에는 없다).
         self.pane
             .set_problem(problem.map(|why| tf(Text::SettingsNotSaved, &[&why])));
@@ -562,6 +595,7 @@ pub(crate) fn run(
     frames: Option<u32>,
     hold: Duration,
     want_tray: bool,
+    start_hidden: bool,
 ) -> Result<(), String> {
     // 언어는 창을 띄울 때만 정한다(`--dump` · `--press`는 언제나 영어).
     crate::i18n::set_lang(crate::i18n::resolve(
@@ -610,6 +644,7 @@ pub(crate) fn run(
         hold_until: None,
         error: None,
         want_tray,
+        start_hidden,
         tray: None,
         tray_shown: None,
     };

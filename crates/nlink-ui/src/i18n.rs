@@ -121,6 +121,11 @@ catalog! {
     SettingsNote => "Saved as you choose (ui.conf in the settings folder).", "고르는 대로 저장됩니다(설정 폴더의 ui.conf).";
     SettingsNotSaved => "Not saved: {}", "저장하지 못했습니다: {}";
     SettingsNowhere => "no settings folder for this user", "이 사용자의 설정 폴더가 없습니다";
+    AtLogin => "When I log in", "로그인할 때";
+    OpenWindowAtLogin => "Open this window", "이 창 열기";
+    StartAgentAtLogin => "Start the agent", "에이전트 시작";
+    LoginNotChanged => "Not changed: {}", "바꾸지 못했습니다: {}";
+    LoginNoAgent => "cannot find the nexa-link program beside this window", "이 창 옆에서 nexa-link 프로그램을 찾지 못했습니다";
     // 에이전트에 닿지 못한 까닭.
     Unreadable => "the agent answered in a way this window cannot read: {}", "에이전트의 답을 이 창이 읽지 못했습니다: {}";
     NoAnswer => "no running 'nexa-link expose' answers for this folder", "이 폴더로 떠 있는 'nexa-link expose'가 없습니다";

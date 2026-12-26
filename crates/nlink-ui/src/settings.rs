@@ -6,6 +6,7 @@
 
 use nexa_ctl::controls::button::Button;
 use nexa_ctl::controls::radio::{RadioGroup, RadioOption};
+use nexa_ctl::controls::switch::Switch;
 use nexa_ctl::controls::Control;
 use nexa_ctl::draw::DrawCtx;
 use nexa_ctl::event::InputEvent;
@@ -15,6 +16,7 @@ use nexa_ctl::widget::{Invalidations, Widget};
 
 use crate::i18n::{t, Msg};
 use crate::prefs::{self, LangMode, Prefs, ThemeMode};
+use nlink_plat::login::Item;
 
 /// 고를 수 있는 확인 대기 시간(ms). 설정 파일에 다른 값이 적혀 있으면 그것도 고를 것에 넣는다.
 const CONFIRM_CHOICES: [u64; 4] = [2000, 3000, 5000, 10_000];
@@ -29,8 +31,26 @@ pub(crate) struct Pane {
     theme: RadioGroup,
     lang: RadioGroup,
     confirm: RadioGroup,
+    /// 로그인할 때 띄우기(DR-30 — 창과 에이전트를 따로). 설정 파일이 아니라 OS의 로그인 항목이다.
+    window_login: Switch,
+    agent_login: Switch,
+    /// 에이전트 스위치를 보일 것인가 — 설치된 서비스(`--system`)를 보는 창에서는 숨긴다(부팅 때 이미 뜬다).
+    agent_switch: bool,
     /// 마지막 저장이 되지 않은 까닭(되면 지운다) — 안내 줄 자리에 보인다.
     problem: Option<String>,
+}
+
+/// 설정 화면에서 일어난 일.
+#[derive(Debug, Default)]
+pub(crate) struct Outcome {
+    /// 다시 그려야 하는가.
+    pub(crate) redraw: bool,
+    /// 이번에 열렸는가(닫혀 있다가).
+    pub(crate) opened: bool,
+    /// 고른 설정들.
+    pub(crate) changes: Vec<Change>,
+    /// 켜거나 끈 로그인 항목.
+    pub(crate) logins: Vec<(Item, bool)>,
 }
 
 fn toggle_label(open: bool) -> &'static str {
@@ -93,8 +113,18 @@ impl Pane {
                     .collect(),
                 &prefs.confirm_ms.to_string(),
             ),
+            window_login: Switch::new(t(Msg::OpenWindowAtLogin), false),
+            agent_login: Switch::new(t(Msg::StartAgentAtLogin), false),
+            agent_switch: true,
             problem: None,
         }
+    }
+
+    /// 로그인 항목의 지금 상태를 스위치에 올린다(`agent` = `None`이면 에이전트 스위치를 숨긴다).
+    pub(crate) fn set_logins(&mut self, agent: Option<bool>, window: bool) {
+        self.agent_switch = agent.is_some();
+        self.agent_login.set_on(agent.unwrap_or(false));
+        self.window_login.set_on(window);
     }
 
     pub(crate) fn set_problem(&mut self, problem: Option<String>) {
@@ -117,17 +147,30 @@ impl Pane {
         self.toggle.set_label(toggle_label(open));
     }
 
-    /// 입력을 넘긴다. 돌려주는 것 = (다시 그려야 하는가, 고른 것들).
-    pub(crate) fn on_event(&mut self, ev: &InputEvent) -> (bool, Vec<Change>) {
+    /// 입력을 넘긴다.
+    pub(crate) fn on_event(&mut self, ev: &InputEvent) -> Outcome {
         let mut inv = Invalidations::default();
         self.toggle.on_event(ev, &mut inv);
         let mut redraw = false;
+        let mut opened = false;
         if self.toggle.take_clicked() {
             self.set_open(!self.open);
+            opened = self.open;
             redraw = true;
         }
         let mut changes = Vec::new();
+        let mut logins = Vec::new();
         if self.open {
+            self.window_login.on_event(ev, &mut inv);
+            if let Some(on) = self.window_login.take_toggled() {
+                logins.push((Item::Window, on));
+            }
+            if self.agent_switch {
+                self.agent_login.on_event(ev, &mut inv);
+                if let Some(on) = self.agent_login.take_toggled() {
+                    logins.push((Item::Agent, on));
+                }
+            }
             for (key, group) in [
                 (prefs::KEY_THEME, &mut self.theme),
                 (prefs::KEY_LANG, &mut self.lang),
@@ -139,7 +182,12 @@ impl Pane {
                 }
             }
         }
-        (redraw || !inv.is_empty(), changes)
+        Outcome {
+            redraw: redraw || !inv.is_empty(),
+            opened,
+            changes,
+            logins,
+        }
     }
 
     /// 머리띠 오른쪽의 여닫는 버튼을 그린다(상태 화면 · 설정 화면 모두).
@@ -191,6 +239,20 @@ impl Pane {
             group.paint(dc, theme);
             y += height + px(12.0);
         }
+        dc.text(pad + px(10.0), y, full, t(Msg::AtLogin), theme.text_dim);
+        y += line_h;
+        let mut switches = vec![&mut self.window_login];
+        if self.agent_switch {
+            switches.push(&mut self.agent_login);
+        }
+        for switch in switches {
+            switch.set_scale(scale);
+            let width = switch.wanted_width(dc);
+            switch.set_bounds(Rect::new(pad + px(10.0), y, width, line_h), &mut inv);
+            switch.paint(dc, theme);
+            y += line_h + px(4.0);
+        }
+        y += px(8.0);
         let (note, color) = match &self.problem {
             Some(why) => (why.as_str(), theme.danger),
             None => (t(Msg::SettingsNote), theme.text_dim),
@@ -216,6 +278,17 @@ mod tests {
         assert_eq!(pane.confirm.selected_value(), Some("4500"));
         assert_eq!(seconds(3000), "3 s");
         assert_eq!(seconds(4500), "4500 ms");
+    }
+
+    #[test]
+    fn the_login_switches_show_what_the_os_has_and_the_agent_one_hides_for_the_service() {
+        let mut pane = Pane::new(&Prefs::default(), true);
+        assert!(!pane.window_login.is_on() && !pane.agent_login.is_on());
+        pane.set_logins(Some(true), false);
+        assert!(pane.agent_switch && pane.agent_login.is_on() && !pane.window_login.is_on());
+        // 설치된 서비스를 보는 창: 에이전트 스위치가 없다.
+        pane.set_logins(None, true);
+        assert!(!pane.agent_switch && pane.window_login.is_on());
     }
 
     #[test]

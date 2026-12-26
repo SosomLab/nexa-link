@@ -28,6 +28,7 @@ use nlink_plat::{home, platform};
 use i18n::{t, tf, Msg};
 
 const USAGE: &str = "usage: nexa-link-ui [--dump] [--set <key>=<value>] [--home <dir> | --system]
+       nexa-link-ui --start-agent [--home <dir>]
 
   --dump         print what the window would show and exit (no window)
   --home <dir>   settings folder of the agent to watch
@@ -40,6 +41,10 @@ const USAGE: &str = "usage: nexa-link-ui [--dump] [--set <key>=<value>] [--home 
                  (1000 to 30000); the same choices as the Settings screen
   --no-tray      no tray icon; closing the window quits
                  (with a tray icon, closing only hides the window)
+  --hidden       start with only the tray icon (the window opens from it); this is
+                 how the window starts at login when you switch that on in Settings
+  --start-agent  start 'nexa-link expose' for the folder unless it is already
+                 running, and exit (no window)
 ";
 
 /// 명령줄에서 읽은 것.
@@ -52,6 +57,8 @@ struct Args {
     home: Option<String>,
     system: bool,
     no_tray: bool,
+    hidden: bool,
+    start_agent: bool,
     /// `--set`으로 바꿀 설정(키, 값).
     set: Option<(String, String)>,
 }
@@ -64,6 +71,8 @@ fn parse(args: &[&str]) -> Result<Args, String> {
             "--dump" => out.dump = true,
             "--system" => out.system = true,
             "--no-tray" => out.no_tray = true,
+            "--hidden" => out.hidden = true,
+            "--start-agent" => out.start_agent = true,
             "--set" => {
                 let pair = it.next().ok_or("--set needs <key>=<value>")?;
                 if out.set.is_some() {
@@ -112,9 +121,15 @@ fn parse(args: &[&str]) -> Result<Args, String> {
         + u8::from(out.press.is_some())
         + u8::from(out.frames.is_some())
         + u8::from(out.set.is_some())
+        + u8::from(out.start_agent)
         > 1
     {
-        return Err("--dump, --press, --frames and --set cannot be used together".to_owned());
+        return Err(
+            "--dump, --press, --frames, --set and --start-agent cannot be used together".to_owned(),
+        );
+    }
+    if out.start_agent && out.system {
+        return Err("--start-agent is not for the installed service (--system)".to_owned());
     }
     if out.hold_secs > 0 && out.frames.is_none() {
         return Err("--hold-secs needs --frames".to_owned());
@@ -251,6 +266,77 @@ fn spawn_agent(home: &Path) -> Result<String, String> {
     }
 }
 
+/// 로그인 항목이 띄울 명령(순수): (프로그램, 인자). `direct` = 에이전트를 로그인 항목에 바로 적는가 —
+/// Windows에서는 아니다(콘솔 프로그램이라 까만 창이 떠 있게 된다 — 창 프로그램이 `--start-agent`로 띄운다).
+fn login_command(
+    item: nlink_plat::login::Item,
+    home: &str,
+    system: bool,
+    direct: bool,
+) -> Vec<String> {
+    use nlink_plat::login::Item;
+    let folder = if system {
+        vec!["--system".to_owned()]
+    } else {
+        vec!["--home".to_owned(), home.to_owned()]
+    };
+    let lead: &[&str] = match item {
+        // 창은 숨긴 채(트레이 아이콘만) 뜬다.
+        Item::Window => &["--hidden"],
+        Item::Agent if direct => &[],
+        Item::Agent => &["--start-agent"],
+    };
+    lead.iter().map(|s| (*s).to_owned()).chain(folder).collect()
+}
+
+/// 로그인 항목의 지금 상태: (에이전트 — 설치된 서비스를 보는 창에서는 `None`, 창).
+pub(crate) fn logins() -> (Option<bool>, bool) {
+    use nlink_plat::login::{is_registered, Item};
+    let system = WATCHING_SYSTEM.load(std::sync::atomic::Ordering::Relaxed);
+    (
+        (!system).then(|| is_registered(Item::Agent)),
+        is_registered(Item::Window),
+    )
+}
+
+/// 로그인 항목을 켜거나 끈다(설정 화면의 스위치 — 에이전트 쪽은 `nexa-link autostart --enable`과 같은 일).
+pub(crate) fn set_login(
+    item: nlink_plat::login::Item,
+    on: bool,
+    home: &Path,
+) -> Result<(), String> {
+    use nlink_plat::login::{self, Item};
+    if !on {
+        return login::unregister(item).map_err(|e| e.to_string());
+    }
+    let system = WATCHING_SYSTEM.load(std::sync::atomic::Ordering::Relaxed);
+    if item == Item::Agent && system {
+        return Err(t(Msg::StartIsService).to_owned());
+    }
+    // 로그인 때는 어느 폴더에서 뜰지 모른다 — 절대 경로로 적는다.
+    let home = std::path::absolute(home).map_err(|e| e.to_string())?;
+    let home = home.to_str().ok_or("the settings folder is not UTF-8")?;
+    let window = platform::program_path().map_err(|e| e.to_string())?;
+    let direct = !cfg!(windows);
+    let args = login_command(item, home, system, direct);
+    match item {
+        Item::Window => login::register(item, &window, &args).map(|_| ()),
+        Item::Agent => {
+            let agent = agent_program();
+            if !agent.is_absolute() {
+                // PATH에서 찾는 이름뿐이다 — 로그인 항목에는 정해진 자리만 적는다.
+                return Err(t(Msg::LoginNoAgent).to_owned());
+            }
+            if direct {
+                login::register(item, &agent, &args).map(|_| ())
+            } else {
+                login::register_command(item, &window, &args)
+            }
+        }
+    }
+    .map_err(|e| e.to_string())
+}
+
 /// 덤프의 `nth`번째 버튼이 하는 일을 한다(창 없이 — 확인 단계도 없다).
 fn press(home: &Path, nth: usize) -> Result<String, String> {
     let action = load(home)
@@ -300,6 +386,29 @@ fn main() -> ExitCode {
             }
         };
     }
+    if args.start_agent {
+        // 로그인 항목이 부른다(Windows — 콘솔 창 없이 띄우려고 창 프로그램을 거친다). 이미 떠 있으면 그대로 둔다.
+        let status = nlink_core::control::Request::Status.encode();
+        if platform::control_ask(&home, &status).is_ok() {
+            return ExitCode::SUCCESS;
+        }
+        return match spawn_agent(&home) {
+            Ok(what) => {
+                println!("{what}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("nexa-link-ui: {e}");
+                leave_note(
+                    &home.join(ERROR_NOTE),
+                    "nexa-link-ui --start-agent",
+                    &e,
+                    cfg!(windows),
+                );
+                ExitCode::from(1)
+            }
+        };
+    }
     if let Some(nth) = args.press {
         return match press(&home, nth) {
             Ok(what) => {
@@ -341,6 +450,7 @@ fn main() -> ExitCode {
         args.frames,
         std::time::Duration::from_secs(args.hold_secs),
         !args.no_tray,
+        args.hidden,
     ) {
         Ok(()) => {
             // 지난번의 실패 쪽지는 이제 맞지 않는다.
@@ -466,6 +576,38 @@ mod tests {
     }
 
     #[test]
+    fn a_login_item_names_the_folder_and_how_the_program_starts() {
+        use nlink_plat::login::Item;
+        let words = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        // 창은 숨긴 채 뜬다 — 보던 폴더(또는 설치된 서비스)를 그대로 본다.
+        assert_eq!(
+            login_command(Item::Window, "/h", false, true),
+            words(&["--hidden", "--home", "/h"])
+        );
+        assert_eq!(
+            login_command(Item::Window, "/h", true, true),
+            words(&["--hidden", "--system"])
+        );
+        // 에이전트: 바로 적으면 `expose` 뒤에 붙을 것만 · Windows는 창 프로그램이 대신 띄운다.
+        assert_eq!(
+            login_command(Item::Agent, "/h", false, true),
+            words(&["--home", "/h"])
+        );
+        assert_eq!(
+            login_command(Item::Agent, "/h", false, false),
+            words(&["--start-agent", "--home", "/h"])
+        );
+    }
+
+    /// 개발 빌드의 창은 스위치를 켜도 등록하지 않는다(이 시험은 실제 로그인 항목을 건드리지 않는다 —
+    /// 시험 프로그램이 `target/` 아래에 있어서 거절된다).
+    #[test]
+    fn a_development_build_does_not_register_itself() {
+        let refused = set_login(nlink_plat::login::Item::Window, true, Path::new("/h"));
+        assert!(refused.is_err_and(|why| why.contains("development build")));
+    }
+
+    #[test]
     fn arguments_are_read_and_conflicts_refused() {
         assert_eq!(parse(&[]), Ok(Args::default()));
         assert_eq!(
@@ -478,9 +620,16 @@ mod tests {
                 home: Some("/x".to_owned()),
                 system: false,
                 no_tray: false,
+                hidden: false,
+                start_agent: false,
                 set: None,
             })
         );
+        assert!(parse(&["--hidden"]).is_ok_and(|a| a.hidden));
+        assert!(parse(&["--start-agent", "--home", "/x"]).is_ok_and(|a| a.start_agent));
+        assert!(parse(&["--start-agent", "--system"]).is_err());
+        assert!(parse(&["--start-agent", "--dump"]).is_err());
+        assert!(parse(&["--set", "ui.theme=dark", "--set", "ui.lang=ko"]).is_err());
         assert!(parse(&["--home"]).is_err());
         assert!(parse(&["--home", "/x", "--system"]).is_err());
         assert!(parse(&["--nope"]).is_err());
