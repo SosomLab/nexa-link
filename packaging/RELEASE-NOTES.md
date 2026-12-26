@@ -83,7 +83,7 @@ Both sides print `relay ready <url>` once they reach the relay and `path direct 
 
 ## What has been checked
 
-Every package was installed on a CI machine of its OS before it was attached here (service registered, a tunnel round trip, removal). Two PCs on different networks have not been tried yet, and Apple Silicon has only been run on CI machines.
+Every package was installed on a CI machine of its OS before it was attached here (service registered, a tunnel round trip, removal). Two PCs on different networks have not been tried yet, and Apple Silicon has only been run on CI machines. Restarting the macOS service with the command above, and an installed service reaching a real relay through `net.relay`, have not been tried yet either.
 
 ## Not in this release
 

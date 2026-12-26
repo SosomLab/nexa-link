@@ -30,6 +30,9 @@ jobs:
         run: |
           VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
           test "v${VERSION}" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} is not v${VERSION}"; exit 1; }
+      # 이 태그의 커밋을 이 OS에서 시험한 뒤에만 묶음을 만든다(main의 CI가 밀려 있어도 시험 없이 나가지 않게).
+      - name: test
+        run: cargo test --workspace --locked
       - name: package (linux)
         if: runner.os == 'Linux'
         run: |
