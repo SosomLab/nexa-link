@@ -221,7 +221,7 @@ pub const KEYS: &[KeyInfo] = &[
     KeyInfo {
         key: KEY_NET_PUBLIC_RELAY,
         accepts: "off | on",
-        about: "on = find peers through the public relay run by SosomLab when net.relay is empty (your own relays in net.relay take its place); the relay sees your device ID and IP address, never session data; off = nothing is sent to it",
+        about: "on = find peers through the public relay run by SosomLab when net.relay is empty (your own relays in net.relay take its place); the relay sees your device ID and IP address and cannot read your sessions; off = nothing is sent to it",
     },
     KeyInfo {
         key: KEY_NET_RELAY_QUIC_PORT,

@@ -133,7 +133,7 @@ catalog! {
     FindingPeers => "Finding peers", "상대 찾기";
     UsePublicRelay => "Use the SosomLab public relay", "SosomLab 공용 릴레이 사용";
     RelayNotChanged => "Not changed: {}", "바꾸지 못했습니다: {}";
-    RelayOn => "On. The public relay sees this device's ID and IP address and which device it looks for, never session data. The other PC must turn it on too.", "켰습니다. 공용 릴레이는 이 기기의 ID와 IP 주소, 찾는 상대를 봅니다(세션 데이터는 보지 않습니다). 상대 PC도 켜야 합니다.";
+    RelayOn => "On. The public relay sees this device's ID and IP address and which device it looks for; it cannot read your sessions. The other PC must turn it on too.", "켰습니다. 공용 릴레이는 이 기기의 ID와 IP 주소, 찾는 상대를 봅니다(세션 내용은 읽을 수 없습니다). 상대 PC도 켜야 합니다.";
     RelayOff => "Off.", "껐습니다.";
     RelayOwn => "It has no effect while net.relay names relays of your own.", "net.relay에 직접 정한 릴레이가 있는 동안에는 쓰이지 않습니다.";
     RelayRestart => "Stop the agent and start it again to apply.", "에이전트를 멈췄다가 다시 시작해야 적용됩니다.";
