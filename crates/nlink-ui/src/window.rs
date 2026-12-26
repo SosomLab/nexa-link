@@ -279,10 +279,12 @@ impl ApplicationHandler<Msg> for App {
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         // 확인을 기다리는 버튼이 있으면 게이지를 움직이려고 자주 깨어난다 — 없으면 일이 있을 때만.
         let now = Instant::now();
-        if self.controls.tick(now) {
+        // 둘 다 옮긴다(`||`로 잇지 않는다 — 한쪽이 바뀌면 다른 쪽 시계가 멈춘다).
+        let moved = self.controls.tick(now) | self.pane.tick(view::clock_ms(now));
+        if moved {
             self.request_redraw();
         }
-        el.set_control_flow(if self.controls.waiting() {
+        el.set_control_flow(if self.controls.waiting() || self.pane.animating() {
             ControlFlow::WaitUntil(now + GAUGE_TICK)
         } else {
             ControlFlow::Wait
@@ -316,7 +318,12 @@ impl ApplicationHandler<Msg> for App {
                 {
                     self.cursor = (position.x as i32, position.y as i32);
                 }
+                // 버튼이 마우스가 올라온 것을 알게 한다(올라오고 떠날 때만 다시 그린다).
+                let (x, y) = self.cursor;
+                self.input(&InputEvent::MouseMove { x, y });
             }
+            // 창 밖으로 나갔다 — 올라와 있던 버튼의 표시를 지운다.
+            WindowEvent::CursorLeft { .. } => self.input(&InputEvent::MouseMove { x: -1, y: -1 }),
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
@@ -492,6 +499,11 @@ impl App {
         if did.redraw {
             // 설정 화면을 여닫으면 확인을 기다리던 버튼은 물린다.
             self.controls.disarm();
+            if self.pane.is_open() {
+                // 가려지는 버튼은 마우스가 떠난 것으로 친다(입력을 못 받는 동안 밝은 채 남지 않게).
+                self.controls
+                    .on_event(&InputEvent::MouseMove { x: -1, y: -1 }, Instant::now());
+            }
             self.request_redraw();
         }
         if !did.changes.is_empty() {

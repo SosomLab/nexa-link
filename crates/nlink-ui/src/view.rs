@@ -37,6 +37,13 @@ struct Slot {
 ///
 /// 동작은 줄 번호가 아니라 값(기기 · 서비스)으로 나간다 — 화면에 되물은 줄과 다른 대상에 요청이 가지 않는다.
 /// 시각은 밖에서 받는다(시험이 시간을 정한다).
+/// 컨트롤에 알릴 시각(ms) — 처음 물은 때부터 흐른 시간(단조 · 밝기 옮기기에만 쓴다).
+pub(crate) fn clock_ms(now: Instant) -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let start = *START.get_or_init(|| now);
+    u64::try_from(now.saturating_duration_since(start).as_millis()).unwrap_or(u64::MAX)
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Controls {
     slots: Vec<Slot>,
@@ -157,17 +164,32 @@ impl Controls {
 
     /// 확인을 기다리는 버튼이 있는가 — 있으면 창이 게이지를 움직이려고 자주 깨어난다.
     pub(crate) fn waiting(&self) -> bool {
-        self.armed.is_some()
+        self.armed.is_some() || self.slots.iter().any(|s| s.button.is_animating())
     }
 
     /// 시각을 알린다: 다 기다렸으면 물리고, 기다리는 중이면 게이지를 옮긴다. 다시 그려야 하면 `true`.
     pub(crate) fn tick(&mut self, now: Instant) -> bool {
+        // 마우스가 올라오고 떠날 때의 밝기(버튼마다 — 모두 옮겨야 하므로 하나가 바뀌어도 끝까지 돈다).
+        let at = clock_ms(now);
+        let mut faded = false;
+        for slot in &mut self.slots {
+            faded |= slot.button.tick(at);
+        }
         if self.expire(now) {
             return true;
         }
         let Some((_, since)) = &self.armed else {
-            return false;
+            return faded;
         };
+        if faded {
+            // 게이지도 함께 옮긴다(아래) — 어느 쪽이든 다시 그린다.
+            let elapsed = u64::try_from(now.saturating_duration_since(*since).as_millis())
+                .unwrap_or(u64::MAX);
+            if let Some(gauge) = self.gauge.as_mut() {
+                gauge.tick(elapsed);
+            }
+            return true;
+        }
         let elapsed =
             u64::try_from(now.saturating_duration_since(*since).as_millis()).unwrap_or(u64::MAX);
         self.gauge.as_mut().is_some_and(|g| g.tick(elapsed))
@@ -710,6 +732,33 @@ mod tests {
             .controls
             .on_event(&InputEvent::MouseUp { x: 5, y: 5 }, t(0));
         assert_eq!(fired, None);
+        assert_eq!(screen.labels(), ["Stop", "Revoke"]);
+    }
+
+    /// 마우스가 올라오면 밝기를 옮기는 동안만 깨어 있고, 다 옮기면 다시 조용해진다(유휴에는 깨어나지 않는다).
+    #[test]
+    fn hovering_wakes_the_window_only_while_the_brightness_moves() {
+        let (mut screen, _) = Screen::new(600);
+        assert!(!screen.controls.waiting(), "idle at first");
+        let (x, y) = screen.center(0);
+        for (place, what) in [((x, y), "onto the button"), ((-1, -1), "off the window")] {
+            let (x, y) = place;
+            screen
+                .controls
+                .on_event(&InputEvent::MouseMove { x, y }, t(0));
+            assert!(screen.controls.waiting(), "moving {what} starts a fade");
+            let mut redrawn = false;
+            let mut ms = 0;
+            while screen.controls.waiting() {
+                ms += 33;
+                assert!(ms < 5_000, "the fade never settled ({what})");
+                redrawn |= screen.controls.tick(t(ms));
+            }
+            assert!(redrawn, "the fade is drawn ({what})");
+            // 다 옮긴 뒤의 시각 알림은 다시 그리라고 하지 않는다.
+            assert!(!screen.controls.tick(t(ms + 33)));
+        }
+        // 올라와 있기만 해서는 확인을 기다리지 않는다.
         assert_eq!(screen.labels(), ["Stop", "Revoke"]);
     }
 

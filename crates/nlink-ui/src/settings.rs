@@ -163,6 +163,16 @@ impl Pane {
         self.remark = remark;
     }
 
+    /// 시각을 알린다(여닫는 버튼의 밝기). 다시 그려야 하면 `true`.
+    pub(crate) fn tick(&mut self, now_ms: u64) -> bool {
+        self.toggle.tick(now_ms)
+    }
+
+    /// 밝기를 옮기는 중인가 — 그동안 창이 자주 깨어난다.
+    pub(crate) fn animating(&self) -> bool {
+        self.toggle.is_animating()
+    }
+
     pub(crate) fn is_open(&self) -> bool {
         self.open
     }
