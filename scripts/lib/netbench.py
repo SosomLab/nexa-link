@@ -228,9 +228,17 @@ def serve_udp():
     sock = roomy(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
     sock.bind((HOST, 0))
     print(sock.getsockname()[1], flush=True)
+    errors = 0
     while True:
-        data, addr = sock.recvfrom(65536)
-        sock.sendto(data, addr)
+        # 오류 하나로 끝나지 않는다 — Windows는 앞서 보낸 것이 닿지 않았다는 통지(ICMP)를 다음 받기의
+        # 오류(WSAECONNRESET)로 돌려준다. 까닭은 표준 오류에 남긴다(처음 몇 번만).
+        try:
+            data, addr = sock.recvfrom(65536)
+            sock.sendto(data, addr)
+        except OSError as e:
+            errors += 1
+            if errors <= 5:
+                print(f'serve-udp: {e!r}', file=sys.stderr, flush=True)
 
 
 def report_paced(name, sent, rtts):
@@ -268,7 +276,14 @@ def paced(kind, port, name, pings, ping_bytes, gap_ms, burst=1):
                 if done.is_set() and time.perf_counter() > deadline[0]:
                     return
                 continue
-            except OSError:
+            except OSError as e:
+                # UDP는 오류 하나로 그만두지 않는다(Windows는 닿지 않았다는 통지를 받기 오류로 준다) — 까닭을
+                # 남기고 계속 받는다. TCP는 연결이 끝난 것이다.
+                errors[0] += 1
+                if errors[0] <= 5:
+                    print(f'{name}: recv {e!r}', file=sys.stderr, flush=True)
+                if kind == 'udp' and not (done.is_set() and time.perf_counter() > deadline[0]):
+                    continue
                 return
             if not data:
                 return
@@ -287,6 +302,8 @@ def paced(kind, port, name, pings, ping_bytes, gap_ms, burst=1):
                     rtts.append(now - sent_at[seq])
 
     deadline = [float('inf')]
+    errors = [0]
+    send_errors = 0
     th = threading.Thread(target=reader, daemon=True)
     th.start()
     pad = bytes(size - 8)
@@ -298,8 +315,12 @@ def paced(kind, port, name, pings, ping_bytes, gap_ms, burst=1):
         sent_at[seq] = time.perf_counter_ns()
         try:
             sock.sendall(seq.to_bytes(8, 'big') + pad)
-        except OSError:
-            break
+        except OSError as e:
+            send_errors += 1
+            if send_errors <= 5:
+                print(f'{name}: send {e!r}', file=sys.stderr, flush=True)
+            if kind != 'udp':
+                break
     deadline[0] = time.perf_counter() + (3.0 if kind == 'udp' else 30.0)
     done.set()
     th.join()

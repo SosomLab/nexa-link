@@ -178,10 +178,25 @@ CONNECT_UDP=$!; PIDS="${PIDS} ${CONNECT_UDP}"
 wait_for 20 grep -q '^forward-udp ' "${OUT}/connect-udp.out" || fail "udp connect did not start forwarding"
 UDP_LOCAL="$(sed -n 's/^forward-udp 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "${OUT}/connect-udp.out" | head -1)"
 [ -n "${UDP_LOCAL}" ] || fail "no local udp port"
-# 흐름이 열리고 경로가 잡힐 때까지의 첫 몇 개는 재지 않는다.
-python3 scripts/lib/netbench.py uping "${UDP_LOCAL}" udp_warmup --pings 40 --ping-bytes 1200 --gap-ms 20 > /dev/null || fail "udp warm-up"
-python3 scripts/lib/netbench.py uping "${UDP_LOCAL}" udp_burst --pings 6000 --ping-bytes 1200 --gap-ms 40 --burst 40 >> "${SUM}" || fail "udp burst"
+# 먼저 조금 보내 연결과 경로를 덥힌다. 본 측정은 새 소켓 = 새 흐름이라, 흐름이 허용되기 전에 온 첫 묶음 40개 가운데
+# 붙잡아 두는 16개(udp.rs PENDING_MAX)를 넘는 24개는 버려진다 — 그래서 손실의 바닥값이 24/6000 = 0.40%다.
+# 덥히기의 결과도 남긴다(판정하지 않는다) — 본 측정이 하나도 못 받았을 때 처음부터 안 됐는지를 가른다.
+python3 scripts/lib/netbench.py uping "${UDP_LOCAL}" udp_warmup --pings 40 --ping-bytes 1200 --gap-ms 20 2>> "${OUT}/udp-bench.err" \
+  | sed 's/^udp_warmup /# udp_warmup /' >> "${SUM}"
+python3 scripts/lib/netbench.py uping "${UDP_LOCAL}" udp_burst --pings 6000 --ping-bytes 1200 --gap-ms 40 --burst 40 \
+  >> "${SUM}" 2>> "${OUT}/udp-bench.err" || fail "udp burst"
 sed -n 's/^udp_burst .*lost_pct=\([0-9.]*\).*/udp_burst_lost_pct=\1/p' "${SUM}" >> "${SUM}"
+# 하나도 돌아오지 않았으면 손실이 많은 것이 아니라 길이 막힌 것이다 — 어느 쪽에서 막혔는지 볼 것을 남긴다
+# (`udp sending` · `udp held` · 거절 줄 · 측정 도구의 소켓 오류).
+if grep -q '^udp_burst_lost_pct=100' "${SUM}"; then
+  {
+    echo "# udp_burst: nothing came back — tails follow"
+    for f in connect-udp.out connect-udp.err expose.err udp-bench.err; do
+      echo "# --- ${f}"
+      tail -n 12 "${OUT}/${f}" 2>/dev/null | sed 's/^/#   /'
+    done
+  } >> "${SUM}"
+fi
 kill "${CONNECT_UDP}" 2>/dev/null; wait "${CONNECT_UDP}" 2>/dev/null
 # 무엇이 메모리를 붙들고 있는지(선택 · macOS) — NLINK_MEASURE_VMMAP=1이면 영역별 요약을 남긴다.
 if [ "${NLINK_MEASURE_VMMAP:-0}" = 1 ] && command -v vmmap >/dev/null 2>&1; then
