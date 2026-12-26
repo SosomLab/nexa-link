@@ -545,19 +545,29 @@ pub struct PathBytes {
 /// 둔 경로)가 직접이면 보낸다. 평소에는 Backup인 릴레이 경로가 데이터를 싣지 않으므로(noq
 /// `scheduling_info` — Backup은 검증된 Available 경로가 없을 때만) 직접 경로로 나간다. 새는 경우는
 /// 직접 경로가 죽어 선택이 릴레이로 넘어가는 순간 대기열에 남아 있던 것 — 최대 송신 버퍼 크기만큼이다.
+///
+/// `Selected`는 `Strict`가 허용하는 경우를 모두 포함한다(열린 경로가 전부 직접이면 선택 여부를 묻지 않는다).
+/// iroh는 선택 경로를 연결마다가 아니라 **상대 기기마다 하나** 두므로(`remote_state.rs`), 같은 기기가 연결을
+/// 둘 열면 둘째 연결의 직접 경로는 "선택됨"이 되지 않는다 — "선택된 직접 경로"만 보면 릴레이가 없는데도 둘째
+/// 연결의 데이터그램이 전부 버려진다(12-26 · `connect` 둘 · 앞 `connect`가 닫는 말 없이 죽은 뒤의 새
+/// `connect`). 릴레이 경로가 함께 열린 둘째 연결은 여전히 막는다 — 두 경로가 모두 Backup이라 허용하면
+/// 릴레이로 나갈 수 있다.
 fn direct_only_allows(paths: &iroh::endpoint::PathList<'_>, guard: DatagramGuard) -> bool {
-    match guard {
-        DatagramGuard::Strict => {
-            let mut any = false;
-            for p in paths.iter() {
-                if !p.is_ip() {
-                    return false;
-                }
-                any = true;
+    let all_direct = || {
+        let mut any = false;
+        for p in paths.iter() {
+            if !p.is_ip() {
+                return false;
             }
-            any
+            any = true;
         }
-        DatagramGuard::Selected => paths.iter().any(|p| p.is_selected() && p.is_ip()),
+        any
+    };
+    match guard {
+        DatagramGuard::Strict => all_direct(),
+        DatagramGuard::Selected => {
+            paths.iter().any(|p| p.is_selected() && p.is_ip()) || all_direct()
+        }
     }
 }
 

@@ -5,7 +5,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use nlink_core::policy::PathState;
+use nlink_core::policy::{DatagramGuard, PathState};
 use nlink_core::transport::{
     Connection, DatagramError, PeerAddr, RecvStream, SendStream, Transport, TransportErrorKind,
 };
@@ -198,6 +198,65 @@ async fn recv_dgram(c: &IrohConnection) -> Vec<u8> {
         .await
         .expect("datagram did not arrive")
         .unwrap()
+}
+
+/// 같은 기기(같은 신원)가 연결을 둘 열어도 둘 다 `direct_only` 데이터그램을 보낼 수 있다(`selected` 보호).
+///
+/// iroh는 선택 경로를 연결마다가 아니라 **상대 기기마다 하나** 둔다 — 둘째 연결의 직접 경로는 "선택됨"이 되지
+/// 않는다. `selected`가 "선택된 직접 경로가 있을 때"만 보면 둘째 연결의 UDP가 릴레이 없이도 전부 버려진다
+/// (12-26: `connect` 둘 · 앞 `connect`가 닫는 말 없이 죽은 뒤의 새 `connect` — 협업 세션 재현).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_connection_from_the_same_peer_can_send_datagrams_too() {
+    timeout(LIMIT, async {
+        let opts = BindOptions {
+            datagram_guard: DatagramGuard::Selected,
+            ..loopback_opts()
+        };
+        let secret = generate_secret();
+        let a1 = IrohTransport::bind(secret, opts.clone()).await.unwrap();
+        let a2 = IrohTransport::bind(secret, opts.clone()).await.unwrap();
+        let b = IrohTransport::bind(generate_secret(), opts).await.unwrap();
+        let b_addr = b.local_addr();
+        let mut hint = PeerAddr::new(b_addr.id);
+        hint.direct = b_addr
+            .direct
+            .into_iter()
+            .filter(|s| s.ip().is_loopback())
+            .collect();
+        let mut held = Vec::new();
+        for (nth, a) in [&a1, &a2].into_iter().enumerate() {
+            let (ca, cb) = tokio::join!(a.connect(&hint), b.accept());
+            let (ca, cb) = (ca.unwrap(), cb.unwrap());
+            wait_direct(&ca).await;
+            wait_direct(&cb).await;
+            // 양쪽 모두: 직접 경로뿐인 연결에서 direct_only 데이터그램이 나가고 닿는다.
+            let down = pattern(3, 600);
+            assert_eq!(
+                cb.send_datagram(&down, true),
+                Ok(()),
+                "connection {nth}: the serving side was held"
+            );
+            assert_eq!(recv_dgram(&ca).await, down);
+            let up = pattern(4, 600);
+            assert_eq!(
+                ca.send_datagram(&up, true),
+                Ok(()),
+                "connection {nth}: the connecting side was held"
+            );
+            assert_eq!(recv_dgram(&cb).await, up);
+            // 앞 연결을 살려 둔 채 다음 연결을 연다.
+            held.push((ca, cb));
+        }
+        // 둘째가 붙은 뒤에도 첫째는 그대로 보낸다.
+        let (ca, cb) = &held[0];
+        assert_eq!(cb.send_datagram(b"still", true), Ok(()));
+        assert_eq!(recv_dgram(ca).await, b"still");
+        a1.close().await;
+        a2.close().await;
+        b.close().await;
+    })
+    .await
+    .expect("test timed out");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
