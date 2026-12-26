@@ -1208,6 +1208,40 @@ fn settings_file_is_read_overridden_by_flags_and_bad_values_stop_the_program() {
     );
 }
 
+/// 공용 릴레이 스위치(`net.public_relay` · DR-29): 기본은 꺼져 있고, 켠 것은 `config`에 적힌 대로 보이며
+/// (주소로 바뀌어 적히지 않는다), 직접 정한 릴레이가 있으면 듣지 않는다고 알린다.
+/// 이 시험은 아무 데도 붙지 않는다 — `config`는 설정을 읽어 보여 주기만 한다.
+#[test]
+fn the_public_relay_switch_is_off_by_default_and_config_shows_it_as_written() {
+    let home = TempHome::new("pub");
+    let conf = Path::new(home.path()).join("settings.conf");
+    let config = || run_ok(&["config", "--home", home.path()]);
+    let default = config();
+    assert!(default.contains("net.public_relay=off\n"), "{default}");
+    assert!(!default.contains("# net.public_relay"), "{default}");
+    std::fs::create_dir_all(home.path()).expect("home");
+    std::fs::write(&conf, "net.public_relay=on\n").expect("settings");
+    let on = config();
+    assert!(
+        on.contains("# net.public_relay=on: peers are found through https://"),
+        "{on}"
+    );
+    assert!(
+        on.contains("net.public_relay=on\n") && on.contains("net.relay=\n"),
+        "{on}"
+    );
+    std::fs::write(
+        &conf,
+        "net.public_relay=on\nnet.relay=https://relay.example\n",
+    )
+    .expect("settings");
+    let own = config();
+    assert!(own.contains("# net.public_relay=on has no effect"), "{own}");
+    assert!(own.contains("net.relay=https://relay.example\n"), "{own}");
+    std::fs::write(&conf, "net.public_relay=maybe\n").expect("settings");
+    assert!(run_err(&["config", "--home", home.path()]).contains("net.public_relay"));
+}
+
 /// `autostart`는 정의를 출력만 한다 — 이 실행 파일의 절대 경로와 절대 경로로 바꾼 홈이 들어간다.
 #[test]
 fn autostart_prints_a_definition_with_absolute_paths_and_installs_nothing() {

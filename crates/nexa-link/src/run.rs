@@ -137,8 +137,16 @@ fn identity(home_dir: &Path) -> Result<[u8; 32], String> {
         .map_err(|e| format!("identity in {}: {e}", home_dir.display()))
 }
 
-/// 설정 파일을 읽고(없으면 기본값) 명령줄 옵션을 덮어쓴다. 명령줄이 파일을 이긴다.
+/// 쓸 설정: 적힌 설정([`stored_settings`])에 공용 릴레이 스위치를 적용한 것 — 스위치가 켜져 있고 직접 정한
+/// 릴레이가 없으면 공용 릴레이가 릴레이 목록에 들어간다(DR-29 · 기본은 꺼짐 — 그때는 아무 데도 보내지 않는다).
 fn settings(home_dir: &Path, common: &Common) -> Result<Settings, String> {
+    let mut settings = stored_settings(home_dir, common)?;
+    settings.apply_public_relay();
+    Ok(settings)
+}
+
+/// 설정 파일을 읽고(없으면 기본값) 명령줄 옵션을 덮어쓴다. 명령줄이 파일을 이긴다.
+fn stored_settings(home_dir: &Path, common: &Common) -> Result<Settings, String> {
     let path = home_dir.join(home::SETTINGS_FILE);
     // 남이 쓸 수 있는 설정 파일은 릴레이 · 기록 파일 자리 같은 것을 남이 정하게 둔다 — 쓰지 않는다.
     platform::check_guarded(&path, platform::Guard::UserMade).map_err(|e| e.to_string())?;
@@ -176,11 +184,20 @@ fn settings(home_dir: &Path, common: &Common) -> Result<Settings, String> {
 
 /// `config` — 지금 적용되는 설정을 설정 파일 형식으로 보여 준다.
 pub(crate) fn config(home_dir: &Path, common: &Common) -> Result<(), String> {
-    let settings = settings(home_dir, common)?;
+    // 적힌 대로 보인다(스위치를 주소로 바꿔 적지 않는다 — 이 출력을 설정 파일로 되쓸 수 있게).
+    let settings = stored_settings(home_dir, common)?;
     println!(
         "# settings file: {}",
         home_dir.join(home::SETTINGS_FILE).display()
     );
+    if settings.uses_public_relay() {
+        println!(
+            "# net.public_relay=on: peers are found through {}",
+            nlink_agent::settings::PUBLIC_RELAY_URL
+        );
+    } else if settings.public_relay {
+        println!("# net.public_relay=on has no effect: net.relay names your own relays");
+    }
     // 비밀 값(릴레이 토큰)은 가려서 보여 준다.
     print!("{}", settings.to_display_text());
     Ok(())

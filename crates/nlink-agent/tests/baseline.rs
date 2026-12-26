@@ -38,6 +38,9 @@ const REVIEWED_KEYS: &[&str] = &[
     "net.relay",
     "net.relay_token",
     "net.relay_quic_port",
+    // 12-27 검토: 상대를 찾는 릴레이를 하나 더할 뿐이다(기본 꺼짐 · 켠 사람에게만) — 상호 인증 · 종단 간
+    // 암호화 · 허용 목록 · loopback 한정은 그대로다. 직접 정한 릴레이의 토큰은 공용 릴레이로 가지 않는다.
+    "net.public_relay",
     "audit.file",
     "audit.max_bytes",
     "net.initial_mtu",

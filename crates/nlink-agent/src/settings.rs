@@ -73,6 +73,13 @@ pub const KEY_NET_EXTERNAL: &str = "net.external_addr";
 /// 랑데부 릴레이 URL 목록.
 pub const KEY_NET_RELAY: &str = "net.relay";
 pub const KEY_NET_RELAY_TOKEN: &str = "net.relay_token";
+/// SosomLab의 공용 릴레이를 쓴다(스위치 · 기본 꺼짐 — DR-29).
+pub const KEY_NET_PUBLIC_RELAY: &str = "net.public_relay";
+/// SosomLab이 운영하는 공용 랑데부 릴레이(DR-29). `net.public_relay=on`이고 `net.relay`가 비어 있을 때만
+/// 쓰인다 — 켜지 않으면 이 주소로는 아무것도 보내지 않는다(DR-21).
+pub const PUBLIC_RELAY_URL: &str = "https://nlink.sosomlab.com";
+/// 공용 릴레이가 주소 발견에 답하는 UDP 포트.
+pub const PUBLIC_RELAY_QUIC_PORT: u16 = 7842;
 /// 릴레이의 주소 발견(QAD) UDP 포트(0 = 묻지 않는다).
 pub const KEY_NET_RELAY_QUIC_PORT: &str = "net.relay_quic_port";
 /// 경로 MTU 탐색 전에 쓸 UDP 페이로드 크기.
@@ -212,6 +219,11 @@ pub const KEYS: &[KeyInfo] = &[
                 about: "rendezvous relays used to find peers; they never carry session data in direct-only",
     },
     KeyInfo {
+        key: KEY_NET_PUBLIC_RELAY,
+        accepts: "off | on",
+        about: "on = find peers through the public relay run by SosomLab when net.relay is empty (your own relays in net.relay take its place); the relay sees your device ID and IP address, never session data; off = nothing is sent to it",
+    },
+    KeyInfo {
         key: KEY_NET_RELAY_QUIC_PORT,
         accepts: "0..=65535 (0 = do not ask)",
         about: "UDP port on which the relays answer address discovery; change it only if your relay uses another port or has address discovery turned off (a wrong port costs about 3 seconds each time a relay is joined)",
@@ -330,6 +342,8 @@ pub struct Settings {
     pub relay_quic_port: u16,
     /// 랑데부 릴레이 URL.
     pub relay: Vec<String>,
+    /// 공용 릴레이 스위치(`net.relay`가 비어 있을 때만 듣는다 — [`Settings::use_public_relay`]).
+    pub public_relay: bool,
     /// 릴레이 접근 토큰(없으면 보내지 않는다).
     pub relay_token: Secret,
     /// 접속 기록 파일(빈 글 = 끔).
@@ -379,6 +393,7 @@ impl Default for Settings {
             external_addr: Vec::new(),
             relay_quic_port: 7842,
             relay: Vec::new(),
+            public_relay: false,
             relay_token: Secret::default(),
             audit_file: String::new(),
             audit_max_bytes: 1_048_576,
@@ -511,6 +526,12 @@ impl Settings {
                 .map(|a| a.parse().ok())
                 .collect::<Option<Vec<_>>>()
                 .map(|v| self.bind = v),
+            KEY_NET_PUBLIC_RELAY => match value {
+                "off" => Some(false),
+                "on" => Some(true),
+                _ => None,
+            }
+            .map(|v| self.public_relay = v),
             KEY_NET_RELAY_QUIC_PORT => {
                 number(value, 0, 65535_u16).map(|v| self.relay_quic_port = v)
             }
@@ -627,6 +648,7 @@ impl Settings {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(","),
+            KEY_NET_PUBLIC_RELAY => if self.public_relay { "on" } else { "off" }.to_owned(),
             KEY_NET_RELAY_QUIC_PORT => self.relay_quic_port.to_string(),
             KEY_NET_RELAY => self.relay.join(","),
             KEY_NET_RELAY_TOKEN => self.relay_token.0.clone(),
@@ -702,6 +724,30 @@ fn external_addr_ok(addr: &SocketAddr) -> bool {
 
 /// 릴레이 주소로 받아도 되는가 — `https://…`이거나, 평문 `http://`이면 **이 PC 자신**(loopback)일 때만.
 ///
+impl Settings {
+    /// 공용 릴레이를 쓸 차례인가 — 스위치가 켜져 있고 직접 정한 릴레이가 없을 때만(직접 정한 것이 그 자리를
+    /// 대신한다 · DR-29).
+    #[must_use]
+    pub fn uses_public_relay(&self) -> bool {
+        self.public_relay && self.relay.is_empty()
+    }
+
+    /// 공용 릴레이를 쓸 차례면 그것을 릴레이 목록에 넣는다(그 뒤로는 직접 정한 릴레이와 같은 길을 탄다).
+    /// 넣었으면 `true`.
+    ///
+    /// 함께 바꾸는 둘: **접근 토큰은 지운다**(`net.relay_token`은 직접 정한 릴레이의 것이다 — 공용 릴레이에
+    /// 보내지 않는다) · 주소 발견 포트는 공용 릴레이의 것으로 둔다(`net.relay_quic_port`도 직접 정한 릴레이의 것).
+    pub fn apply_public_relay(&mut self) -> bool {
+        if !self.uses_public_relay() {
+            return false;
+        }
+        self.relay = vec![PUBLIC_RELAY_URL.to_owned()];
+        self.relay_token = Secret::default();
+        self.relay_quic_port = PUBLIC_RELAY_QUIC_PORT;
+        true
+    }
+}
+
 /// 평문 릴레이로는 기기 ID와 "누가 누구와 이어지려 하는가"가 길목에서 그대로 보이고 주소 교환을
 /// 바꿔치기할 수 있다(터널 내용은 그래도 종단 간 암호화다). 시험용 릴레이를 다른 PC에 두려면 TLS를
 /// 붙이거나 그 PC로 포트를 넘겨(예: `ssh -L`) loopback 주소로 쓴다.
@@ -774,6 +820,7 @@ mod tests {
                 "[::1]:7000".parse().expect("addr"),
             ],
             relay_quic_port: 3478,
+            public_relay: true,
             external_addr: vec![
                 "192.0.2.7:4242".parse().expect("addr"),
                 "[2001:db8::7]:4242".parse().expect("addr"),
@@ -902,6 +949,39 @@ mod tests {
         ] {
             assert!(!relay_url_ok(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_public_relay_is_off_by_default_and_never_gets_the_token_of_a_private_one() {
+        // 기본: 꺼져 있고 릴레이 목록은 빈 채다(아무 데도 보내지 않는다).
+        let mut plain = Settings::default();
+        assert!(!plain.public_relay && !plain.apply_public_relay() && plain.relay.is_empty());
+        // 켜면 공용 릴레이 하나 — 직접 정한 릴레이용 토큰과 포트는 따라가지 않는다.
+        let (mut on, _) = Settings::from_text(
+            "net.public_relay=on\nnet.relay_token=s3cret-Token\nnet.relay_quic_port=3478",
+        )
+        .expect("parse");
+        assert!(on.uses_public_relay() && on.apply_public_relay());
+        assert_eq!(on.relay, [PUBLIC_RELAY_URL]);
+        assert_eq!(on.relay_token.get(), None);
+        assert_eq!(on.relay_quic_port, PUBLIC_RELAY_QUIC_PORT);
+        assert!(relay_url_ok(PUBLIC_RELAY_URL));
+        // 직접 정한 릴레이가 있으면 그것이 자리를 대신한다(스위치가 켜져 있어도 공용은 쓰지 않는다).
+        let (mut own, _) = Settings::from_text(
+            "net.public_relay=on\nnet.relay=https://relay.example\nnet.relay_token=tok",
+        )
+        .expect("parse");
+        assert!(!own.apply_public_relay());
+        assert_eq!(own.relay, ["https://relay.example"]);
+        assert_eq!(own.relay_token.get(), Some("tok"));
+        // 값은 off | on뿐이고, 되쓴 글에 스위치가 그대로 남는다(주소로 바뀌어 적히지 않는다).
+        assert!(Settings::from_text("net.public_relay=yes").is_err());
+        let (kept, _) = Settings::from_text("net.public_relay=on").expect("parse");
+        let shown = kept.to_display_text();
+        assert!(
+            shown.contains("net.public_relay=on\n") && !shown.contains("sosomlab"),
+            "{shown}"
+        );
     }
 
     #[test]
