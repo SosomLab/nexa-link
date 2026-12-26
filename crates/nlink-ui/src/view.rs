@@ -31,12 +31,6 @@ struct Slot {
     row: usize,
 }
 
-/// 줄에 붙은 버튼들. 버튼은 **두 번 눌러야** 동작한다 — 첫 누름은 그 버튼을 차오르는 게이지로 바꾸기만 하고,
-/// 같은 버튼을 다시 눌러야 동작을 낸다(끝내기 · 거두기는 열린 세션을 끊는다). 다른 곳을 누르거나, 그 버튼의
-/// 줄이 옮겨지거나, 시간이 지나면 물린다.
-///
-/// 동작은 줄 번호가 아니라 값(기기 · 서비스)으로 나간다 — 화면에 되물은 줄과 다른 대상에 요청이 가지 않는다.
-/// 시각은 밖에서 받는다(시험이 시간을 정한다).
 /// 컨트롤에 알릴 시각(ms) — 처음 물은 때부터 흐른 시간(단조 · 밝기 옮기기에만 쓴다).
 pub(crate) fn clock_ms(now: Instant) -> u64 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -44,6 +38,12 @@ pub(crate) fn clock_ms(now: Instant) -> u64 {
     u64::try_from(now.saturating_duration_since(start).as_millis()).unwrap_or(u64::MAX)
 }
 
+/// 줄에 붙은 버튼들. 버튼은 **두 번 눌러야** 동작한다 — 첫 누름은 그 버튼을 차오르는 게이지로 바꾸기만 하고,
+/// 같은 버튼을 다시 눌러야 동작을 낸다(끝내기 · 거두기는 열린 세션을 끊는다). 다른 곳을 누르거나, 그 버튼의
+/// 줄이 옮겨지거나, 시간이 지나면 물린다.
+///
+/// 동작은 줄 번호가 아니라 값(기기 · 서비스)으로 나간다 — 화면에 되물은 줄과 다른 대상에 요청이 가지 않는다.
+/// 시각은 밖에서 받는다(시험이 시간을 정한다).
 #[derive(Debug, Default)]
 pub(crate) struct Controls {
     slots: Vec<Slot>,
@@ -760,6 +760,27 @@ mod tests {
         }
         // 올라와 있기만 해서는 확인을 기다리지 않는다.
         assert_eq!(screen.labels(), ["Stop", "Revoke"]);
+    }
+
+    /// 마우스가 지나가는 것으로는 확인 대기가 풀리지 않는다(다른 버튼 위 · 빈 곳 · 창 밖 — 누름만 물린다).
+    #[test]
+    fn moving_the_mouse_does_not_take_back_a_pending_confirmation() {
+        let (mut screen, _) = Screen::new(600);
+        let (x, y) = screen.center(0);
+        screen.click(x, y);
+        assert_eq!(screen.labels(), ["Stop?", "Revoke"]);
+        let (ox, oy) = screen.center(1);
+        for (x, y) in [(ox, oy), (5, 5), (-1, -1), (x, y)] {
+            let (_, fired) = screen
+                .controls
+                .on_event(&InputEvent::MouseMove { x, y }, t(0));
+            assert_eq!(fired, None);
+            assert_eq!(
+                screen.labels(),
+                ["Stop?", "Revoke"],
+                "after moving to {x},{y}"
+            );
+        }
     }
 
     /// 창이 짧아 그려지지 않은 줄의 버튼은 자리가 없다(보이지 않는 버튼이 눌리지 않게).
