@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -51,6 +52,9 @@ pub struct TunnelConfig {
     pub target_connect_timeout: Duration,
     /// UDP 흐름이 이만큼 조용하면 닫는다(양쪽).
     pub udp_flow_idle: Duration,
+    /// UDP 답이 직접 경로 보호에 붙잡힌 동안 제공 측이 그 흐름의 제어 스트림에 한 바이트를 쓰는 간격 —
+    /// 경로 유휴 시간(약 15초)보다 충분히 짧아야 직접 경로가 유휴로 죽지 않는다(T-64).
+    pub udp_held_nudge: Duration,
     /// 제공 측이 열린 세션의 허용 여부를 다시 확인하는 간격 — 회수가 열린 세션에 닿는 최대 시간.
     pub acl_recheck: Duration,
     /// 허용되지 않은 요청에 거절 응답을 보내지 않고 스트림만 끊는다(인증 전 무응답 · 옵션).
@@ -71,6 +75,7 @@ impl Default for TunnelConfig {
             header_timeout: Duration::from_secs(10),
             target_connect_timeout: Duration::from_secs(5),
             udp_flow_idle: Duration::from_secs(60),
+            udp_held_nudge: Duration::from_secs(4),
             acl_recheck: Duration::from_secs(5),
             silent_deny: false,
             max_conns_per_peer: 16,
@@ -624,9 +629,31 @@ async fn serve_stream<C: Connection>(
                     report.reply = Some(Reply::Ok);
                     if send.write_all(&Reply::Ok.encode()).await.is_ok() {
                         let open = cfg.sessions.open(peer, p.req.service, Kind::Datagram);
-                        let on_gate = |sending| {
+                        let held = AtomicBool::new(false);
+                        let on_gate = |sending: bool| {
+                            held.store(!sending, Ordering::Relaxed);
                             open.set_udp_sending(sending);
                             cfg.audit.datagram_gate(peer, p.req.service, sending);
+                        };
+                        // 이 스트림에는 다음 쓰기가 없다 — 답이 묶인 직접 경로가 닫히면 옮겨 줄 이가
+                        // 여기뿐이다(안 그러면 접속 쪽은 흐름이 열린 줄 모르고 기다린다).
+                        // 그리고 답이 붙잡힌 동안에는 직접 경로로 접속 쪽에 가는 것이 하나도 없어
+                        // 그 경로가 유휴로 죽고 조용한 다른 세션까지 끊긴다(T-64) — 그동안만
+                        // 이 스트림(직접 경로에 묶여 있다)에 한 바이트씩 쓴다. 접속 쪽은 답 뒤의
+                        // 바이트를 버리므로 옛 판과도 맞는다.
+                        let hold_path = async {
+                            loop {
+                                tokio::select! {
+                                    () = send.keep_direct() => unreachable!("keep_direct never ends"),
+                                    () = sleep(cfg.tunnel.udp_held_nudge) => {}
+                                }
+                                if held.load(Ordering::Relaxed)
+                                    && send.write_all(&[0]).await.is_err()
+                                {
+                                    // 스트림이 닫혔다 — 끝은 serve_flow가 본다.
+                                    std::future::pending::<()>().await;
+                                }
+                            }
                         };
                         tokio::select! {
                             stats = udp::serve_flow(
@@ -638,9 +665,7 @@ async fn serve_stream<C: Connection>(
                                 &on_gate,
                             ) => report.datagrams = Some(stats),
                             () = revoked(&cfg, peer, p.req.service) => report.revoked = true,
-                            // 이 스트림에는 다음 쓰기가 없다 — 답이 묶인 직접 경로가 닫히면 옮겨 줄 이가
-                            // 여기뿐이다(안 그러면 접속 쪽은 흐름이 열린 줄 모르고 기다린다).
-                            () = send.keep_direct() => unreachable!("keep_direct never ends"),
+                            () = hold_path => unreachable!("hold_path never ends"),
                         }
                     }
                     flows.close(flow);
@@ -1316,6 +1341,82 @@ mod tests {
         let reports = log.wait_reports(3).await;
         assert_eq!(reports[0].service, None);
         assert_eq!(reports[1].service, Some(Service::Ssh));
+    }
+
+    /// 답이 붙잡힌 동안에는 직접 경로로 접속 쪽에 가는 것이 없다 — 제어 스트림에 쓰는 한 바이트가
+    /// 그 경로를 살려 둔다(T-64). 나가는 동안에는 쓰지 않는다.
+    #[tokio::test]
+    async fn a_held_udp_flow_keeps_writing_on_its_control_stream() {
+        let echo = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("bind");
+        let svc = Service::UdpPort(echo.local_addr().expect("addr").port());
+        tokio::spawn(async move {
+            let mut buf = [0u8; 64];
+            while let Ok((n, from)) = echo.recv_from(&mut buf).await {
+                let _ = echo.send_to(&buf[..n], from).await;
+            }
+        });
+        let hub = MemHub::new();
+        let a = hub.endpoint(PeerId::from_bytes(A));
+        let b = Arc::new(hub.endpoint(PeerId::from_bytes(B)));
+        let cfg = ServeConfig {
+            acl: Arc::new(allow(svc)),
+            sessions: Arc::default(),
+            tunnel: TunnelConfig {
+                udp_held_nudge: Duration::from_millis(50),
+                ..TunnelConfig::default()
+            },
+            audit: Arc::new(NoAudit),
+        };
+        let _serve = tokio::spawn(serve(Arc::clone(&b), Arc::new(cfg)));
+        let conn = a
+            .connect(&PeerAddr::new(b.local_id()))
+            .await
+            .expect("connect");
+        let (mut send, mut recv) = conn.open_stream().await.expect("open");
+        let mut request = Request {
+            kind: Kind::Datagram,
+            service: svc,
+        }
+        .encode();
+        request.extend_from_slice(&1u32.to_be_bytes());
+        send.write_all(&request).await.expect("write");
+        let mut buf = [0u8; RESPONSE_LEN];
+        let mut n = 0;
+        while n < buf.len() {
+            n += recv.read(&mut buf[n..]).await.expect("read");
+        }
+        assert_eq!(Reply::decode(&buf), Ok(Some(Reply::Ok)));
+
+        let frame = [0, 0, 0, 1, b'x'];
+        conn.send_datagram(&frame, true).expect("send");
+        assert_eq!(conn.recv_datagram().await.expect("echo"), frame);
+        let mut one = [9u8; 4];
+        assert!(
+            timeout(Duration::from_millis(300), recv.read(&mut one))
+                .await
+                .is_err(),
+            "nothing is written while datagrams go out"
+        );
+
+        // 메모리 전송은 "직접 경로가 있는데 선택되지 않았다"를 나타내지 못한다 — 직접 경로가 없는 동안
+        // 답이 붙잡히게 하고(돌아오는 것이 없다), 경로가 돌아오면 그 바이트가 나오는지를 본다.
+        conn.set_path(PathState::RelayOnly);
+        conn.send_datagram(&frame, false).expect("send");
+        assert!(
+            timeout(Duration::from_millis(300), conn.recv_datagram())
+                .await
+                .is_err(),
+            "the answer is held"
+        );
+        conn.set_path(PathState::Direct);
+        let n = timeout(Duration::from_secs(5), recv.read(&mut one))
+            .await
+            .expect("a byte while held")
+            .expect("read");
+        assert_eq!(&one[..n], &[0u8; 4][..n]);
+        assert!(n >= 1);
     }
 
     #[tokio::test]

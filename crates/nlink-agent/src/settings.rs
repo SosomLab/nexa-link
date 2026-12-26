@@ -678,6 +678,7 @@ impl Settings {
             header_timeout: Duration::from_secs(self.header_timeout_secs),
             target_connect_timeout: Duration::from_secs(self.target_connect_timeout_secs),
             udp_flow_idle: Duration::from_secs(self.udp_flow_idle_secs),
+            udp_held_nudge: TunnelConfig::default().udp_held_nudge,
             acl_recheck: Duration::from_secs(self.acl_recheck_secs),
             silent_deny: self.acl_silent_deny,
             max_conns_per_peer: self.max_conns_per_peer,
