@@ -1242,6 +1242,79 @@ fn the_public_relay_switch_is_off_by_default_and_config_shows_it_as_written() {
     assert!(run_err(&["config", "--home", home.path()]).contains("net.public_relay"));
 }
 
+/// `config --set`: 설정 파일의 키 하나만 바꾼다(다른 줄 · 주석은 그대로) · 틀린 것은 파일을 건드리지 않고 거절한다.
+#[test]
+fn config_set_changes_one_setting_in_the_file_and_refuses_a_bad_one() {
+    let home = TempHome::new("set");
+    let conf = Path::new(home.path()).join("settings.conf");
+    // 파일도 폴더도 없는 데서 시작한다.
+    let saved = run_ok(&[
+        "config",
+        "--set",
+        "net.public_relay=on",
+        "--home",
+        home.path(),
+    ]);
+    assert!(saved.starts_with("saved net.public_relay=on ("), "{saved}");
+    assert_eq!(
+        std::fs::read_to_string(&conf).expect("conf"),
+        "net.public_relay=on\n"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&conf).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the settings file is private");
+    }
+    // 있는 파일: 그 키의 줄만 바뀐다.
+    std::fs::write(
+        &conf,
+        "# my notes\nacl.recheck_secs=7\nnet.public_relay=on\n",
+    )
+    .expect("write");
+    run_ok(&[
+        "config",
+        "--set",
+        "net.public_relay=off",
+        "--home",
+        home.path(),
+    ]);
+    assert_eq!(
+        std::fs::read_to_string(&conf).expect("conf"),
+        "# my notes\nacl.recheck_secs=7\nnet.public_relay=off\n"
+    );
+    let same = run_ok(&[
+        "config",
+        "--set",
+        "net.public_relay=off",
+        "--home",
+        home.path(),
+    ]);
+    assert!(same.starts_with("unchanged: "), "{same}");
+    // 거절: 틀린 값 · 모르는 키 · 비밀 값(값이 오류 글에 실리지 않는다) — 파일은 그대로.
+    let before = std::fs::read_to_string(&conf).expect("conf");
+    for (pair, says) in [
+        ("net.public_relay=maybe", "off | on"),
+        ("net.nope=1", "unknown setting"),
+        ("net.relay_token=s3cret-Token", "secret"),
+    ] {
+        let err = run_err(&["config", "--set", pair, "--home", home.path()]);
+        assert!(
+            err.contains(says) && !err.contains("s3cret-Token"),
+            "{pair}: {err}"
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&conf).expect("conf"), before);
+    // 남은 임시 파일이 없다.
+    let left: Vec<_> = std::fs::read_dir(home.path())
+        .expect("home")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".tmp-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 /// `autostart`는 정의를 출력만 한다 — 이 실행 파일의 절대 경로와 절대 경로로 바꾼 홈이 들어간다.
 #[test]
 fn autostart_prints_a_definition_with_absolute_paths_and_installs_nothing() {

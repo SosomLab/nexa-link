@@ -84,6 +84,9 @@ fn main() -> ExitCode {
                 .and_then(run::relay_id),
         },
         Command::Config(common) => home_dir(&common).and_then(|dir| run::config(&dir, &common)),
+        Command::ConfigSet { common, key, value } => {
+            home_dir(&common).and_then(|dir| run::config_set(&dir, &key, &value))
+        }
         Command::Allow {
             common,
             peer,

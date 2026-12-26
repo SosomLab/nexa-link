@@ -10,7 +10,9 @@ use nlink_core::service::Service;
 pub(crate) const USAGE: &str = "\
 Usage:
   nexa-link id
-  nexa-link config
+  nexa-link config [--set <key>=<value>]
+      (prints the settings in effect; --set changes one in the settings file, e.g. --set net.public_relay=on.
+       A running 'expose' reads the file when it starts: stop and start it to apply.)
   nexa-link allow <peer-id> <service>[,<service>...] [--for <time>]
       (--for 30m, 2h, 7d ...: the permission expires after that time; open sessions are cut then)
   nexa-link revoke <peer-id> [<service>[,<service>...]]
@@ -77,6 +79,12 @@ pub(crate) enum Command {
     Smoke,
     Id(Common),
     Config(Common),
+    /// 설정 파일의 키 하나를 바꾼다(`config --set`).
+    ConfigSet {
+        common: Common,
+        key: String,
+        value: String,
+    },
     /// 로그인 때(`--system`이면 부팅 때) `expose`를 띄우는 정의를 출력한다.
     Autostart {
         common: Common,
@@ -176,6 +184,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
     let mut allow_lines = String::new();
     let mut port = None;
     let mut program = None;
+    let mut set = None;
     let mut login = None;
     let mut addrs = Vec::new();
     let mut name = None;
@@ -205,6 +214,16 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                 allow_lines.push_str(&format!("allow {id} {services}\n"));
             }
             "--program" => program = Some(value(arg, &mut it)?.to_owned()),
+            "--set" => {
+                let pair = value(arg, &mut it)?;
+                let (key, val) = pair
+                    .split_once('=')
+                    .ok_or_else(|| format!("--set {pair}: write it as <key>=<value>"))?;
+                if set.is_some() {
+                    return Err("--set takes one setting at a time".to_owned());
+                }
+                set = Some((key.trim().to_owned(), val.to_owned()));
+            }
             "--enable" | "--disable" | "--state" => {
                 if login.is_some() {
                     return Err("use only one of --enable, --disable and --state".to_owned());
@@ -250,6 +269,15 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
     };
     if program.is_some() && words.first() != Some(&"autostart") {
         return Err("--program is an option of 'autostart' only".to_owned());
+    }
+    if set.is_some() && words.first() != Some(&"config") {
+        return Err("--set is an option of 'config' only".to_owned());
+    }
+    if set.is_some() && (!common.bind.is_empty() || !common.relay.is_empty()) {
+        // 섞어 주면 무엇이 파일에 적히는지 헷갈린다 — `--set net.bind=…`처럼 키로 준다.
+        return Err(
+            "with --set, give --bind and --relay as settings (net.bind, net.relay)".to_owned(),
+        );
     }
     if login.is_some() && words.first() != Some(&"autostart") {
         return Err("--enable, --disable and --state are options of 'autostart' only".to_owned());
@@ -298,7 +326,10 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
             only_for("config", "--allow", !allow_lines.is_empty())?;
             only_for("config", "--port", port.is_some())?;
             only_for("config", "--addr", !addrs.is_empty())?;
-            Ok(Command::Config(common))
+            Ok(match set {
+                Some((key, value)) => Command::ConfigSet { common, key, value },
+                None => Command::Config(common),
+            })
         }
         ["allow", peer, services] | ["revoke", peer, services] => {
             no_extra(words[0])?;
@@ -675,6 +706,27 @@ mod tests {
         );
         assert_eq!(parse(&["--system", "id"]), Ok(Command::Id(want)));
         assert!(parse(&["id", "--system", "--home", "/x"]).is_err());
+    }
+
+    #[test]
+    fn config_set_takes_one_pair_and_only_with_config() {
+        assert!(matches!(
+            parse(&["config", "--set", "net.public_relay=on", "--home", "h"]),
+            Ok(Command::ConfigSet { key, value, .. }) if key == "net.public_relay" && value == "on"
+        ));
+        // 값은 비울 수 있다(기본으로 되돌린다) · `=`가 든 값은 첫 `=`에서만 나눈다.
+        assert!(matches!(
+            parse(&["config", "--set", "net.relay="]),
+            Ok(Command::ConfigSet { value, .. }) if value.is_empty()
+        ));
+        assert!(matches!(
+            parse(&["config", "--set", "audit.file=a=b"]),
+            Ok(Command::ConfigSet { value, .. }) if value == "a=b"
+        ));
+        assert!(parse(&["config", "--set", "net.public_relay"]).is_err());
+        assert!(parse(&["config", "--set", "a=1", "--set", "b=2"]).is_err());
+        assert!(parse(&["status", "--set", "a=1"]).is_err());
+        assert!(parse(&["config", "--set", "a=1", "--relay", "https://relay.example"]).is_err());
     }
 
     #[test]

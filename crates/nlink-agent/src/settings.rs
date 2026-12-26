@@ -746,6 +746,52 @@ impl Settings {
     }
 }
 
+/// 설정 글에서 키 하나의 값을 바꾼 새 글을 낸다(`nexa-link config --set` · 창의 스위치가 쓰는 한 길).
+/// 다른 줄(주석 · 빈 줄 · 다른 키 · 모르는 키)은 그대로 둔다. 그 키의 줄이 있으면 첫 줄을 바꾸고 나머지는
+/// 지우며(뒤의 줄이 이기므로 남기면 바꾼 값이 듣지 않는다), 없으면 끝에 더한다.
+///
+/// 거절하는 것(까닭은 영어): 모르는 키 · 받지 않는 값 · 줄을 넘기는 글자 · **비밀 값**(`net.relay_token` —
+/// 명령줄은 프로세스 목록에 보인다. 파일을 직접 고친다) · 고친 글이 설정으로 읽히지 않는 경우(다른 줄이 틀렸다).
+pub fn set_in_text(text: &str, key: &str, value: &str) -> Result<String, String> {
+    let value = value.trim();
+    let Some(info) = KEYS.iter().find(|k| k.key == key) else {
+        return Err(format!(
+            "unknown setting '{key}' (see 'nexa-link config' for the keys)"
+        ));
+    };
+    if key == KEY_NET_RELAY_TOKEN {
+        return Err(format!(
+            "'{key}' is a secret and a command line can be seen by other programs: put it in the settings file with an editor"
+        ));
+    }
+    if value.contains(char::is_control) || Settings::default().apply(key, value) != Some(true) {
+        return Err(format!("bad value for '{key}' (accepts: {})", info.accepts));
+    }
+    let names = |raw: &str| {
+        let line = raw.trim();
+        !line.starts_with('#') && line.split_once('=').map_or(line, |(k, _)| k.trim()) == key
+    };
+    let mut out = String::with_capacity(text.len() + key.len() + value.len() + 2);
+    let mut placed = false;
+    for raw in text.lines() {
+        if names(raw) {
+            if placed {
+                continue;
+            }
+            out.push_str(&format!("{key}={value}"));
+            placed = true;
+        } else {
+            out.push_str(raw);
+        }
+        out.push('\n');
+    }
+    if !placed {
+        out.push_str(&format!("{key}={value}\n"));
+    }
+    Settings::from_text(&out).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
 /// 릴레이 주소로 받아도 되는가 — `https://…`이거나, 평문 `http://`이면 **이 PC 자신**(loopback)일 때만.
 ///
 /// 평문 릴레이로는 기기 ID와 "누가 누구와 이어지려 하는가"가 길목에서 그대로 보이고 주소 교환을
@@ -949,6 +995,46 @@ mod tests {
         ] {
             assert!(!relay_url_ok(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn setting_one_key_in_the_text_keeps_every_other_line() {
+        let text = "# mine\nnet.bind = 127.0.0.1:0\n\nfuture.key=1\nacl.silent_deny=off\nacl.silent_deny=on";
+        // 있는 키: 첫 줄을 바꾸고 뒤의 같은 키 줄은 지운다. 나머지는 그대로(주석 · 빈 줄 · 모르는 키).
+        let set = set_in_text(text, KEY_ACL_SILENT, "off").expect("set");
+        assert_eq!(
+            set,
+            "# mine\nnet.bind = 127.0.0.1:0\n\nfuture.key=1\nacl.silent_deny=off\n"
+        );
+        // 없는 키: 끝에 더한다 · 빈 글에서도 된다.
+        let added = set_in_text(text, KEY_NET_PUBLIC_RELAY, " on ").expect("add");
+        assert!(
+            added.ends_with("acl.silent_deny=on\nnet.public_relay=on\n"),
+            "{added}"
+        );
+        assert_eq!(
+            set_in_text("", KEY_NET_PUBLIC_RELAY, "on").expect("empty"),
+            "net.public_relay=on\n"
+        );
+        // 비워서 기본으로 돌리는 키.
+        assert_eq!(
+            set_in_text("net.relay=https://relay.example\n", KEY_NET_RELAY, "").expect("clear"),
+            "net.relay=\n"
+        );
+        // 주석 처리된 줄은 그 키의 줄이 아니다.
+        let kept =
+            set_in_text("#net.public_relay=on\n", KEY_NET_PUBLIC_RELAY, "off").expect("comment");
+        assert_eq!(kept, "#net.public_relay=on\nnet.public_relay=off\n");
+        // 거절: 모르는 키 · 틀린 값 · 줄을 넘기는 값 · 비밀 값 · 다른 줄이 틀린 파일.
+        assert!(set_in_text("", "acl.off", "1").is_err_and(|e| e.contains("unknown setting")));
+        assert!(set_in_text("", KEY_NET_PUBLIC_RELAY, "yes").is_err_and(|e| e.contains("off | on")));
+        assert!(set_in_text("", KEY_NET_RELAY, "https://a\nacl.x=1").is_err());
+        let secret = set_in_text("", KEY_NET_RELAY_TOKEN, "s3cret-Token").expect_err("secret");
+        assert!(
+            secret.contains("secret") && !secret.contains("s3cret-Token"),
+            "{secret}"
+        );
+        assert!(set_in_text("net.bind=nope\n", KEY_NET_PUBLIC_RELAY, "on").is_err());
     }
 
     #[test]

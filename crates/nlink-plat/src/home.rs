@@ -149,6 +149,24 @@ pub fn load_acl(home: &Path) -> io::Result<AccessList> {
     }
 }
 
+/// 설정 파일을 통째로 바꿔 쓴다(`config --set`) — 허용 목록과 같은 방식: 본인만 읽는 임시 파일에 다 쓴 뒤
+/// 이름을 바꾼다(쓰다 죽어도 앞의 파일이 남는다).
+pub fn save_settings_text(home: &Path, text: &str) -> io::Result<()> {
+    platform::create_private_dir(home)?;
+    let tmp = home.join(format!("{SETTINGS_FILE}.tmp-{}", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let written = (|| {
+        let mut file = platform::create_private_file(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&tmp, home.join(SETTINGS_FILE))
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
 /// 허용 목록 파일을 쓴다 — 임시 파일에 다 쓴 뒤 이름을 바꿔, 쓰다 죽어도 앞의 파일이 남게 한다.
 pub fn save_acl(home: &Path, acl: &AccessList) -> io::Result<()> {
     platform::create_private_dir(home)?;

@@ -148,6 +148,7 @@ If a default local port is busy, `connect` moves to the next free one and says s
 | --- | --- |
 | `id` | Print this PC's device ID. |
 | `config` | Print the settings file path and every key with its current value, accepted values and description. |
+| `config --set <key>=<value>` | Change one setting in `settings.conf` and leave every other line as it is. Unknown keys and values that would not be accepted are refused and the file is not touched. `net.relay_token` is refused too, so a secret never lands in the shell history: write it into the file yourself. A running `expose` keeps its old settings until it is stopped and started again. |
 | `allow <peer-id> <service>[,...] [--for <time>]` | Add services for a peer to the allow file. `--for 30m` / `2h` / `7d` makes the permission expire by itself; open sessions are cut then. |
 | `revoke <peer-id> [<service>[,...]]` | Remove services, or the whole peer when no service is given. |
 | `allowed` | Show the allow file. |

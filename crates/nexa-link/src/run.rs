@@ -203,6 +203,34 @@ pub(crate) fn config(home_dir: &Path, common: &Common) -> Result<(), String> {
     Ok(())
 }
 
+/// `config --set` — 설정 파일의 키 하나를 바꾼다(다른 줄은 그대로). 읽기부터 쓰기까지 수정 잠금을 쥔다
+/// (창의 스위치와 명령줄이 겹쳐도 한쪽의 변경이 지워지지 않게 — 허용 목록과 같은 잠금).
+pub(crate) fn config_set(home_dir: &Path, key: &str, value: &str) -> Result<(), String> {
+    let path = home_dir.join(home::SETTINGS_FILE);
+    let _editing = platform::edit_lock(home_dir, true)
+        .map_err(|e| format!("settings in {}: {e}", home_dir.display()))?;
+    // 남이 쓸 수 있는 설정 파일은 고쳐 쓰지도 않는다(읽을 때와 같은 검사).
+    platform::check_guarded(&path, platform::Guard::UserMade).map_err(|e| e.to_string())?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let changed = nlink_agent::settings::set_in_text(&text, key, value)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if changed == text {
+        println!("unchanged: {key}={} ({})", value.trim(), path.display());
+        return Ok(());
+    }
+    home::save_settings_text(home_dir, &changed).map_err(|e| format!("{}: {e}", path.display()))?;
+    println!("saved {key}={} ({})", value.trim(), path.display());
+    // 떠 있는 에이전트는 시작할 때 읽은 설정으로 돈다 — 조용히 넘기지 않는다.
+    if platform::control_ask(home_dir, &control::Request::Status.encode()).is_ok() {
+        println!("note: the running 'expose' keeps its old settings until it is stopped and started again");
+    }
+    Ok(())
+}
+
 /// 이 시간 안에 어느 릴레이에도 붙지 못하면 한 번 경고한다(시험용 릴레이에서는 약 3초에 붙는다).
 /// 닿지 않는 릴레이는 상태 보고에 아예 나타나지 않으므로(홈 릴레이를 고르지 못한다) 시간으로 알아챈다.
 const RELAY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
