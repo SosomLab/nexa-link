@@ -39,11 +39,12 @@ OS 기본 원격 프로그램은 스스로 홀펀칭을 할 수 없으므로 **�
 | DR-23 | **예산은 OS별 · 유휴 메모리는 "스스로 잡은 메모리"로 · CI는 크기와 메모리만 판정** — `scripts/budget.conf`를 대상(triple) 구획으로 나누고 상한은 [docs/18 §8-1](docs/18-build-and-test.md) 초안대로 · 유휴는 rss 대신 mem(macOS physical footprint · Linux Anonymous · Windows private bytes) · CI 러너는 지연 · 처리량 · CPU를 판정하지 않는다 · Windows · macOS arm64의 메모리 상한은 측정이 쌓인 뒤(사용자 확정 2026-12-26) |
 | DR-24 | **창 크레이트의 `ttf-parser` 관리 중단 권고(`RUSTSEC-2026-0192`) 예외를 유지한다** — DR-21의 건별 예외 · `crates/nlink-ui/deny.toml` 한 건만 · 취약점이 아니라 관리 중단 알림 · 터널 실행 파일에는 들어가지 않는다 · 다시 볼 때 = `nexa-ui`가 글자 그리기를 옮길 때나 취약점 권고가 나올 때(T-61)(사용자 확정 2026-12-26) |
 | DR-25 | **트레이 아이콘은 형제 `nexa-ui`에 컨트롤로 추가한다** — DR-9대로 · OS 호출과 `unsafe`는 `nexa-ui` 한 곳에 모으고 `crates/nlink-ui`는 그것만 쓴다 · 외부 트레이 crate를 쓰지 않고 창 크레이트에 OS 코드를 직접 두지도 않는다(사용자 확정 2026-12-26) |
+| DR-26 | **`udp.direct_guard` 기본값 = `selected` + 송신 대기열 16 KiB** — 릴레이로 만난 구성에서도 직접 경로가 선택돼 있으면 UDP가 돈다 · 받아들인 틈 = 직접 경로가 죽는 순간 대기열 하나만큼이 릴레이로 나갈 수 있다(종단 간 암호화 · `PRIVACY.md`에 명시) · `strict`로 되돌릴 수 있다 · 나감/막힘은 `udp sending` · `udp held` 로그로 바로 보인다(사용자 확정 2026-12-26) |
 | DR-5 | **commit · push = 설계/기능 단위**(게이트 통과 → commit → push · 태그는 별도 승인 · 사용자 확정 2026-12-24) |
 | DR-6 | **개발 방식 = 스크립트 우선 · 입출력 토큰 최소** · 조사 · 문서는 에이전트(심도 작업이 아니면 Opus)(사용자 확정 2026-12-24) |
 | DR-4 | **경로 정책** — 기본 개발 · 테스트는 `direct-only`(원격 데이터는 PC 간 직접 경로로만 · 없으면 연결 안 함) · `limited`(속도 제한 릴레이)는 설계에서 확장 지점으로만 고려(사용자 확정 2026-12-24) |
 
-**확정 대기**([docs/10 §2](docs/10-decision-record.md) — 권장안으로 진행 중): Windows에서 등록 없이 `--system`을 쓸 때의 홈 폴더 검사(OS 호출이 필요 — `unsafe` 세 번째 예외를 둘지) · 기술 스택(Rust + `iroh` — 구현 · 실측까지 이 안으로 진행됨) · **자체 화면 프로토콜을 범위에 넣을지**(권장 = 터널 먼저) · **릴레이 구성에서 UDP를 살릴지**(`udp.direct_guard` 기본 `strict` → `selected` 권고) · 예산 수치 가운데 Windows · macOS arm64의 메모리 상한(측정이 쌓인 뒤 · DR-23).
+**확정 대기**([docs/10 §2](docs/10-decision-record.md) — 권장안으로 진행 중): Windows에서 등록 없이 `--system`을 쓸 때의 홈 폴더 검사(OS 호출이 필요 — `unsafe` 세 번째 예외를 둘지) · 기술 스택(Rust + `iroh` — 구현 · 실측까지 이 안으로 진행됨) · **자체 화면 프로토콜을 범위에 넣을지**(권장 = 터널 먼저) · 예산 수치 가운데 macOS arm64의 메모리 상한(실제 기기 측정 뒤 · DR-23 · Windows 상한은 12-26 확정해 `scripts/budget.conf`에 넣음).
 규칙 차용에서 **세 저장소가 서로 달라 이 저장소 값을 정한 것**은 [15 §6](docs/15-dev-methodology.md) 표(사용자 확정 전까지 보수적 값).
 
 ## 3. 작업 규약 (요지 · 원문 = 링크)

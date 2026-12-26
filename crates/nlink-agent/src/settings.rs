@@ -134,7 +134,7 @@ pub const KEYS: &[KeyInfo] = &[
         KeyInfo {
         key: KEY_UDP_GUARD,
         accepts: "strict | selected",
-        about: "strict sends UDP datagrams only while no relay path is open (never leaks, but UDP is off when a relay is configured); selected sends while the direct path is the selected one (up to one send queue may leave through the relay at the moment the direct path dies)",
+        about: "selected (default) sends UDP datagrams while the direct path is the selected one (up to one send queue may leave through the relay at the moment the direct path dies); strict sends only while no relay path is open (never leaks, but UDP is off when a relay is configured)",
     },
     KeyInfo {
         key: KEY_UDP_SEND_BUF,
@@ -357,8 +357,10 @@ impl Default for Settings {
             acl_max_unknown_conns: tunnel.max_unknown_conns,
             max_conns_per_peer: tunnel.max_conns_per_peer,
             acl_hours: None,
-            udp_send_buffer_bytes: 65_536,
-            udp_direct_guard: DatagramGuard::Strict,
+            // 기본 = selected + 짧은 대기열(사용자 확정 2026-12-26 · DR-26): 릴레이로 만난 구성에서도
+            // UDP가 살고, 직접 경로가 죽는 순간 릴레이로 샐 수 있는 양을 대기열 하나(16 KiB)로 묶는다.
+            udp_send_buffer_bytes: 16_384,
+            udp_direct_guard: DatagramGuard::Selected,
             initial_mtu: 1280,
             // 전송 기본값(1.25 MB)보다 작게 — 포화 전송 중에도 터널 안에 덜 쌓이게(A-16 · 실측은
             // docs/journal 2026-12-24 §16).

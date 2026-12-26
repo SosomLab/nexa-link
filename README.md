@@ -22,7 +22,7 @@ Not there yet:
 - No tray icon, and the window is only a first preview (see [Window](#window-preview)): it shows the status and has two buttons. Everything else is done from a terminal.
 - No public relay server. Peers on the same LAN (or with a reachable address) connect with `--addr`; to meet through a relay you give its URL with `--relay <url>`. Running a real relay and measuring two PCs behind different NATs has not been done yet.
 - Not yet tried with the real Remote Desktop and Screen Sharing apps. SSH is.
-- With a relay configured, UDP is off by default (`udp.direct_guard=strict`), so RDP and Screen Sharing fall back to TCP there.
+- With a relay configured, UDP runs only while the direct path is the selected one (`udp.direct_guard=selected`). At the moment a direct path dies, up to one send queue of datagrams (16 KiB, end-to-end encrypted) may leave through the relay. Set `udp.direct_guard=strict` to rule that out; UDP is then off whenever a relay path is open, and RDP and Screen Sharing use TCP. Both sides print `udp sending <service> <device>` when datagrams start to go out and `udp held <service> ...` when they are being dropped for lack of a selected direct path.
 - A relay gives one device ID one seat. If you run `connect` or `proxy` from the same settings folder as a running `expose` while a relay is set, other devices may not find that `expose` through the relay until you stop (a warning is printed). Use a separate `--home` for outgoing connections; it has its own device ID, which the other side must allow.
 - Measurements so far are on one PC (loopback and a simulated network), not on real networks.
 
@@ -197,7 +197,7 @@ Settings live in `settings.conf` in the settings folder (macOS `~/Library/Applic
 | `acl.silent_deny` | `off` | `on` = a request that is not allowed gets no refusal reply; the stream is just cut. The peer cannot tell "not allowed" from a network failure. Still logged on this side. |
 | `acl.hours` | empty | `expose` accepts connections only inside this daily window, e.g. `09:00-18:00+09:00` (UTC when no offset is given; may wrap past midnight). Open sessions are closed when the window ends. The offset is fixed: it does not follow daylight saving. |
 | `connect.reconnect_max_secs` | `30` | Longest wait between reconnect tries when the tunnel drops (0 = exit instead). |
-| `udp.direct_guard` | `strict` | `strict` sends UDP only while no relay path is open; `selected` sends while the direct path is selected. |
+| `udp.direct_guard` | `selected` | `selected` sends UDP while the direct path is selected; `strict` sends only while no relay path is open. |
 | `quic.congestion` | `bbr` | Congestion control (`default`, `cubic`, `newreno`, `bbr`). |
 
 ## Measurements
