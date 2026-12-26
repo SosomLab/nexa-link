@@ -11,6 +11,7 @@
 //!        uptime <초>
 //!        relay <URL> <connecting|connected|refused|failing>       (쓰는 릴레이마다 한 줄)
 //!        session <기기 ID> <서비스> <tcp|udp> <열린 지 몇 초>     (세션마다 한 줄)
+//!        udp <sending|held>        (바로 앞 UDP 세션의 지금 모습 — 한 번이라도 보낸 뒤에만 · 없을 수 있다)
 //!        end
 //! 오류:  err <까닭>
 //!
@@ -201,6 +202,10 @@ pub struct SessionInfo {
     pub kind: Kind,
     /// 열린 지 몇 초.
     pub age_secs: u64,
+    /// UDP 세션이 마지막으로 보낸 결과 — `Some(true)` = 나가고 있다 · `Some(false)` = 직접 경로 보호
+    /// (`udp.direct_guard`)에 막혀 버려진다 · `None` = TCP이거나 아직 보낸 적이 없다(옛 에이전트의 답도).
+    /// "마지막으로 보낸 결과"라, 직접 경로가 죽은 뒤 한동안은 앞의 값이 남는다.
+    pub udp_sending: Option<bool>,
 }
 
 /// 릴레이와의 연결 상태(제어 통로에 싣는 낱말).
@@ -299,6 +304,14 @@ impl Status {
                 kind_word(s.kind),
                 s.age_secs
             ));
+            // 세션 줄에 낱말을 더하면 옛 판이 그 줄을 못 읽는다 — 모르는 줄은 건너뛰므로 줄을 따로 둔다.
+            if let (Kind::Datagram, Some(sending)) = (s.kind, s.udp_sending) {
+                out.push_str(if sending {
+                    "udp sending\n"
+                } else {
+                    "udp held\n"
+                });
+            }
         }
         out.push_str("end\n");
         out
@@ -369,7 +382,21 @@ impl Status {
                         service,
                         kind,
                         age_secs: age,
+                        udp_sending: None,
                     });
+                }
+                // 바로 앞 UDP 세션에 붙는다. 붙을 데가 없거나 모르는 낱말이면 건너뛴다.
+                (Some("udp"), _) => {
+                    let state = match (words.next(), words.next()) {
+                        (Some("sending"), None) => Some(true),
+                        (Some("held"), None) => Some(false),
+                        _ => None,
+                    };
+                    if let (Some(last), Some(_)) = (sessions.last_mut(), state) {
+                        if last.kind == Kind::Datagram {
+                            last.udp_sending = state;
+                        }
+                    }
                 }
                 // 모르는 줄은 건너뛴다 — 같은 판 안에서 줄을 더할 수 있게.
                 _ => {}
@@ -731,21 +758,60 @@ mod tests {
                     service: Service::Rdp,
                     kind: Kind::Stream,
                     age_secs: 61,
+                    udp_sending: None,
                 },
                 SessionInfo {
                     peer: PeerId::from_bytes([2; 32]),
                     service: Service::Rdp,
                     kind: Kind::Datagram,
                     age_secs: 60,
+                    udp_sending: Some(true),
                 },
                 SessionInfo {
                     peer: PeerId::from_bytes([3; 32]),
                     service: Service::Port(8080),
                     kind: Kind::Stream,
                     age_secs: 0,
+                    udp_sending: None,
                 },
             ],
         }
+    }
+
+    #[test]
+    fn the_udp_line_belongs_to_the_udp_session_just_before_it() {
+        let id = PeerId::from_bytes([2; 32]);
+        let text = |tail: &str| format!("ok 1\nid {id}\nuptime 1\n{tail}end\n");
+        let state = |tail: &str| {
+            Status::parse(&text(tail))
+                .expect("parses")
+                .sessions
+                .iter()
+                .map(|s| s.udp_sending)
+                .collect::<Vec<_>>()
+        };
+        let udp = format!("session {id} rdp udp 5\n");
+        let tcp = format!("session {id} rdp tcp 5\n");
+        assert_eq!(state(&format!("{udp}udp held\n")), [Some(false)]);
+        assert_eq!(state(&format!("{udp}udp sending\n")), [Some(true)]);
+        assert_eq!(
+            state(&udp),
+            [None],
+            "an agent that has not sent yet, or an older one"
+        );
+        assert_eq!(
+            state(&format!("{tcp}udp held\n")),
+            [None],
+            "not a udp session"
+        );
+        assert_eq!(
+            state(&format!("{udp}udp maybe\n")),
+            [None],
+            "an unknown word is skipped"
+        );
+        assert_eq!(state("udp held\n"), [], "nothing to belong to");
+        // 뒤 세션의 줄이 앞 세션에 붙지 않는다.
+        assert_eq!(state(&format!("{udp}{udp}udp held\n")), [None, Some(false)]);
     }
 
     #[test]

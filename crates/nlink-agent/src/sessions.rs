@@ -22,6 +22,8 @@ pub struct OpenSession {
     pub kind: Kind,
     /// 열린 뒤 지난 시간.
     pub age: Duration,
+    /// UDP 세션이 마지막으로 보낸 결과(`true` = 나갔다 · `false` = 직접 경로 보호에 막혔다 · `None` = 아직 없음).
+    pub udp_sending: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -30,6 +32,7 @@ struct Entry {
     service: Service,
     kind: Kind,
     since: Instant,
+    udp_sending: Option<bool>,
 }
 
 #[derive(Debug, Default)]
@@ -65,6 +68,7 @@ impl Sessions {
                 service,
                 kind,
                 since: Instant::now(),
+                udp_sending: None,
             },
         );
         SessionGuard {
@@ -84,8 +88,23 @@ impl Sessions {
                 service: e.service,
                 kind: e.kind,
                 age: e.since.elapsed(),
+                udp_sending: e.udp_sending,
             })
             .collect()
+    }
+}
+
+impl SessionGuard {
+    /// 이 세션의 UDP가 나가고 있는지 · 막혔는지를 적는다(바뀔 때만 불린다).
+    pub fn set_udp_sending(&self, sending: bool) {
+        let mut inner = self
+            .sessions
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = inner.open.get_mut(&self.key) {
+            entry.udp_sending = Some(sending);
+        }
     }
 }
 
@@ -104,6 +123,26 @@ impl Drop for SessionGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_remembers_its_last_udp_result() {
+        let sessions = Arc::new(Sessions::default());
+        let peer = PeerId::from_bytes([7; 32]);
+        let a = sessions.open(peer, Service::Rdp, Kind::Datagram);
+        let _b = sessions.open(peer, Service::Rdp, Kind::Datagram);
+        let states = || {
+            sessions
+                .snapshot()
+                .iter()
+                .map(|s| s.udp_sending)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(states(), [None, None]);
+        a.set_udp_sending(true);
+        assert_eq!(states(), [Some(true), None], "only its own session");
+        a.set_udp_sending(false);
+        assert_eq!(states(), [Some(false), None]);
+    }
 
     #[test]
     fn sessions_are_listed_while_their_guard_lives() {

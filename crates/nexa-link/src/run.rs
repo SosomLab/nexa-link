@@ -924,6 +924,7 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
                                 service: s.service,
                                 kind: s.kind,
                                 age_secs: s.age.as_secs(),
+                                udp_sending: s.udp_sending,
                             })
                             .collect(),
                     }

@@ -623,8 +623,11 @@ async fn serve_stream<C: Connection>(
                 Ok((flow, entry)) => {
                     report.reply = Some(Reply::Ok);
                     if send.write_all(&Reply::Ok.encode()).await.is_ok() {
-                        let _open = cfg.sessions.open(peer, p.req.service, Kind::Datagram);
-                        let on_gate = |open| cfg.audit.datagram_gate(peer, p.req.service, open);
+                        let open = cfg.sessions.open(peer, p.req.service, Kind::Datagram);
+                        let on_gate = |sending| {
+                            open.set_udp_sending(sending);
+                            cfg.audit.datagram_gate(peer, p.req.service, sending);
+                        };
                         tokio::select! {
                             stats = udp::serve_flow(
                                 conn.as_ref(),

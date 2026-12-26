@@ -190,8 +190,14 @@ pub(crate) fn status_text(status: &nlink_core::control::Status) -> String {
             Kind::Stream => "tcp",
             Kind::Datagram => "udp",
         };
+        // UDP 세션은 마지막으로 보낸 결과를 덧붙인다(막혔으면 까닭이 되는 설정 키도).
+        let udp = match s.udp_sending {
+            Some(true) => " sending",
+            Some(false) => " held (udp.direct_guard)",
+            None => "",
+        };
         out.push_str(&format!(
-            "session {} {} {kind} {}\n",
+            "session {} {} {kind} {}{udp}\n",
             s.peer,
             s.service,
             duration(s.age_secs)
@@ -463,6 +469,7 @@ mod tests {
                 service: Service::Rdp,
                 kind: Kind::Datagram,
                 age_secs: 65,
+                udp_sending: None,
             }],
         });
         assert_eq!(

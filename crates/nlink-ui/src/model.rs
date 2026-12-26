@@ -334,10 +334,16 @@ impl Model {
                         Kind::Stream => "tcp",
                         Kind::Datagram => "udp",
                     };
+                    // UDP 세션은 마지막으로 보낸 결과를 덧붙인다 — 막힌 것은 눈에 띄게.
+                    let (tone, udp) = match s.udp_sending {
+                        Some(true) => (Tone::Text, "  sending"),
+                        Some(false) => (Tone::Bad, "  held (udp.direct_guard)"),
+                        None => (Tone::Text, ""),
+                    };
                     out.push((
-                        Tone::Text,
+                        tone,
                         format!(
-                            "{}  {kind}  {}  {}",
+                            "{}  {kind}{udp}  {}  {}",
                             s.service,
                             duration(s.age_secs),
                             s.peer
@@ -479,6 +485,7 @@ mod tests {
                 service: Service::Rdp,
                 kind: Kind::Datagram,
                 age_secs: 65,
+                udp_sending: None,
             }],
         }
     }
