@@ -19,6 +19,7 @@ use winit::window::{Window, WindowId};
 
 use crate::i18n::{tf, Msg as Text};
 use crate::model::{Action, Agent, Model, Row, Tone};
+use crate::prefs::ThemeMode;
 use crate::view;
 
 /// 상태를 다시 묻는 간격. 창이 떠 있는 동안에만 돈다.
@@ -60,6 +61,20 @@ fn compose(model: &Model, notice: Option<&Row>) -> Vec<Row> {
     rows
 }
 
+/// 쓸 테마: 설정이 정했으면 그것, `System`이면 OS의 것(모르면 어둡게 — 지금까지의 모습).
+fn theme_for(mode: ThemeMode, os: Option<winit::window::Theme>) -> Theme {
+    let dark = match mode {
+        ThemeMode::Dark => true,
+        ThemeMode::Light => false,
+        ThemeMode::System => os != Some(winit::window::Theme::Light),
+    };
+    if dark {
+        Theme::dark()
+    } else {
+        Theme::light()
+    }
+}
+
 /// 시킨 일의 결과를 한 줄로.
 fn notice(label: &str, result: Result<String, String>) -> Row {
     match result {
@@ -75,6 +90,8 @@ struct App {
     ctx: Option<softbuffer::Context<Rc<Window>>>,
     font: Font,
     theme: Theme,
+    /// 설정의 테마 고르기(`ui.theme`) — `System`이면 OS가 바뀔 때 따라 바꾼다.
+    theme_mode: ThemeMode,
     scale: f32,
     home: PathBuf,
     proxy: EventLoopProxy<Msg>,
@@ -122,11 +139,18 @@ impl ApplicationHandler<Msg> for App {
         }
         let attrs = Window::default_attributes()
             .with_title(view::TITLE)
-            .with_inner_size(winit::dpi::LogicalSize::new(640.0, 560.0));
+            .with_inner_size(winit::dpi::LogicalSize::new(640.0, 560.0))
+            // 밝게/어둡게를 골랐으면 제목 막대도 그렇게(`None` = OS를 따른다).
+            .with_theme(match self.theme_mode {
+                ThemeMode::System => None,
+                ThemeMode::Light => Some(winit::window::Theme::Light),
+                ThemeMode::Dark => Some(winit::window::Theme::Dark),
+            });
         let win = match el.create_window(attrs) {
             Ok(win) => win,
             Err(e) => return self.fail(el, format!("cannot open a window: {e}")),
         };
+        self.theme = theme_for(self.theme_mode, win.theme());
         let win = Rc::new(win);
         #[allow(clippy::cast_possible_truncation)]
         {
@@ -260,6 +284,10 @@ impl ApplicationHandler<Msg> for App {
                 }
             }
             // 크기가 바뀌면 버퍼가 새로 잡힌다 — OS가 다시 그리라고 하지 않는 곳에서도 그린다.
+            WindowEvent::ThemeChanged(os) => {
+                self.theme = theme_for(self.theme_mode, Some(os));
+                self.request_redraw();
+            }
             WindowEvent::Resized(_) => self.request_redraw(),
             WindowEvent::RedrawRequested => match self.paint() {
                 Err(why) if self.frames_left.is_some() => self.fail(el, why),
@@ -479,7 +507,9 @@ pub(crate) fn run(
         surface: None,
         ctx: None,
         font,
-        theme: Theme::dark(),
+        // 창이 뜨기 전에는 OS의 밝게/어둡게를 모른다 — 뜨면 맞춘다(`resumed`).
+        theme: theme_for(prefs.theme, None),
+        theme_mode: prefs.theme,
         scale: 1.0,
         home: home.clone(),
         proxy: el.create_proxy(),
@@ -513,6 +543,17 @@ pub(crate) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_theme_follows_the_setting_and_then_the_os() {
+        use winit::window::Theme as Os;
+        assert!(theme_for(ThemeMode::Dark, Some(Os::Light)).is_dark);
+        assert!(!theme_for(ThemeMode::Light, Some(Os::Dark)).is_dark);
+        assert!(!theme_for(ThemeMode::System, Some(Os::Light)).is_dark);
+        assert!(theme_for(ThemeMode::System, Some(Os::Dark)).is_dark);
+        // OS가 알려 주지 않으면(일부 Linux) 지금까지처럼 어둡게.
+        assert!(theme_for(ThemeMode::System, None).is_dark);
+    }
 
     #[test]
     fn closing_hides_only_when_a_tray_icon_can_bring_the_window_back() {
