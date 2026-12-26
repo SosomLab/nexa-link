@@ -4,7 +4,7 @@ English | [한국어](README.ko.md)
 
 **Peer-to-peer tunnel for RDP, Screen Sharing, SSH, and PowerShell. No port forwarding or VPN required.**
 
-Nexa Link runs a small agent on both PCs: the one you connect from and the one you connect to. On your side you point the remote tool you already use (Remote Desktop, Screen Sharing, `ssh`) at `localhost`, and the agent carries the connection to the other PC. The two agents find each other, punch a hole through the NATs, and then talk directly, PC to PC. The path policy is **direct-only**: session data goes over the direct path and a relay can never read it; if no direct path can be made, no connection is made. (The one case in which a few encrypted UDP datagrams can leave through a relay is described in [PRIVACY.md](PRIVACY.md).)
+Nexa Link runs a small agent on both PCs: the one you connect from and the one you connect to. On your side you point the remote tool you already use (Remote Desktop, Screen Sharing, `ssh`) at `localhost`, and the agent carries the connection to the other PC. The two agents find each other, punch a hole through the NATs, and then talk directly, PC to PC. The path policy is **direct-only**: session data goes over the direct path and a relay can never read it; if no direct path can be made, no connection is made. (The one exception, up to 64 KiB of encrypted UDP by default at the moment a direct path dies, is described in [PRIVACY.md](PRIVACY.md).)
 
 ## Status
 
@@ -185,7 +185,7 @@ Settings live in `settings.conf` in the settings folder (macOS `~/Library/Applic
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `path.policy` | `direct-only` | Session data never goes through a relay. `limited` is reserved and not implemented. |
+| `path.policy` | `direct-only` | Session data goes over the direct path only, apart from the UDP exception in [PRIVACY.md](PRIVACY.md). `limited` is reserved and not implemented. |
 | `net.relay` | empty | Rendezvous relays used to find peers. Must be `https://` addresses; plain `http://` is accepted only for a relay on this machine (`http://127.0.0.1:…`). |
 | `net.public_relay` | `off` | `on` = find peers through the public relay run by SosomLab. It is used only while `net.relay` is empty: relays you name there (or with `--relay`) take its place. The relay sees your device ID and IP address and which device you look for; it cannot read your sessions ([PRIVACY.md](PRIVACY.md)); `net.relay_token` is not sent to it. `nexa-link config` shows the switch as written and says which relay it means. |
 | `net.relay_token` | empty | Access token sent to the relays, for a relay that admits only token holders. Needs `https` relays. `config` never prints it. |
