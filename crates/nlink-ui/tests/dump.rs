@@ -153,14 +153,26 @@ fn the_dump_follows_the_real_agent_through_the_control_channel() {
 
     // Start — 창이 에이전트를 띄운다(이 시험의 프로그램으로 · loopback에만 묶이게 설정해 둔다).
     std::fs::write(home.join("settings.conf"), "net.bind=127.0.0.1:0\n").expect("settings");
+    // 출력은 파이프가 아니라 **파일**로 받는다. Windows에서는 창이 띄운 에이전트가 창의 표준 출력 손잡이를
+    // 물려받는다(자식의 표준 입출력을 null로 줘도 물려줄 수 있는 손잡이는 함께 간다) — 파이프로 받으면
+    // 에이전트가 사는 동안 끝(EOF)이 오지 않아 `.output()`이 돌아오지 않고, 에이전트를 끝내는 Stop은 그다음
+    // 줄이라 서로 기다린다(CI의 Windows 러너에서 이 단계가 30분 넘게 멈췄다 — T-73).
+    let (out_at, err_at) = (home.join("press.out"), home.join("press.err"));
     let started = Command::new(UI)
         .args(["--press", "1", "--home", &home_text])
         .env_remove("NLINK_HOME")
         .env("NLINK_BIN", &bin)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::fs::File::create(&out_at).expect("out file"))
+        .stderr(std::fs::File::create(&err_at).expect("err file"))
+        .status()
         .expect("run nexa-link-ui");
-    assert!(started.status.success(), "{started:?}");
-    let said = String::from_utf8_lossy(&started.stdout);
+    let said = std::fs::read_to_string(&out_at).expect("out");
+    assert!(
+        started.success(),
+        "{started:?}: {said} {}",
+        std::fs::read_to_string(&err_at).unwrap_or_default()
+    );
     assert!(
         said.starts_with("Start: the agent is running (") && said.contains(bin.as_str()),
         "{said}"
