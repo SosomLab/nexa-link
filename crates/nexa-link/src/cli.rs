@@ -34,8 +34,10 @@ Usage:
   nexa-link relay-id [<peer-id>]
       (prints a device ID in the form a relay server's allow list takes; this device when omitted)
   nexa-link autostart [--system] [--program <path>]
-
       (prints how to start 'expose' when you log in on this OS; it does not install anything)
+  nexa-link autostart --enable | --disable | --state
+      (--enable makes 'expose' start when you log in, from the next login on, for your account only;
+       --disable undoes it; --state prints on or off. Nothing is started or stopped now.)
 
 Common options:
   --home <dir>       settings folder (default: NLINK_HOME, then a 'nexa-link-data' folder beside
@@ -60,6 +62,14 @@ pub(crate) struct Common {
     pub(crate) relay: Vec<String>,
 }
 
+/// `autostart`가 로그인 항목에 할 일.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Login {
+    Enable,
+    Disable,
+    State,
+}
+
 /// 읽어 낸 명령.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
@@ -73,6 +83,8 @@ pub(crate) enum Command {
         /// 정의에 적을 프로그램 경로(없으면 지금 도는 이 프로그램). 설치본을 만들 때 쓴다 —
         /// 빌드 폴더의 프로그램으로 "설치될 자리"의 정의를 낸다.
         program: Option<String>,
+        /// 출력하지 않고 로그인 항목을 등록 · 해제 · 확인한다(이 사용자 것만).
+        login: Option<Login>,
     },
     /// 허용 목록 파일에 더한다.
     Allow {
@@ -164,6 +176,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
     let mut allow_lines = String::new();
     let mut port = None;
     let mut program = None;
+    let mut login = None;
     let mut addrs = Vec::new();
     let mut name = None;
     let mut rdp_file = None;
@@ -192,6 +205,16 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                 allow_lines.push_str(&format!("allow {id} {services}\n"));
             }
             "--program" => program = Some(value(arg, &mut it)?.to_owned()),
+            "--enable" | "--disable" | "--state" => {
+                if login.is_some() {
+                    return Err("use only one of --enable, --disable and --state".to_owned());
+                }
+                login = Some(match arg {
+                    "--enable" => Login::Enable,
+                    "--disable" => Login::Disable,
+                    _ => Login::State,
+                });
+            }
             "--port" => {
                 let v = value(arg, &mut it)?;
                 port = Some(
@@ -228,6 +251,16 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
     if program.is_some() && words.first() != Some(&"autostart") {
         return Err("--program is an option of 'autostart' only".to_owned());
     }
+    if login.is_some() && words.first() != Some(&"autostart") {
+        return Err("--enable, --disable and --state are options of 'autostart' only".to_owned());
+    }
+    if login.is_some() && common.system {
+        return Err(
+            "--enable, --disable and --state are for your own login; the system service is \
+             registered by a package or by an administrator (see 'autostart --system')"
+                .to_owned(),
+        );
+    }
     if common.system && common.home.is_some() {
         return Err("--system and --home cannot be used together".to_owned());
     }
@@ -255,7 +288,11 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
         }
         ["autostart"] => {
             no_extra("autostart")?;
-            Ok(Command::Autostart { common, program })
+            Ok(Command::Autostart {
+                common,
+                program,
+                login,
+            })
         }
         ["config"] => {
             only_for("config", "--allow", !allow_lines.is_empty())?;
@@ -653,6 +690,23 @@ mod tests {
         assert!(parse(&["id", "--program", "/x"]).is_err());
         assert!(parse(&["autostart", "rdp"]).is_err());
         assert!(parse(&["autostart", "--port", "1"]).is_err());
+        assert!(matches!(
+            parse(&["autostart", "--enable", "--home", "h"]),
+            Ok(Command::Autostart {
+                login: Some(Login::Enable),
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(&["autostart", "--state"]),
+            Ok(Command::Autostart {
+                login: Some(Login::State),
+                ..
+            })
+        ));
+        assert!(parse(&["autostart", "--enable", "--disable"]).is_err());
+        assert!(parse(&["autostart", "--enable", "--system"]).is_err());
+        assert!(parse(&["status", "--state"]).is_err());
     }
     #[test]
     fn verify_needs_exactly_one_peer() {

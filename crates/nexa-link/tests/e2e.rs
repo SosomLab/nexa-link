@@ -1229,6 +1229,81 @@ fn autostart_prints_a_definition_with_absolute_paths_and_installs_nothing() {
     assert!(!abs.exists());
 }
 
+/// `autostart --enable`은 개발 산출물(`target/` 아래의 이 프로그램)을 로그인 항목으로 등록하지 않는다 —
+/// 그래서 이 시험은 어느 OS에서도 실제 로그인 항목을 건드리지 않는다.
+#[test]
+fn autostart_enable_refuses_a_development_build() {
+    let out = Command::new(BIN)
+        .args(["autostart", "--enable"])
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("development build"), "{err}");
+}
+
+/// 등록 · 확인 · 해제 — 가짜 사용자 폴더(`HOME`)에서만(실제 로그인 항목은 건드리지 않는다).
+#[cfg(unix)]
+#[test]
+fn autostart_enable_state_and_disable_work_on_the_users_login_items() {
+    let user = std::env::temp_dir().join(format!("nlink-e2e-login-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&user);
+    std::fs::create_dir_all(&user).expect("sandbox");
+    let run = |args: &[&str]| {
+        let out = Command::new(BIN)
+            .args(args)
+            .env("HOME", &user)
+            .env_remove("NLINK_HOME")
+            .output()
+            .expect("run");
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert_eq!(run(&["autostart", "--state"]).trim(), "off");
+    let on = run(&[
+        "autostart",
+        "--enable",
+        "--program",
+        "/opt/nexa-link/bin/nexa-link",
+        "--home",
+        "/srv/my home",
+    ]);
+    assert!(on.starts_with("on:"), "{on}");
+    assert_eq!(run(&["autostart", "--state"]).trim(), "on");
+    // 사용자 폴더 어딘가에 그 프로그램과 홈을 적은 파일이 생겼다.
+    fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read").flatten() {
+            let path = entry.path();
+            if path.is_symlink() {
+                continue;
+            }
+            if path.is_dir() {
+                files(&path, out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    files(&user, &mut found);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let text = std::fs::read_to_string(&found[0]).expect("entry");
+    assert!(text.contains("/opt/nexa-link/bin/nexa-link"), "{text}");
+    assert!(
+        text.contains("/srv/my home") || text.contains("/srv/my\\x20home"),
+        "{text}"
+    );
+    assert!(text.contains("expose"), "{text}");
+    assert!(run(&["autostart", "--disable"]).starts_with("off:"));
+    assert_eq!(run(&["autostart", "--state"]).trim(), "off");
+    run(&["autostart", "--disable"]);
+    let _ = std::fs::remove_dir_all(&user);
+}
+
 /// 홈이 환경 변수로 정해져 있을 때도 `autostart`는 그 홈을 정의에 적는다(자동 시작에는 그 환경이 없다).
 #[test]
 fn autostart_writes_down_a_home_that_came_from_the_environment() {

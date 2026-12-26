@@ -7,6 +7,7 @@
 
 pub mod autostart;
 pub mod home;
+pub mod login;
 pub mod memory;
 pub mod platform;
 #[cfg(windows)]

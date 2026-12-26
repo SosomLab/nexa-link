@@ -756,7 +756,35 @@ pub(crate) fn ssh_config(
 }
 
 /// `autostart` — 로그인 때 `expose`를 띄우는 이 OS의 정의를 출력한다(아무것도 설치하지 않는다).
-pub(crate) fn autostart(common: &Common, program: Option<&str>) -> Result<(), String> {
+///
+/// `--enable` · `--disable` · `--state`는 출력하는 대신 이 사용자의 로그인 항목을 등록 · 해제 · 확인한다
+/// (DR-30 — 창의 설정 화면에 있는 스위치와 같은 일 · 다음 로그인부터 듣는다).
+pub(crate) fn autostart(
+    common: &Common,
+    program: Option<&str>,
+    login: Option<crate::cli::Login>,
+) -> Result<(), String> {
+    use crate::cli::Login;
+    use nlink_plat::login::{self, Item};
+    match login {
+        Some(Login::State) => {
+            println!(
+                "{}",
+                if login::is_registered(Item::Agent) {
+                    "on"
+                } else {
+                    "off"
+                }
+            );
+            return Ok(());
+        }
+        Some(Login::Disable) => {
+            login::unregister(Item::Agent).map_err(|e| format!("autostart --disable: {e}"))?;
+            println!("off: 'expose' no longer starts when you log in (a running one keeps running; see 'stop')");
+            return Ok(());
+        }
+        Some(Login::Enable) | None => {}
+    }
     // 설치본을 만들 때는 "설치될 자리"를 적는다(`--program`) — 그 밖에는 지금 도는 이 프로그램.
     let exe = match program {
         Some(path) => std::path::PathBuf::from(path),
@@ -797,6 +825,15 @@ pub(crate) fn autostart(common: &Common, program: Option<&str>) -> Result<(), St
     }
     for relay in &common.relay {
         args.extend(["--relay".to_owned(), relay.clone()]);
+    }
+    if login.is_some() {
+        login::register(Item::Agent, std::path::Path::new(exe), &args)
+            .map_err(|e| format!("autostart --enable: {e}"))?;
+        println!("on: 'expose' starts when you log in, from the next login on (start it now with 'nexa-link expose')");
+        if crate::platform::OS_KIND == nlink_plat::home::OsKind::Windows {
+            println!("note: it runs in a console window that stays open while you are logged in; closing that window stops it");
+        }
+        return Ok(());
     }
     let text = if common.system {
         crate::autostart::system_definition(crate::platform::OS_KIND, exe, &args)

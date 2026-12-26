@@ -66,7 +66,11 @@ fn main() -> ExitCode {
             println!("smoke ok {}", nlink_core::VERSION);
             Ok(())
         }
-        Command::Autostart { common, program } => run::autostart(&common, program.as_deref()),
+        Command::Autostart {
+            common,
+            program,
+            login,
+        } => run::autostart(&common, program.as_deref(), login),
         Command::Verify { common, peer } => {
             home_dir(&common).and_then(|dir| run::verify(&dir, peer))
         }

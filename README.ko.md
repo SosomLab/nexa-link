@@ -161,6 +161,7 @@ PC 두 대: **A**에 서비스(예: SSH 서버)가 있고 **B**가 A에 접속�
 | `doctor` | 이 기기 쪽 망 상태(주소 · 릴레이)를 점검해 무엇이 문제이고 어떤 설정을 해 볼지 알려 줍니다. 문제가 있으면 1로 끝납니다. |
 | `relay-id [<peer-id>]` | 기기 ID를 릴레이 서버의 허용 목록이 받는 표기로 출력합니다(생략하면 이 기기). |
 | `autostart` | 로그인할 때 `expose`를 띄우는 이 OS의 정의(LaunchAgent · systemd 사용자 유닛 · `schtasks` 줄)를 출력합니다. 아무것도 설치하지 않습니다. |
+| `autostart --enable` / `--disable` / `--state` | 로그인할 때 `expose`가 뜨게 합니다(`--enable` · 내 계정에만 · 관리자 권한 없이) · 되돌립니다(`--disable`) · `on`/`off`를 출력합니다(`--state`). 다음 로그인부터 적용됩니다 — 지금 띄우거나 내리지 않습니다. LaunchAgent 파일(macOS) · systemd 사용자 유닛과 `default.target.wants` 연결(Linux) · 내 레지스트리 `Run` 키의 값(Windows — 이때 에이전트는 로그인해 있는 동안 열려 있는 콘솔 창에서 돕니다)을 씁니다. `--enable`과 함께 준 `--home` · `--bind` · `--relay`가 거기에 적힙니다. 개발 산출물(`target/` 아래)은 등록하지 않습니다. |
 | `autostart --system` | 부팅할 때(로그인 전부터) `expose`를 띄우는 **시스템 서비스** 정의를 출력합니다 — RDP로 들어갈 PC에 필요합니다. LaunchDaemon · systemd 시스템 유닛(권한 없는 계정 · 샌드박스) · 부팅 때 도는 `schtasks` 작업과 방화벽 규칙. 아무것도 설치하지 않으며 등록은 관리자가 합니다. 서비스는 기기 공용 설정 폴더를 쓰고 `--system`으로 관리합니다(예: `sudo nexa-link --system allow <기기 ID> rdp`). 세 OS 모두 CI 러너에 실제 등록해 확인했으며, 실제 PC에서 재부팅 뒤 기동은 아직 확인하지 못했습니다. Windows는 Windows 서비스가 아니라 작업 스케줄러 작업이라 실패해도 다시 뜨지 않습니다. |
 
 공통 옵션: `--home <dir>`(설정 폴더 · 기본 = `NLINK_HOME`, 없으면 프로그램 옆의 `nexa-link-data` 폴더(있을 때), 없으면 사용자별 설정 폴더) · `--system`(시스템 서비스의 기기 공용 설정 폴더를 씀 — `/var/lib/nexa-link` · `/Library/Application Support/nexa-link` · `%ProgramData%\nexa-link` · 관리자 권한으로 · `--home`과 함께 못 씀) · `--bind <ip:port>`(터널 끝점의 로컬 UDP 주소 · 여러 번) · `--relay <url>`(랑데부 릴레이 · 여러 번 · 세션 데이터는 나르지 않음) · `-V` / `--version`.
