@@ -45,6 +45,16 @@ fn close_hides(tray_shown: bool, self_ending: bool) -> bool {
     tray_shown && !self_ending
 }
 
+/// 설정 파일에서 쓰지 못한 것의 알림 줄 — 첫 번째 까닭에 나머지 수를 붙인다.
+fn conf_notice(problems: &[String]) -> Option<Row> {
+    let first = problems.first()?;
+    let text = match problems.len() - 1 {
+        0 => tf(Text::SettingsFileProblem, &[first]),
+        more => tf(Text::SettingsFileProblems, &[first, &more]),
+    };
+    Some(Row::new(Tone::Bad, text))
+}
+
 /// 숨긴 채 뜬 창이 아이콘을 기다려 주는 시간 — 지나도 오르지 않았으면 창을 연다.
 const HIDDEN_START_GRACE: Duration = Duration::from_secs(10);
 
@@ -127,6 +137,8 @@ struct App {
     model: Model,
     /// 마지막으로 시킨 일의 결과.
     notice: Option<Row>,
+    /// 지금의 `notice`가 설정 파일(`ui.conf`)에서 쓰지 못한 값의 알림인가 — 저장이 되면 지운다.
+    conf_noticed: bool,
     /// 지금 화면에 올라 있는 줄. 새 상태가 와도 이 줄들이 같으면 다시 그리지 않는다.
     rows: Vec<Row>,
     controls: view::Controls,
@@ -240,6 +252,7 @@ impl ApplicationHandler<Msg> for App {
             Msg::Tray(ev) => return self.on_tray(el, ev),
             Msg::Done(label, result) => {
                 self.notice = Some(notice(label, result));
+                self.conf_noticed = false;
                 // 결과는 맨 위 줄이다 — 굴려 둔 채면 보이지 않으니 처음으로 돌아간다(줄이 앞과 같아도 그린다).
                 if self.scroll.skip != 0 {
                     self.scroll = view::Scroll::default();
@@ -529,6 +542,10 @@ impl App {
         let problem = match saved {
             Ok(prefs) => {
                 self.prefs = prefs;
+                // 저장이 됐다 — 파일에는 이제 쓸 수 있는 값만 있다. 뜰 때 올린 알림은 맞지 않는다.
+                if std::mem::take(&mut self.conf_noticed) {
+                    self.notice = None;
+                }
                 None
             }
             Err(why) => {
@@ -668,12 +685,8 @@ pub(crate) fn run(
     };
     let epoch = Epoch::default();
     // 설정 파일에서 쓰지 못한 것이 있으면 첫 줄에 알린다(값이 틀렸다 · 읽지 못했다 — 기본값으로 떴다).
-    let notice = prefs.problems.first().map(|why| {
-        crate::model::Row::new(
-            crate::model::Tone::Bad,
-            tf(Text::SettingsFileProblem, &[why]),
-        )
-    });
+    let notice = conf_notice(&prefs.problems);
+    let conf_noticed = notice.is_some();
     let mut app = App {
         window: None,
         surface: None,
@@ -690,6 +703,7 @@ pub(crate) fn run(
         rows: compose(&model, notice.as_ref()),
         model,
         notice,
+        conf_noticed,
         controls: view::Controls::with_confirm_ms(prefs.confirm_ms),
         pane: Pane::new(&prefs, false),
         prefs,
@@ -720,6 +734,15 @@ pub(crate) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_settings_file_notice_names_the_first_problem_and_counts_the_rest() {
+        assert!(conf_notice(&[]).is_none());
+        let one = conf_notice(&["a".to_owned()]).expect("row");
+        assert_eq!(one.text, "ui.conf - not used: a");
+        let three = conf_notice(&["a".to_owned(), "b".to_owned(), "c".to_owned()]).expect("row");
+        assert_eq!(three.text, "ui.conf - not used: a (and 2 more)");
+    }
 
     #[test]
     fn a_hidden_start_opens_the_window_when_the_icon_never_shows() {

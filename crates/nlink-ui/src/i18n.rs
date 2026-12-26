@@ -123,6 +123,7 @@ catalog! {
     SettingsNotSaved => "Not saved: {}", "저장하지 못했습니다: {}";
     SettingsNowhere => "no settings folder for this user", "이 사용자의 설정 폴더가 없습니다";
     SettingsFileProblem => "ui.conf - not used: {}", "ui.conf - 쓰지 못했습니다: {}";
+    SettingsFileProblems => "ui.conf - not used: {} (and {} more)", "ui.conf - 쓰지 못했습니다: {} (외 {}개)";
     AtLogin => "When I log in", "로그인할 때";
     OpenWindowAtLogin => "Open this window", "이 창 열기";
     StartAgentAtLogin => "Start the agent", "에이전트 시작";
