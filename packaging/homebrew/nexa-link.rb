@@ -30,6 +30,9 @@ class NexaLink < Formula
     exe = Dir["nexa-link", "*/nexa-link"].first
     odie "nexa-link was not found in the archive" if exe.nil?
     bin.install exe => "nexa-link"
+    # The license, the privacy note and the third-party notices travel with the program.
+    notices = Dir["{.,*}/{LICENSE.md,PRIVACY.md,README.md,THIRD-PARTY.txt}"]
+    doc.install notices unless notices.empty?
   end
 
   def caveats
@@ -42,7 +45,8 @@ class NexaLink < Formula
         nexa-link expose                     # on the PC you want to reach
         nexa-link connect <ID> rdp           # on the PC you sit at
 
-      To start it at login: nexa-link autostart --enable
+      To start it at login (the path below stays valid across upgrades):
+        nexa-link autostart --enable --program "#{opt_bin}/nexa-link"
       Free for personal and noncommercial use (PolyForm Noncommercial 1.0.0).
     EOS
   end

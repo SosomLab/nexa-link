@@ -32,12 +32,20 @@ on:
         description: "release tag (for example v0.2.0)"
         required: true
         type: string
+      only:
+        # 이미 낸 채널에 또 내지 않게 — Chocolatey와 winget은 같은 판을 두 번 받지 않는다.
+        description: "which channel to run"
+        required: true
+        default: homebrew
+        type: choice
+        options: [homebrew, chocolatey, winget, all]
 
 permissions:
   contents: read
 
 jobs:
   homebrew:
+    if: github.event_name != 'workflow_dispatch' || inputs.only == 'homebrew' || inputs.only == 'all'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -88,6 +96,7 @@ jobs:
           echo "pushed - brew install kiros33/tap/nexa-link"
 
   chocolatey:
+    if: github.event_name != 'workflow_dispatch' || inputs.only == 'chocolatey' || inputs.only == 'all'
     runs-on: windows-latest
     timeout-minutes: 15
     env:
@@ -141,6 +150,7 @@ jobs:
         run: echo "::notice::not pushed to Chocolatey (CHOCO_PUSH='${{ vars.CHOCO_PUSH }}')"
 
   winget:
+    if: github.event_name != 'workflow_dispatch' || inputs.only == 'winget' || inputs.only == 'all'
     runs-on: windows-latest
     timeout-minutes: 15
     env:
