@@ -1,0 +1,101 @@
+# 릴리스 — 버전 태그(`v<Cargo.toml의 version>`)를 올리면 3-OS 설치본과 포터블 묶음을 만들어 GitHub 릴리스에 붙인다.
+# 태그는 사용자 승인 뒤에만 올린다(DR-5 · docs/16 §4). 설치본은 CI와 같은 스크립트로 만들고, 붙이기 전에
+# 러너에 실제로 설치해 본다(서비스 등록 → 터널 왕복 → 제거 → 잔여 0 — `scripts/system-service-<os>.sh`).
+# 코드 서명 · 공증은 아직 없다(packaging/README.md) — 릴리스 글에 그렇게 적는다.
+name: release
+on:
+  push:
+    tags: ['v*']
+
+# 만드는 작업은 저장소를 읽기만 한다. 릴리스를 쓰는 권한은 붙이는 작업 하나에만 준다.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # 태그와 프로그램의 버전이 어긋난 채로 내보내지 않는다.
+      - name: the tag matches the version
+        shell: bash
+        run: |
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          test "v${VERSION}" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} is not v${VERSION}"; exit 1; }
+      - name: package (linux)
+        if: runner.os == 'Linux'
+        run: |
+          bash packaging/linux/build-deb.sh > package.log 2>&1 || { cat package.log; exit 1; }
+          cat package.log
+          PKG="$(sed -n 's/^★ PACKAGE OK //p' package.log)"
+          test -n "$PKG"
+          NLINK_CI_SYSTEM=1 NLINK_PKG="$PKG" bash scripts/system-service-linux.sh
+          bash packaging/portable/build-portable.sh
+      - name: package (macos)
+        if: runner.os == 'macOS'
+        run: |
+          bash packaging/macos/build-pkg.sh > package.log 2>&1 || { cat package.log; exit 1; }
+          cat package.log
+          PKG="$(sed -n 's/^★ PACKAGE OK //p' package.log)"
+          test -n "$PKG"
+          NLINK_CI_SYSTEM=1 NLINK_PKG="$PKG" bash scripts/system-service-macos.sh
+          bash packaging/portable/build-portable.sh
+          # Intel Mac용 포터블 묶음(러너는 Apple Silicon) — 교차 빌드한다.
+          rustup target add x86_64-apple-darwin
+          NLINK_TARGET=x86_64-apple-darwin bash packaging/portable/build-portable.sh
+      - name: package (windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          bash packaging/windows/build-zip.sh > package.log 2>&1 || { cat package.log; exit 1; }
+          cat package.log
+          PKG="$(sed -n 's/^★ PACKAGE OK //p' package.log)"
+          test -n "$PKG"
+          NLINK_CI_SYSTEM=1 NLINK_PKG="$PKG" bash scripts/system-service-windows.sh
+          bash packaging/portable/build-portable.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.os }}
+          path: |
+            target/packaging/*.deb
+            target/packaging/*.pkg
+            target/packaging/*.zip
+            target/packaging/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: packages-*
+          merge-multiple: true
+      - name: checksums
+        run: |
+          cd dist
+          ls -l
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      # 서명 전이라 시험판(prerelease)으로 낸다. 글은 저장소의 파일 그대로다(영어 — docs/16 §5).
+      - name: create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --verify-tag --prerelease \
+            --title "Nexa Link ${GITHUB_REF_NAME#v}" \
+            --notes-file packaging/RELEASE-NOTES.md
