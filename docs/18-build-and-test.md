@@ -164,7 +164,7 @@ scripts/tmp-clean.sh --apply   # 실제로 지운다
 
 | 스크립트 | 재는 것 | 판정 줄 | 산출물 |
 | --- | --- | --- | --- |
-| `scripts/measure.sh` | 망 지연이 없는 loopback — 터널 **자신의** 비용(더해진 왕복 지연 · 처리량 · 상주 · 크기 · 부하 중의 작은 왕복 · **동시 8세션의 왕복** · **연결된 채 유휴 10초의 CPU**) → `scripts/budget.conf` 예산과 대조 | `★ MEASURE OK` | `target/measure/<시각>/summary.txt` |
+| `scripts/measure.sh` | 망 지연이 없는 loopback — 터널 **자신의** 비용(더해진 왕복 지연 · 처리량 · 상주 · 크기 · 부하 중의 작은 왕복 · **동시 8세션의 왕복** · **연결된 채 유휴 10초의 CPU** · **한꺼번에 몰리는 UDP의 손실**[1,200바이트 40개를 40ms마다 150번 · `udp_burst_lost_pct` 상한 10% · 12-26 `4200bcb`]) → `scripts/budget.conf` 예산과 대조 | `★ MEASURE OK` | `target/measure/<시각>/summary.txt` |
 | `scripts/netem.sh [--delay-ms N] [--mbps F] [--loss-pct F] …` | 지연 · 손실 · 대역 제한이 있는 경로 — 유휴 왕복 · 대량 처리량 · **대량 전송 중의 작은 왕복** · 일정 간격 흐름의 스트림(TCP 서비스) vs 데이터그램(UDP 서비스) | `★ NETEM OK` | `target/netem/<시각>/summary.txt` |
 
 **예산**(`scripts/budget.conf` · 형식 `<이름> <max|min> <값>` · 구획 `[all]` = 모든 환경 · `[<triple>]` = 그 환경만): `rustc`의 host(다른 대상의 실행 파일을 재면 `NLINK_MEASURE_TRIPLE`로 지정) 구획을 판정하고 구획이 없으면 실패한다. 일부 항목만 판정하려면 `NLINK_MEASURE_BUDGET_ONLY=<정규식>`. 넘으면 `★ MEASURE 실패: budget <이름들>`. 항목마다 `budget <이름> <값> <max|min> <한도> ok|OVER` 줄이 남는다. 일부러 벗어나 볼 때(빌드 옵션 · 설정값 비교)는 `NLINK_MEASURE_NO_BUDGET=1`. 예산을 늘릴 때는 까닭을 journal에 남긴다.
