@@ -58,6 +58,26 @@ fn count_send(result: Result<(), DatagramError>, stats: &mut FlowStats) -> bool 
     true
 }
 
+/// UDP가 지금 나가는지, 직접 경로 보호에 막혔는지의 **바뀜**을 잡는다(처음 한 번도 바뀜이다).
+#[derive(Debug, Default)]
+struct Gate(Option<bool>);
+
+impl Gate {
+    /// 보낸 결과로 상태가 바뀌었으면 새 상태(`true` = 나간다). 크기 초과 같은 다른 실패는 보지 않는다.
+    fn turn(&mut self, result: Result<(), DatagramError>) -> Option<bool> {
+        let open = match result {
+            Ok(()) => true,
+            Err(DatagramError::NoDirectPath) => false,
+            Err(_) => return None,
+        };
+        if self.0 == Some(open) {
+            return None;
+        }
+        self.0 = Some(open);
+        Some(open)
+    }
+}
+
 // ───────────────────────── 제공 측 ─────────────────────────
 
 /// 제공 측 흐름 하나 — 대상 서비스에 붙은 로컬 UDP 소켓과, 들어오는 쪽의 기록.
@@ -150,8 +170,10 @@ pub(crate) async fn serve_flow<C: Connection>(
     entry: &ServerFlow,
     ctl: &mut C::Recv,
     idle: Duration,
+    on_gate: &(dyn Fn(bool) + Sync),
 ) -> FlowStats {
     let mut stats = FlowStats::default();
+    let mut gate = Gate::default();
     let mut buf = vec![0u8; FLOW_ID_LEN + MAX_UDP_PAYLOAD];
     let mut ctl_buf = [0u8; 16];
     let mut last_out = Instant::now();
@@ -165,7 +187,11 @@ pub(crate) async fn serve_flow<C: Connection>(
                 if let Ok(n) = got {
                     crate::activity::bump(n);
                     last_out = Instant::now();
-                    if !count_send(conn.send_datagram(frame_into(&mut buf, flow, n), true), &mut stats) {
+                    let sent = conn.send_datagram(frame_into(&mut buf, flow, n), true);
+                    if let Some(open) = gate.turn(sent) {
+                        on_gate(open);
+                    }
+                    if !count_send(sent, &mut stats) {
                         break;
                     }
                 }
@@ -291,6 +317,7 @@ where
     let mut controls = JoinSet::new();
     let mut buf = vec![0u8; FLOW_ID_LEN + MAX_UDP_PAYLOAD];
     let mut next_sweep = Instant::now() + sweep;
+    let mut gate = Gate::default();
 
     loop {
         tokio::select! {
@@ -332,7 +359,11 @@ where
                         held.push(frame.to_vec());
                     }
                     None => {
-                        if !count_send(conn.send_datagram(frame, direct_only), &mut flow.stats) {
+                        let sent = conn.send_datagram(frame, direct_only);
+                        if let Some(open) = gate.turn(sent) {
+                            cfg.audit.datagram_gate(conn.peer(), cfg.service, open);
+                        }
+                        if !count_send(sent, &mut flow.stats) {
                             break;
                         }
                     }
@@ -354,7 +385,11 @@ where
                     // 허용됐다 — 붙잡아 둔 것을 순서대로 내보낸다.
                     if let Some(flow) = flows.get_mut(&id) {
                         for frame in flow.pending.take().unwrap_or_default() {
-                            count_send(conn.send_datagram(&frame, direct_only), &mut flow.stats);
+                            let sent = conn.send_datagram(&frame, direct_only);
+                            if let Some(open) = gate.turn(sent) {
+                                cfg.audit.datagram_gate(conn.peer(), cfg.service, open);
+                            }
+                            count_send(sent, &mut flow.stats);
                         }
                     }
                 } else if let Some(mut flow) = flows.remove(&id) {
@@ -420,12 +455,35 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(5);
 
     #[derive(Debug, Default)]
-    struct Log(StdMutex<Vec<StreamReport>>);
+    struct Log(StdMutex<Vec<StreamReport>>, StdMutex<Vec<bool>>);
 
     impl Audit for Log {
         fn stream_closed(&self, report: &StreamReport) {
             self.0.lock().expect("lock").push(*report);
         }
+        fn datagram_gate(&self, _peer: PeerId, _service: Service, open: bool) {
+            self.1.lock().expect("lock").push(open);
+        }
+    }
+
+    #[test]
+    fn gate_reports_only_changes() {
+        let mut gate = Gate::default();
+        assert_eq!(gate.turn(Ok(())), Some(true), "the first send is a change");
+        assert_eq!(gate.turn(Ok(())), None);
+        assert_eq!(
+            gate.turn(Err(DatagramError::TooLarge)),
+            None,
+            "not about the path"
+        );
+        assert_eq!(gate.turn(Err(DatagramError::NoDirectPath)), Some(false));
+        assert_eq!(gate.turn(Err(DatagramError::NoDirectPath)), None);
+        assert_eq!(gate.turn(Ok(())), Some(true));
+        let mut held_first = Gate::default();
+        assert_eq!(
+            held_first.turn(Err(DatagramError::NoDirectPath)),
+            Some(false)
+        );
     }
 
     impl Log {
@@ -683,6 +741,9 @@ mod tests {
                 dropped: 0
             })
         );
+        // UDP가 나가기 시작했다는 알림은 양쪽에서 한 번씩만 온다(데이터그램마다가 아니다).
+        assert_eq!(*rig.fwd_log.1.lock().expect("lock"), [true]);
+        assert_eq!(*rig.serve_log.1.lock().expect("lock"), [true]);
         // 닫힌 뒤 같은 출발지가 다시 말을 걸면 새 흐름이 열린다.
         one.send(b"again").await.expect("send");
         assert_eq!(recv(&one).await, b"again");

@@ -64,6 +64,15 @@ impl ConsoleAudit {
     }
 }
 
+/// UDP가 나가기 시작했는지 막혔는지를 알리는 한 줄(뒤에 상대 기기가 붙는다).
+fn udp_gate_line(service: &str, open: bool) -> String {
+    if open {
+        format!("udp sending {service}")
+    } else {
+        format!("udp held {service} (no direct path selected; datagrams are dropped, see udp.direct_guard)")
+    }
+}
+
 impl Audit for ConsoleAudit {
     fn route_ready(&self, peer: PeerId, route: Route) {
         let name = match route {
@@ -93,6 +102,16 @@ impl Audit for ConsoleAudit {
             } else {
                 file.append(&line);
             }
+        }
+    }
+
+    fn datagram_gate(&self, peer: PeerId, service: Service, open: bool) {
+        let line = udp_gate_line(&service.to_string(), open);
+        if self.admit(|l| &l.paths) {
+            eprintln!("{line} {}", peer.short());
+        }
+        if let Some(file) = &self.file {
+            file.append_path(&format!("{line} peer={peer}"));
         }
     }
 
@@ -1311,6 +1330,17 @@ mod tests {
     }
 
     /// 조건 둘(릴레이 설정 · 에이전트가 떠 있음)을 하나씩 뒤집는다.
+    #[test]
+    fn udp_gate_line_says_which_way_it_went() {
+        assert_eq!(
+            super::udp_gate_line("udp:3389", true),
+            "udp sending udp:3389"
+        );
+        let held = super::udp_gate_line("udp:3389", false);
+        assert!(held.starts_with("udp held udp:3389 "), "{held}");
+        assert!(held.contains("udp.direct_guard"), "{held}");
+    }
+
     #[test]
     fn shares_relay_seat_mcdc() {
         assert!(super::shares_relay_seat(true, true));

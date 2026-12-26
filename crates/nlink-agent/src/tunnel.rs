@@ -104,6 +104,9 @@ pub trait Audit: fmt::Debug + Send + Sync {
     fn stream_closed(&self, _report: &StreamReport) {}
     /// 경로 정책이 연결을 끝냈다.
     fn path_ended(&self, _peer: PeerId, _reason: EndReason) {}
+    /// UDP 데이터그램이 나가기 시작했거나(`open`) 직접 경로 보호(`udp.direct_guard`)에 막혀 버려지기
+    /// 시작했다. 바뀔 때만 불린다 — 사용자가 "지금 UDP가 도는가"를 바로 볼 수 있게 하는 자리다.
+    fn datagram_gate(&self, _peer: PeerId, _service: Service, _open: bool) {}
 }
 
 /// 아무것도 기록하지 않는 [`Audit`].
@@ -621,6 +624,7 @@ async fn serve_stream<C: Connection>(
                     report.reply = Some(Reply::Ok);
                     if send.write_all(&Reply::Ok.encode()).await.is_ok() {
                         let _open = cfg.sessions.open(peer, p.req.service, Kind::Datagram);
+                        let on_gate = |open| cfg.audit.datagram_gate(peer, p.req.service, open);
                         tokio::select! {
                             stats = udp::serve_flow(
                                 conn.as_ref(),
@@ -628,6 +632,7 @@ async fn serve_stream<C: Connection>(
                                 &entry,
                                 &mut recv,
                                 cfg.tunnel.udp_flow_idle,
+                                &on_gate,
                             ) => report.datagrams = Some(stats),
                             () = revoked(&cfg, peer, p.req.service) => report.revoked = true,
                             // 이 스트림에는 다음 쓰기가 없다 — 답이 묶인 직접 경로가 닫히면 옮겨 줄 이가
