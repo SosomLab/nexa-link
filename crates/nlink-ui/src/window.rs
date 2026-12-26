@@ -36,8 +36,8 @@ pub(crate) enum Msg {
 
 /// 창을 닫으라고 했을 때 할 일 — 트레이 아이콘이 있으면 숨기기만 한다(아이콘으로 다시 연다 · 끝내기는 메뉴에).
 /// 아이콘이 없으면 다시 열 길이 없으므로 끝낸다. 시험용으로 스스로 끝나는 창(`--frames`)은 늘 끝낸다.
-fn close_hides(has_tray: bool, self_ending: bool) -> bool {
-    has_tray && !self_ending
+fn close_hides(tray_shown: bool, self_ending: bool) -> bool {
+    tray_shown && !self_ending
 }
 
 /// 상태를 물은 차례. 버튼이 시킨 일이 끝날 때마다 하나 오른다 — 그 전에 묻기 시작한 답은 일이 반영되기
@@ -336,7 +336,13 @@ impl App {
 
     /// 창을 닫으라고 했다 — 트레이 아이콘이 있으면 숨기고, 없으면 끝낸다.
     fn close(&mut self, el: &ActiveEventLoop) {
-        if close_hides(self.tray.is_some(), self.frames_left.is_some()) {
+        // 아이콘이 **지금** OS에 올라 있을 때만 숨긴다 — 띄우긴 했어도 셸이 받아 주지 않았으면(Windows) 다시 열
+        // 길이 없다.
+        let shown = self
+            .tray
+            .as_ref()
+            .is_some_and(nexa_tray::TrayHandle::is_shown);
+        if close_hides(shown, self.frames_left.is_some()) {
             // 확인을 기다리던 버튼은 물린다(다시 열었을 때 한 번 누른 것이 동작하지 않게).
             self.controls.disarm();
             if let Some(w) = &self.window {
@@ -489,7 +495,6 @@ pub(crate) fn run(
 mod tests {
     use super::*;
 
-    /// 일이 끝나기 전에 묻기 시작한 답은 늦게 와도 화면에 오르지 않는다 · 같은 차례의 답은 계속 오른다.
     #[test]
     fn closing_hides_only_when_a_tray_icon_can_bring_the_window_back() {
         // MC/DC: 두 조건이 각각 결과를 뒤집는다.
@@ -498,6 +503,7 @@ mod tests {
         assert!(!close_hides(true, true), "a self-ending test window quits");
     }
 
+    /// 일이 끝나기 전에 묻기 시작한 답은 늦게 와도 화면에 오르지 않는다 · 같은 차례의 답은 계속 오른다.
     #[test]
     fn answers_asked_before_the_last_action_are_dropped() {
         assert!(fresh(0, 0));
