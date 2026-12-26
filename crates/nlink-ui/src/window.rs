@@ -30,6 +30,14 @@ pub(crate) enum Msg {
     Model(u64, Model),
     /// 버튼이 시킨 일의 결과(버튼 글 · 결과).
     Done(&'static str, Result<String, String>),
+    /// 트레이 아이콘에서 온 것(아이콘 누름 · 메뉴).
+    Tray(nexa_tray::TrayEvent),
+}
+
+/// 창을 닫으라고 했을 때 할 일 — 트레이 아이콘이 있으면 숨기기만 한다(아이콘으로 다시 연다 · 끝내기는 메뉴에).
+/// 아이콘이 없으면 다시 열 길이 없으므로 끝낸다. 시험용으로 스스로 끝나는 창(`--frames`)은 늘 끝낸다.
+fn close_hides(has_tray: bool, self_ending: bool) -> bool {
+    has_tray && !self_ending
 }
 
 /// 상태를 물은 차례. 버튼이 시킨 일이 끝날 때마다 하나 오른다 — 그 전에 묻기 시작한 답은 일이 반영되기
@@ -89,6 +97,10 @@ struct App {
     hold_until: Option<Instant>,
     /// 창을 띄우거나 그릴 면을 얻지 못한 까닭 — 있으면 `run`이 실패로 끝난다(빈 창 · 종료 코드 0으로 남지 않게).
     error: Option<String>,
+    /// 트레이 아이콘을 쓸 것인가(`--no-tray`면 아니다) · 떠 있는 아이콘 · 거기 올려 둔 내용.
+    want_tray: bool,
+    tray: Option<nexa_tray::TrayHandle>,
+    tray_shown: Option<nexa_tray::TrayContent>,
 }
 
 impl std::fmt::Debug for App {
@@ -128,9 +140,10 @@ impl ApplicationHandler<Msg> for App {
         self.ctx = Some(ctx);
         self.window = Some(win);
         self.request_redraw();
+        self.start_tray();
     }
 
-    fn user_event(&mut self, _el: &ActiveEventLoop, msg: Msg) {
+    fn user_event(&mut self, el: &ActiveEventLoop, msg: Msg) {
         match msg {
             Msg::Model(asked, _) if !fresh(self.shown, asked) => {}
             Msg::Model(asked, model) => {
@@ -141,6 +154,7 @@ impl ApplicationHandler<Msg> for App {
                     self.request_redraw();
                 }
             }
+            Msg::Tray(ev) => return self.on_tray(el, ev),
             Msg::Done(label, result) => {
                 self.notice = Some(notice(label, result));
                 // 결과는 맨 위 줄이다 — 굴려 둔 채면 보이지 않으니 처음으로 돌아간다(줄이 앞과 같아도 그린다).
@@ -163,6 +177,7 @@ impl ApplicationHandler<Msg> for App {
             self.rows = rows;
             self.request_redraw();
         }
+        self.sync_tray();
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
@@ -171,7 +186,7 @@ impl ApplicationHandler<Msg> for App {
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::CloseRequested => self.close(el),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 #[allow(clippy::cast_possible_truncation)]
                 {
@@ -187,7 +202,7 @@ impl ApplicationHandler<Msg> for App {
                 if self.controls.disarm() {
                     self.request_redraw();
                 } else {
-                    el.exit();
+                    self.close(el);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -275,6 +290,60 @@ impl App {
         }
     }
 
+    /// 트레이 아이콘을 띄운다(창이 뜬 뒤 한 번 · 메인 스레드). 못 띄우면 없는 채로 돈다 — 그때 창 닫기는 끝내기다.
+    fn start_tray(&mut self) {
+        if !self.want_tray || self.tray.is_some() {
+            return;
+        }
+        let content = crate::tray::content(&self.model.agent);
+        let proxy = self.proxy.clone();
+        self.tray = nexa_tray::spawn(content.clone(), move |ev| {
+            let _ = proxy.send_event(Msg::Tray(ev));
+        });
+        if self.tray.is_some() {
+            self.tray_shown = Some(content);
+        }
+    }
+
+    /// 상태가 바뀌었으면 트레이의 그림 · 글을 맞춘다(같으면 OS를 부르지 않는다).
+    fn sync_tray(&mut self) {
+        let Some(tray) = &self.tray else { return };
+        let content = crate::tray::content(&self.model.agent);
+        if self.tray_shown.as_ref() != Some(&content) {
+            tray.update(content.clone());
+            self.tray_shown = Some(content);
+        }
+    }
+
+    fn on_tray(&mut self, el: &ActiveEventLoop, ev: nexa_tray::TrayEvent) {
+        use nexa_tray::TrayEvent::{Activate, Item};
+        match ev {
+            Activate | Item(crate::tray::OPEN) => {
+                if let Some(w) = &self.window {
+                    w.set_visible(true);
+                    w.set_minimized(false);
+                    w.focus_window();
+                    w.request_redraw();
+                }
+            }
+            Item(crate::tray::QUIT) => el.exit(),
+            Item(_) => {}
+        }
+    }
+
+    /// 창을 닫으라고 했다 — 트레이 아이콘이 있으면 숨기고, 없으면 끝낸다.
+    fn close(&mut self, el: &ActiveEventLoop) {
+        if close_hides(self.tray.is_some(), self.frames_left.is_some()) {
+            // 확인을 기다리던 버튼은 물린다(다시 열었을 때 한 번 누른 것이 동작하지 않게).
+            self.controls.disarm();
+            if let Some(w) = &self.window {
+                w.set_visible(false);
+            }
+        } else {
+            el.exit();
+        }
+    }
+
     /// 창을 쓸 수 없게 됐다 — 까닭을 남기고 끝낸다.
     fn fail(&mut self, el: &ActiveEventLoop, why: String) {
         self.error = Some(why);
@@ -357,7 +426,12 @@ fn refresher(home: PathBuf, proxy: EventLoopProxy<Msg>, epoch: Epoch) {
 
 /// 창을 띄우고 닫힐 때까지 돈다. `frames` = 이만큼 그리고(그 뒤 `hold`만큼 띄워 둔 채) 스스로 끝낸다
 /// (시험용 — 한 장도 못 그리면 실패).
-pub(crate) fn run(home: PathBuf, frames: Option<u32>, hold: Duration) -> Result<(), String> {
+pub(crate) fn run(
+    home: PathBuf,
+    frames: Option<u32>,
+    hold: Duration,
+    want_tray: bool,
+) -> Result<(), String> {
     let found = nexa_font::system_ui_font().ok_or("cannot find a system font to draw text with")?;
     let font = Font::from_static(found.data, found.index)
         .map_err(|e| format!("cannot load the system font {}: {e:?}", found.name))?;
@@ -394,10 +468,17 @@ pub(crate) fn run(home: PathBuf, frames: Option<u32>, hold: Duration) -> Result<
         hold,
         hold_until: None,
         error: None,
+        want_tray,
+        tray: None,
+        tray_shown: None,
     };
     refresher(home, el.create_proxy(), epoch);
-    el.run_app(&mut app)
-        .map_err(|e| format!("the window system stopped: {e}"))?;
+    let ran = el.run_app(&mut app);
+    // 끝내기 전에 아이콘을 지운다(안 지우면 Windows 알림 영역에 죽은 아이콘이 남는다).
+    if let Some(tray) = app.tray.take() {
+        tray.remove();
+    }
+    ran.map_err(|e| format!("the window system stopped: {e}"))?;
     app.error.map_or(Ok(()), Err)
 }
 
@@ -406,6 +487,14 @@ mod tests {
     use super::*;
 
     /// 일이 끝나기 전에 묻기 시작한 답은 늦게 와도 화면에 오르지 않는다 · 같은 차례의 답은 계속 오른다.
+    #[test]
+    fn closing_hides_only_when_a_tray_icon_can_bring_the_window_back() {
+        // MC/DC: 두 조건이 각각 결과를 뒤집는다.
+        assert!(close_hides(true, false));
+        assert!(!close_hides(false, false), "no icon: closing quits");
+        assert!(!close_hides(true, true), "a self-ending test window quits");
+    }
+
     #[test]
     fn answers_asked_before_the_last_action_are_dropped() {
         assert!(fresh(0, 0));

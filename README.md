@@ -19,7 +19,7 @@ Works today (covered by tests on one machine, and by a real `ssh` client):
 
 Not there yet:
 
-- No tray icon, and the window is only a first preview (see [Window](#window-preview)): it shows the status and has two buttons. Everything else is done from a terminal.
+- The window is only a first preview, and its tray icon (Windows and macOS only) has not been tried by hand yet (see [Window](#window-preview)): it shows the status and has two buttons. Everything else is done from a terminal.
 - No public relay server. Peers on the same LAN (or with a reachable address) connect with `--addr`; to meet through a relay you give its URL with `--relay <url>`. Running a real relay and measuring two PCs behind different NATs has not been done yet.
 - Not yet tried with the real Remote Desktop and Screen Sharing apps. SSH is.
 - With a relay configured, UDP runs only while the direct path is the selected one (`udp.direct_guard=selected`). At the moment a direct path dies, up to one send queue of datagrams (16 KiB, end-to-end encrypted) may leave through the relay. Set `udp.direct_guard=strict` to rule that out; UDP is then off whenever a relay path is open, and RDP and Screen Sharing use TCP. Both sides print `udp sending <service> <device>` when datagrams start to go out and `udp held <service> ...` when they are being dropped for lack of a selected direct path.
@@ -82,8 +82,9 @@ cargo build --release          # needs the sibling repository ../nexa-ui next to
 - Shows whether the agent is running, its ID, relays, open sessions and the allow list, refreshed every 2 seconds. The mouse wheel scrolls.
 - **Stop** ends the agent; **Revoke** beside an allow-list line takes back the services of that line (that device's open sessions for those services are cut, as with `nexa-link revoke`). A button acts on the second press: the first press turns it into `Stop?` / `Revoke?`, and pressing anywhere else or `Esc` takes it back. The result appears as the first line.
 - `--dump` prints the same lines as text and exits without opening a window.
+- On Windows and macOS it adds a tray icon (a dot: green = running, grey = not running, amber = unknown). With the icon, closing the window only hides it; open it again from the icon, and use the icon's menu to quit the window program (the agent keeps running). `--no-tray` turns the icon off, and closing then quits. Linux has no tray icon yet.
 
-It is not in the packages or the portable bundle yet, and has no tray icon. Adding a device still needs the command line (`nexa-link allow …`). So far it has been checked by tests that draw into an off-screen buffer and drive a real agent, and on CI runners for the three OSes the window opens and draws both the "not running" screen and a running agent with its allow list and buttons (checked from screenshots). Pressing the buttons with a mouse and real displays have not been tried by hand yet.
+It is not in the packages or the portable bundle yet. The tray icon is new code that nobody has seen on a real desktop yet. Adding a device still needs the command line (`nexa-link allow …`). So far it has been checked by tests that draw into an off-screen buffer and drive a real agent, and on CI runners for the three OSes the window opens and draws both the "not running" screen and a running agent with its allow list and buttons (checked from screenshots). Pressing the buttons with a mouse and real displays have not been tried by hand yet.
 
 ## Quick start
 

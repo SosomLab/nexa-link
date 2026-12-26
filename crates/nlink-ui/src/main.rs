@@ -13,6 +13,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod model;
+mod tray;
 mod view;
 mod window;
 
@@ -28,6 +29,8 @@ const USAGE: &str = "usage: nexa-link-ui [--dump] [--home <dir> | --system]
                  (default: NLINK_HOME, then a 'nexa-link-data' folder beside
                  this program, then the per-user folder)
   --system       watch the device-wide agent (the installed service)
+  --no-tray      no tray icon; closing the window quits
+                 (with a tray icon, closing only hides the window)
 ";
 
 /// 명령줄에서 읽은 것.
@@ -39,6 +42,7 @@ struct Args {
     hold_secs: u64,
     home: Option<String>,
     system: bool,
+    no_tray: bool,
 }
 
 fn parse(args: &[&str]) -> Result<Args, String> {
@@ -48,6 +52,7 @@ fn parse(args: &[&str]) -> Result<Args, String> {
         match *arg {
             "--dump" => out.dump = true,
             "--system" => out.system = true,
+            "--no-tray" => out.no_tray = true,
             "--frames" if cfg!(debug_assertions) => {
                 let n = it.next().ok_or("--frames needs a number")?;
                 let n: u32 = n
@@ -172,6 +177,7 @@ fn main() -> ExitCode {
         home,
         args.frames,
         std::time::Duration::from_secs(args.hold_secs),
+        !args.no_tray,
     ) {
         Ok(()) => {
             // 지난번의 실패 쪽지는 이제 맞지 않는다.
@@ -218,12 +224,15 @@ mod tests {
                 frames: None,
                 hold_secs: 0,
                 home: Some("/x".to_owned()),
-                system: false
+                system: false,
+                no_tray: false,
             })
         );
         assert!(parse(&["--home"]).is_err());
         assert!(parse(&["--home", "/x", "--system"]).is_err());
         assert!(parse(&["--nope"]).is_err());
+        assert_eq!(parse(&["--no-tray"]).map(|a| a.no_tray), Ok(true));
+        assert_eq!(parse(&[]).map(|a| a.no_tray), Ok(false));
         assert_eq!(parse(&["--press", "2"]).map(|a| a.press), Ok(Some(2)));
         assert!(parse(&["--press"]).is_err());
         assert!(parse(&["--press", "0"]).is_err());
