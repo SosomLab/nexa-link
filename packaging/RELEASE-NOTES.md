@@ -10,10 +10,11 @@ certutil -hashfile <file> SHA256  # Windows
 
 ## New in 0.2.0
 
-- **Public relay switch.** `nexa-link config --set net.public_relay=on` on both PCs lets them find each other through the relay run by SosomLab, with no relay of your own. It is off by default, and relays you name in `net.relay` (or with `--relay`) take its place. What the relay sees is listed in `PRIVACY.md`.
+- **Public relay switch.** `nexa-link config --set net.public_relay=on` on both PCs lets them find each other through the relay run by SosomLab, with no relay of your own. Both PCs need 0.2.0 or later. It is off by default, and relays you name in `net.relay` (or with `--relay`) take its place. What the relay sees is listed in `PRIVACY.md`.
 - **`config --set <key>=<value>`** changes one setting in `settings.conf` and leaves the other lines as they are.
 - **`autostart --enable` / `--disable` / `--state`** registers `expose` as a login item of the current user (no administrator needed).
 - **Run your own relay**: [`packaging/relay`](https://github.com/SosomLab/nexa-link/tree/main/packaging/relay) has a configuration example, a systemd unit and a check script.
+- **Package managers** (command-line program only, no service): `brew install kiros33/tap/nexa-link` on macOS and Linux. Chocolatey (`nexa-link`) and winget (`SosomLab.NexaLink`) packages are submitted with this release and appear after those repositories have reviewed them.
 - When the settings folder path is too long for the control channel, the error now says what to do.
 
 ## Which file
@@ -92,7 +93,7 @@ Both sides print `relay ready <url>` once they reach the relay and `path direct 
 
 ## What has been checked
 
-Every package was installed on a CI machine of its OS before it was attached here (service registered, a tunnel round trip, removal). Two PCs on different networks have not been tried yet, and Apple Silicon has only been run on CI machines. The public relay switch was tried with two programs on one PC (they met through the relay and moved to the direct path); crossing two different routers has not been tried. A login item made by `autostart --enable` has not been watched through a real login yet. Restarting the macOS service with the command above, and an installed service reaching a real relay through `net.relay`, have not been tried yet either.
+Every package was installed on a CI machine of its OS before it was attached here (service registered, a tunnel round trip, removal). Two PCs on different networks have not been tried yet, and Apple Silicon has only been run on CI machines. The public relay switch was tried with two programs on one PC (they met through the relay and moved to the direct path); crossing two different routers has not been tried. A login item made by `autostart --enable` has not been watched through a real login yet. Changing a setting of an installed service with `<prefix> config --set` has not been tried yet. Upgrading from 0.1.0 has not been tried yet (CI installs each package on a clean machine); with the portable bundle, move your `nexa-link-data` folder into the new bundle to stay the same device. Restarting the macOS service with the command above, and an installed service reaching a real relay through `net.relay`, have not been tried yet either.
 
 ## Not in this release
 

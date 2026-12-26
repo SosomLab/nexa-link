@@ -1,0 +1,19 @@
+PackageIdentifier: SosomLab.NexaLink
+PackageVersion: "@VERSION@"
+MinimumOSVersion: 10.0.0.0
+# The zip holds the program beside install scripts; winget unpacks it and links the program only.
+InstallerType: zip
+NestedInstallerType: portable
+Commands:
+  - nexa-link
+UpgradeBehavior: install
+ReleaseDate: "@DATE@"
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/SosomLab/nexa-link/releases/download/v@VERSION@/nexa-link-@VERSION@-windows-x64.zip
+    InstallerSha256: @SHA_WIN_X64@
+    NestedInstallerFiles:
+      - RelativeFilePath: nexa-link-@VERSION@-windows-x64\nexa-link.exe
+        PortableCommandAlias: nexa-link
+ManifestType: installer
+ManifestVersion: 1.6.0

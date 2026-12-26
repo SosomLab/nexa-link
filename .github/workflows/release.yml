@@ -106,3 +106,15 @@ jobs:
             --verify-tag --prerelease \
             --title "Nexa Link ${GITHUB_REF_NAME#v}" \
             --notes-file packaging/RELEASE-NOTES.md
+
+  # 릴리스가 생긴 뒤 패키지 매니저 정의를 낸다(Homebrew 탭 · Chocolatey · winget — publish-packages.yml).
+  # 여기서 실패해도 릴리스는 그대로다. 다시 낼 때는 그 작업을 손으로 돌린다(workflow_dispatch).
+  packages:
+    needs: publish
+    uses: ./.github/workflows/publish-packages.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets:
+      TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
+      CHOCO_API_KEY: ${{ secrets.CHOCO_API_KEY }}
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
