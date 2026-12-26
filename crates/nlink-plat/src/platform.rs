@@ -371,6 +371,7 @@ pub fn edit_lock(home: &Path, patient: bool) -> io::Result<EditLock> {
 /// - 유닉스: 새 프로세스 묶음에 둔다(부모 터미널의 Ctrl-C가 함께 끝내지 않게).
 pub fn background_command(program: &Path) -> std::process::Command {
     use std::process::Stdio;
+    // spawn-ok: 깔때기 자체.
     let mut command = std::process::Command::new(program);
     command
         .stdin(Stdio::null())
@@ -903,6 +904,35 @@ mod edit_lock_tests {
             .open(dir.join("plain"))
             .expect("a plain file opens");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 자식 프로세스는 깔때기(`background_command`)로만 띄운다 — 표시(`spawn-ok:`가 바로 윗줄이나 그 줄에
+    /// 있음) 없는 `Command::new`가 시험 밖에 생기면 실패한다(docs/15 §2-7 · Windows에서 까만 창이 뜨지 않게).
+    #[test]
+    fn child_processes_start_only_through_the_funnel() {
+        let needle = concat!("Command", "::new");
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for entry in std::fs::read_dir(&src).expect("src") {
+            let path = entry.expect("entry").path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("read");
+            // 첫 시험 모듈 앞까지만 본다(시험은 도구를 직접 띄워도 된다).
+            let code = text.split("#[cfg(test)]").next().unwrap_or("");
+            let lines: Vec<&str> = code.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                let marked = line.contains("spawn-ok:")
+                    || i.checked_sub(1)
+                        .is_some_and(|p| lines[p].contains("spawn-ok:"));
+                assert!(
+                    !line.contains(needle) || marked,
+                    "{}:{}: start child processes with background_command",
+                    path.display(),
+                    i + 1
+                );
+            }
+        }
     }
 
     #[test]

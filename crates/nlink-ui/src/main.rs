@@ -130,10 +130,13 @@ fn act(home: &Path, action: &model::Action) -> Result<String, String> {
 /// 기기 공용 에이전트(`--system`)를 보는 중인가 — 그것은 OS의 서비스라 창이 띄우지 않는다.
 static WATCHING_SYSTEM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// 띄울 `nexa-link` 프로그램: `NLINK_BIN`(개발 · 시험) → 이 프로그램 옆의 것(설치본 · 포터블 묶음) → PATH의 것.
+/// 띄울 `nexa-link` 프로그램: 이 프로그램 옆의 것(설치본 · 포터블 묶음) → PATH의 것. debug 빌드는 그보다
+/// 먼저 `NLINK_BIN`을 본다(개발 · 시험 — 배포 빌드는 환경 변수가 가리키는 프로그램을 띄우지 않는다).
 fn agent_program() -> PathBuf {
-    if let Some(bin) = std::env::var_os("NLINK_BIN").filter(|v| !v.is_empty()) {
-        return PathBuf::from(bin);
+    if cfg!(debug_assertions) {
+        if let Some(bin) = std::env::var_os("NLINK_BIN").filter(|v| !v.is_empty()) {
+            return PathBuf::from(bin);
+        }
     }
     let name = if cfg!(windows) {
         "nexa-link.exe"
@@ -159,6 +162,21 @@ fn start_agent(home: &Path) -> Result<String, String> {
                 .to_owned(),
         );
     }
+    // 기다리는 동안 한 번 더 누르면 하나를 더 띄우게 되고(홈 잠금에 걸려 곧 끝난다) 그 "곧바로 끝났다"가
+    // 먼저 띄운 것의 결과를 덮는다 — 띄우는 중에는 받지 않는다.
+    use std::sync::atomic::Ordering;
+    if STARTING.swap(true, Ordering::SeqCst) {
+        return Err("not done; a start is already under way - see the status below".to_owned());
+    }
+    let result = spawn_agent(home);
+    STARTING.store(false, Ordering::SeqCst);
+    result
+}
+
+/// 띄우는 중인가(한 번에 하나).
+static STARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn spawn_agent(home: &Path) -> Result<String, String> {
     let program = agent_program();
     let mut child = platform::background_command(&program)
         .arg("expose")
@@ -167,6 +185,7 @@ fn start_agent(home: &Path) -> Result<String, String> {
         .spawn()
         .map_err(|e| format!("not done; could not run {}: {e}", program.display()))?;
     let mut ended = None;
+    let mut answered = false;
     for _ in 0..START_TRIES {
         if let Ok(Some(status)) = child.try_wait() {
             ended = Some(status);
@@ -174,6 +193,7 @@ fn start_agent(home: &Path) -> Result<String, String> {
         }
         let status = nlink_core::control::Request::Status.encode();
         if platform::control_ask(home, &status).is_ok() {
+            answered = true;
             break;
         }
         std::thread::sleep(START_WAIT);
@@ -186,7 +206,13 @@ fn start_agent(home: &Path) -> Result<String, String> {
         Some(status) => Err(format!(
             "not done; the agent ended right away ({status}) - run 'nexa-link expose' in a terminal to see why"
         )),
-        None => Ok("the agent is starting".to_owned()),
+        // 어느 프로그램을 띄웠는지 보인다(PATH에서 찾았으면 다른 판일 수 있다).
+        None if answered => Ok(format!("the agent is running ({})", program.display())),
+        // 띄웠지만 답을 받지 못했다 — 된 것으로 적지 않는다.
+        None => Err(format!(
+            "started {}, but it has not answered yet; check the status below",
+            program.display()
+        )),
     }
 }
 
@@ -317,6 +343,23 @@ const COULD_NOT_OPEN: &str = "nexa-link-ui could not open its window";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 창은 자식 프로세스를 직접 띄우지 않는다 — `nlink_plat::platform::background_command`로만
+    /// (docs/15 §2-7 · Windows에서 까만 창이 뜨지 않게). 이 크레이트의 소스에 자식을 직접 만드는 호출이 생기면 실패한다.
+    #[test]
+    fn child_processes_start_only_through_the_funnel() {
+        let needle = concat!("Command", "::new");
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for entry in std::fs::read_dir(&src).expect("src") {
+            let path = entry.expect("entry").path();
+            let text = std::fs::read_to_string(&path).expect("read");
+            assert!(
+                !text.contains(needle),
+                "{}: start child processes with platform::background_command",
+                path.display()
+            );
+        }
+    }
 
     #[test]
     fn one_window_per_settings_folder() {

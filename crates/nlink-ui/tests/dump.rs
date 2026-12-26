@@ -160,9 +160,10 @@ fn the_dump_follows_the_real_agent_through_the_control_channel() {
         .output()
         .expect("run nexa-link-ui");
     assert!(started.status.success(), "{started:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&started.stdout),
-        "Start: the agent is starting\n"
+    let said = String::from_utf8_lossy(&started.stdout);
+    assert!(
+        said.starts_with("Start: the agent is running (") && said.contains(bin.as_str()),
+        "{said}"
     );
     let again = dump(&home_text);
     assert!(again.contains("[1 Stop]\n"), "{again}");
