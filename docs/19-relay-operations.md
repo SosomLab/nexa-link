@@ -191,7 +191,7 @@ nexa-link connect <peer-id> rdp --relay https://relay.example
   1. 두 PC에 같은 `--relay`를 주고 `connect`를 건다. 표준 출력에 `path direct <peer>`가 나오면 직접 경로가 성립한 것이다(`run.rs`의 `route_ready`).
   2. 직접 경로가 끝내 없으면 direct-only는 연결하지 않고 `no direct path to the peer (direct-only: session data never goes through a relay)`로 끝난다 — 릴레이로 데이터를 흘리지 않는 것이 정상 동작이다.
   3. 릴레이 쪽에서는 지표 `bytes_recv`가 연결당 수십 KB 안에서 멈추는지 본다(대량 전송 중 늘지 않아야 한다 · §2-2).
-- UDP 한계: 릴레이 구성에서는 기본 `udp.direct_guard=strict` 때문에 UDP 데이터그램이 나가지 않는다(릴레이 경로가 Backup으로 계속 열려 있음 · RDP 등은 TCP로 동작). 기본값을 `selected`로 할지는 [10 §2](10-decision-record.md) 확정 대기.
+- UDP: 기본 `udp.direct_guard=selected`(DR-26)라 직접 경로가 선택돼 있는 동안 UDP 데이터그램이 나간다. 직접 경로가 죽는 순간에는 송신 대기열 하나(`udp.send_buffer_bytes` · 기본 64 KiB)만큼이 릴레이로 올 수 있다(종단 간 암호화). `strict`로 두면 릴레이 경로가 열려 있는 한 UDP를 버린다(RDP 등은 TCP로 동작). 어느 쪽인지는 양쪽의 `udp sending` · `udp held` 줄로 본다.
 
 ## 5. 접근 제한(터널 전용)
 
@@ -265,5 +265,5 @@ nexa-link connect <peer-id> rdp --relay https://relay.example
 - [x] QAD 서버 유무가 Nexa Link(`presets::Minimal`) 연결에 주는 영향 — 없으면 붙는 데 약 3초(12-25 · §2-1)
 - [x] 접근 제어가 QAD에도 걸리는지 — 걸리지 않는다(12-25 · §5-1) · 허용 목록은 재시작으로 바꾼다: 소스에 설정을 다시 읽는 코드가 없고, 기기는 스스로 다시 붙는다
 - [x] SIGTERM 종료 동작 · `/healthz` 응답 형식(§3-7) · 로그에 남는 개인 정보(§6)(12-25)
-- [ ] `udp.direct_guard` 기본값 결정([10 §2](10-decision-record.md)) — 실제 릴레이 구성에서 UDP를 살릴지
+- [x] `udp.direct_guard` 기본값 결정 — `selected`(DR-26 · 2026-12-26)
 - [ ] 운영 지표 감시 항목 정하기(`bytes_recv` 급증 = 오용 신호 · `conns_rx_ratelimited_total` · `unique_client_keys`)
