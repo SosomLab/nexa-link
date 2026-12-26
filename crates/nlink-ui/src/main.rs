@@ -12,6 +12,7 @@
 // Windows에서 까만 콘솔 창을 함께 띄우지 않는다(표준 출력을 다른 곳으로 돌리면 `--dump`는 그대로 찍힌다).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod i18n;
 mod model;
 // 테마 · 언어 고르기와 저장은 설정 화면이 붙을 때 쓴다 — 지금은 확인 대기 시간만 읽는다.
 #[allow(dead_code)]
@@ -24,6 +25,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use nlink_plat::{home, platform};
+
+use i18n::{t, tf, Msg};
 
 const USAGE: &str = "usage: nexa-link-ui [--dump] [--home <dir> | --system]
 
@@ -170,16 +173,13 @@ const START_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
 /// 에이전트를 띄운다(`nexa-link expose --home <이 폴더>`) — 창과 따로 돌고, 창이 끝나도 남는다.
 fn start_agent(home: &Path) -> Result<String, String> {
     if WATCHING_SYSTEM.load(std::sync::atomic::Ordering::Relaxed) {
-        return Err(
-            "not done; this is the installed service - start it with the system's service tools"
-                .to_owned(),
-        );
+        return Err(t(Msg::StartIsService).to_owned());
     }
     // 기다리는 동안 한 번 더 누르면 하나를 더 띄우게 되고(홈 잠금에 걸려 곧 끝난다) 그 "곧바로 끝났다"가
     // 먼저 띄운 것의 결과를 덮는다 — 띄우는 중에는 받지 않는다.
     use std::sync::atomic::Ordering;
     if STARTING.swap(true, Ordering::SeqCst) {
-        return Err("not done; a start is already under way - see the status below".to_owned());
+        return Err(t(Msg::StartUnderWay).to_owned());
     }
     let result = spawn_agent(home);
     STARTING.store(false, Ordering::SeqCst);
@@ -196,7 +196,7 @@ fn spawn_agent(home: &Path) -> Result<String, String> {
         .arg("--home")
         .arg(home)
         .spawn()
-        .map_err(|e| format!("not done; could not run {}: {e}", program.display()))?;
+        .map_err(|e| tf(Msg::CouldNotRun, &[&program.display(), &e]))?;
     let mut ended = None;
     let mut answered = false;
     for _ in 0..START_TRIES {
@@ -216,16 +216,11 @@ fn spawn_agent(home: &Path) -> Result<String, String> {
         let _ = child.wait();
     });
     match ended {
-        Some(status) => Err(format!(
-            "not done; the agent ended right away ({status}) - run 'nexa-link expose' in a terminal to see why"
-        )),
+        Some(status) => Err(tf(Msg::EndedRightAway, &[&status])),
         // 어느 프로그램을 띄웠는지 보인다(PATH에서 찾았으면 다른 판일 수 있다).
-        None if answered => Ok(format!("the agent is running ({})", program.display())),
+        None if answered => Ok(tf(Msg::NowRunning, &[&program.display()])),
         // 띄웠지만 답을 받지 못했다 — 된 것으로 적지 않는다.
-        None => Err(format!(
-            "started {}, but it has not answered yet; check the status below",
-            program.display()
-        )),
+        None => Err(tf(Msg::StartedNoAnswer, &[&program.display()])),
     }
 }
 

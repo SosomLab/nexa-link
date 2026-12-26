@@ -17,6 +17,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
+use crate::i18n::{tf, Msg as Text};
 use crate::model::{Action, Agent, Model, Row, Tone};
 use crate::view;
 
@@ -62,8 +63,8 @@ fn compose(model: &Model, notice: Option<&Row>) -> Vec<Row> {
 /// 시킨 일의 결과를 한 줄로.
 fn notice(label: &str, result: Result<String, String>) -> Row {
     match result {
-        Ok(what) => Row::new(Tone::Good, format!("Last action - {label}: {what}")),
-        Err(why) => Row::new(Tone::Bad, format!("Last action - {label}: {why}")),
+        Ok(what) => Row::new(Tone::Good, tf(Text::LastAction, &[&label, &what])),
+        Err(why) => Row::new(Tone::Bad, tf(Text::LastAction, &[&label, &why])),
     }
 }
 
@@ -454,6 +455,11 @@ pub(crate) fn run(
     hold: Duration,
     want_tray: bool,
 ) -> Result<(), String> {
+    // 언어는 창을 띄울 때만 정한다(`--dump` · `--press`는 언제나 영어).
+    crate::i18n::set_lang(crate::i18n::resolve(
+        prefs.lang,
+        nexa_sys::locale::ui_language().as_deref(),
+    ));
     let found = nexa_font::system_ui_font().ok_or("cannot find a system font to draw text with")?;
     let font = Font::from_static(found.data, found.index)
         .map_err(|e| format!("cannot load the system font {}: {e:?}", found.name))?;

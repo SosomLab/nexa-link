@@ -1,6 +1,7 @@
 //! 화면이 보여 줄 상태(순수 값). 제어 통로의 답을 읽어 만들고, 화면과 글 덤프가 같은 줄 목록을 쓴다 —
 //! 화면에만 있는 정보가 없게(DR-18) · 창을 띄우지 않고도 시험할 수 있게.
 
+use crate::i18n::{t, tf, Msg};
 use std::path::{Path, PathBuf};
 
 use nlink_core::control::{self, Changes, ControlError, Request, Status};
@@ -51,9 +52,9 @@ impl Action {
     /// 버튼에 적는 글.
     pub(crate) fn label(&self) -> &'static str {
         match self {
-            Self::Start => "Start",
-            Self::Stop => "Stop",
-            Self::Revoke { .. } => "Revoke",
+            Self::Start => t(Msg::Start),
+            Self::Stop => t(Msg::Stop),
+            Self::Revoke { .. } => t(Msg::Revoke),
         }
     }
 
@@ -90,30 +91,28 @@ impl Action {
         use std::io::ErrorKind;
         // 결과 줄은 맨 위에 오른다 — 확인할 곳은 그 아래다.
         let where_ = match self {
-            Self::Start | Self::Stop => "status",
-            Self::Revoke { .. } => "list",
+            Self::Start | Self::Stop => t(Msg::WhereStatus),
+            Self::Revoke { .. } => t(Msg::WhereList),
         };
         let send = |request: &Request| {
             ask(&request.encode()).map_err(|e| match e.kind() {
                 ErrorKind::NotFound
                 | ErrorKind::ConnectionRefused
-                | ErrorKind::PermissionDenied => {
-                    format!("not done; could not reach the agent: {e}")
-                }
-                _ => format!("could not confirm ({e}); check the {where_} below"),
+                | ErrorKind::PermissionDenied => tf(Msg::NotReached, &[&e]),
+                _ => tf(Msg::NotConfirmed, &[&e, &where_]),
             })
         };
         let failed = |e: ControlError| match e {
-            ControlError::Refused(why) => format!("not done; the agent answered: {why}"),
-            other => format!("could not confirm ({other}); check the {where_} below"),
+            ControlError::Refused(why) => tf(Msg::Refused, &[&why]),
+            other => tf(Msg::NotConfirmed, &[&other, &where_]),
         };
         match self {
             // 띄우기는 제어 통로의 요청이 아니다(받을 에이전트가 아직 없다) — `main::start_agent`가 한다.
-            Self::Start => Err("not done; starting is not a request to a running agent".to_owned()),
+            Self::Start => Err(t(Msg::StartIsNoRequest).to_owned()),
             Self::Stop => {
                 let reply = send(&Request::Stop)?;
                 control::parse_ack(&reply)
-                    .map(|()| "the agent is stopping".to_owned())
+                    .map(|()| t(Msg::Stopping).to_owned())
                     .map_err(failed)
             }
             Self::Revoke { peer, .. } => {
@@ -131,17 +130,14 @@ impl Action {
                         // 앞 요청이 이미 거둔 것이 있으면 그것도 적는다("되지 않았다"만 적으면 거짓이 된다).
                         Err(why) if names.is_empty() => return Err(why),
                         Err(why) => {
-                            return Err(format!(
-                                "only partly done (revoked {} for {who}); then: {why}",
-                                names.join(",")
-                            ))
+                            return Err(tf(Msg::PartlyRevoked, &[&names.join(","), &who, &why]))
                         }
                     }
                 }
                 Ok(match (names.is_empty(), whole_peer) {
-                    (false, _) => format!("revoked {} for {who}", names.join(",")),
-                    (true, true) => format!("revoked everything for {who}"),
-                    (true, false) => format!("nothing to revoke for {who} (it was already gone)"),
+                    (false, _) => tf(Msg::Revoked, &[&names.join(","), &who]),
+                    (true, true) => tf(Msg::RevokedAll, &[&who]),
+                    (true, false) => tf(Msg::NothingToRevoke, &[&who]),
                 })
             }
         }
@@ -209,8 +205,8 @@ fn rule_row(line: &str, now: u64) -> Row {
                 .map_or_else(
                     || expiry.to_owned(),
                     |until| match until.checked_sub(now) {
-                        None | Some(0) => "expired".to_owned(),
-                        Some(secs) => format!("{} left", duration(secs)),
+                        None | Some(0) => t(Msg::Expired).to_owned(),
+                        Some(secs) => tf(Msg::TimeLeft, &[&duration(secs)]),
                     },
                 );
             format!("{names}  {left}  {peer}")
@@ -244,9 +240,7 @@ impl Model {
         let agent = match ask(&Request::Status.encode()) {
             Err(e) => unreachable_agent(&e),
             Ok(reply) => match Status::parse(&reply) {
-                Err(e) => Agent::Unknown(format!(
-                    "the agent answered in a way this window cannot read: {e}"
-                )),
+                Err(e) => Agent::Unknown(tf(Msg::Unreadable, &[&e])),
                 Ok(status) => {
                     let rules = ask(&Request::Allowed.encode())
                         .map_err(|e| e.to_string())
@@ -287,7 +281,7 @@ impl Model {
         if total > MAX_ROWS {
             rows.push(Row::new(
                 Tone::Bad,
-                format!("... {} more lines are not shown", total - MAX_ROWS),
+                tf(Msg::MoreNotShown, &[&(total - MAX_ROWS)]),
             ));
         }
         rows
@@ -297,40 +291,34 @@ impl Model {
     fn build(&self, now: u64) -> (Vec<(Tone, String)>, Marks) {
         let mut actions = Vec::new();
         let mut out = vec![
-            (Tone::Head, "Agent".to_owned()),
-            (Tone::Dim, format!("folder  {}", self.home.display())),
+            (Tone::Head, t(Msg::Agent).to_owned()),
+            (Tone::Dim, tf(Msg::Folder, &[&self.home.display()])),
         ];
         match &self.agent {
-            Agent::Loading => out.push((Tone::Dim, "asking the agent...".to_owned())),
+            Agent::Loading => out.push((Tone::Dim, t(Msg::Asking).to_owned())),
             Agent::Unknown(why) => {
-                out.push((Tone::Bad, "cannot tell whether it is running".to_owned()));
+                out.push((Tone::Bad, t(Msg::CannotTell).to_owned()));
                 out.push((Tone::Dim, why.clone()));
             }
             Agent::NotRunning(why) => {
                 actions.push((out.len(), Action::Start));
-                out.push((Tone::Bad, "not running".to_owned()));
+                out.push((Tone::Bad, t(Msg::NotRunning).to_owned()));
                 out.push((Tone::Dim, why.clone()));
-                out.push((
-                    Tone::Dim,
-                    "Start runs 'nexa-link expose' for this folder".to_owned(),
-                ));
+                out.push((Tone::Dim, t(Msg::StartHint).to_owned()));
             }
             Agent::Running { status, rules } => {
                 actions.push((out.len(), Action::Stop));
                 out.push((
                     Tone::Good,
-                    format!("running  {}", duration(status.uptime_secs)),
+                    tf(Msg::Running, &[&duration(status.uptime_secs)]),
                 ));
-                out.push((Tone::Text, format!("id  {}", status.id)));
+                out.push((Tone::Text, tf(Msg::Id, &[&status.id])));
                 if !status.version.is_empty() {
-                    out.push((Tone::Dim, format!("version  {}", status.version)));
+                    out.push((Tone::Dim, tf(Msg::Version, &[&status.version])));
                 }
-                out.push((Tone::Head, format!("Relays ({})", status.relays.len())));
+                out.push((Tone::Head, tf(Msg::Relays, &[&status.relays.len()])));
                 if status.relays.is_empty() {
-                    out.push((
-                        Tone::Dim,
-                        "none set (peers need this device's address)".to_owned(),
-                    ));
+                    out.push((Tone::Dim, t(Msg::NoRelay).to_owned()));
                 }
                 for r in &status.relays {
                     let tone = match r.health {
@@ -340,9 +328,9 @@ impl Model {
                     };
                     out.push((tone, format!("{}  {}", r.health.word(), r.url)));
                 }
-                out.push((Tone::Head, format!("Sessions ({})", status.sessions.len())));
+                out.push((Tone::Head, tf(Msg::Sessions, &[&status.sessions.len()])));
                 if status.sessions.is_empty() {
-                    out.push((Tone::Dim, "no one is connected".to_owned()));
+                    out.push((Tone::Dim, t(Msg::NoOne).to_owned()));
                 }
                 for s in &status.sessions {
                     let kind = match s.kind {
@@ -351,8 +339,8 @@ impl Model {
                     };
                     // UDP 세션은 마지막으로 보낸 결과를 덧붙인다 — 막힌 것은 눈에 띄게.
                     let (tone, udp) = match s.udp_sending {
-                        Some(true) => (Tone::Text, "  sending"),
-                        Some(false) => (Tone::Bad, "  held (udp.direct_guard)"),
+                        Some(true) => (Tone::Text, t(Msg::UdpSending)),
+                        Some(false) => (Tone::Bad, t(Msg::UdpHeld)),
                         None => (Tone::Text, ""),
                     };
                     out.push((
@@ -367,8 +355,8 @@ impl Model {
                 }
                 match rules {
                     Err(why) => {
-                        out.push((Tone::Head, "Allowed devices".to_owned()));
-                        out.push((Tone::Bad, format!("could not read the allow list: {why}")));
+                        out.push((Tone::Head, t(Msg::Allowed).to_owned()));
+                        out.push((Tone::Bad, tf(Msg::AllowListUnread, &[&why])));
                     }
                     Ok(text) => {
                         let rows: Vec<&str> = text
@@ -376,13 +364,9 @@ impl Model {
                             .map(str::trim)
                             .filter(|l| !l.is_empty() && !l.starts_with('#'))
                             .collect();
-                        out.push((Tone::Head, format!("Allowed devices ({})", rows.len())));
+                        out.push((Tone::Head, tf(Msg::AllowedCount, &[&rows.len()])));
                         if rows.is_empty() {
-                            out.push((
-                                Tone::Dim,
-                                "no device is allowed yet (nexa-link allow <id> <service>)"
-                                    .to_owned(),
-                            ));
+                            out.push((Tone::Dim, t(Msg::NoneAllowed).to_owned()));
                         }
                         for line in rows {
                             let row = rule_row(line, now);
@@ -436,22 +420,14 @@ fn unreachable_agent(e: &std::io::Error) -> Agent {
     use std::io::ErrorKind;
     match e.kind() {
         ErrorKind::NotFound | ErrorKind::ConnectionRefused => {
-            Agent::NotRunning("no running 'nexa-link expose' answers for this folder".to_owned())
+            Agent::NotRunning(t(Msg::NoAnswer).to_owned())
         }
-        ErrorKind::PermissionDenied => Agent::Unknown(
-            "this user may not talk to that agent (the device-wide agent needs an administrator)"
-                .to_owned(),
-        ),
-        ErrorKind::Unsupported => {
-            Agent::Unknown("the control channel is not available on this OS yet".to_owned())
-        }
+        ErrorKind::PermissionDenied => Agent::Unknown(t(Msg::NotPermitted).to_owned()),
+        ErrorKind::Unsupported => Agent::Unknown(t(Msg::NoChannelOnOs).to_owned()),
         // 유닉스 소켓 경로의 길이 상한을 넘었다(OS의 오류 글은 "path must be shorter than SUN_LEN" —
         // 사용자가 읽을 글이 아니다). 에이전트도 같은 까닭으로 통로를 열지 못했을 것이다.
-        ErrorKind::InvalidInput => Agent::Unknown(
-            "the settings folder path is too long for the control channel; use a shorter --home"
-                .to_owned(),
-        ),
-        _ => Agent::Unknown(format!("could not reach the agent: {e}")),
+        ErrorKind::InvalidInput => Agent::Unknown(t(Msg::PathTooLong).to_owned()),
+        _ => Agent::Unknown(tf(Msg::CouldNotReach, &[&e])),
     }
 }
 

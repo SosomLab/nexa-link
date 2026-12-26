@@ -10,6 +10,7 @@ use nexa_ctl::geom::{Point, Rect};
 use nexa_ctl::theme::Theme;
 use nexa_ctl::widget::{Invalidations, Widget};
 
+use crate::i18n::{tf, Msg};
 use crate::model::{Action, Row, Tone};
 
 /// 확인을 기다리는 시간의 기본값(ms). 한 번 눌러 둔 채 자리를 비운 버튼이 뒤늦은 한 번 누름으로 동작하지
@@ -361,7 +362,7 @@ pub(crate) fn paint(
     let button_w = px(84.0);
     let mut y = header_h + px(6.0);
     if skip > 0 {
-        let above = format!("... {skip} lines above (scroll up)");
+        let above = tf(Msg::LinesAbove, &[&skip]);
         dc.text(pad, y, full, &above, theme.text_dim);
         y += line_h;
     }
@@ -373,7 +374,7 @@ pub(crate) fn paint(
         let last_slot = y + gap + 2 * line_h > h;
         if last_slot && i + 1 < rows.len() {
             hidden = rows.len() - i;
-            let more = format!("... {hidden} more lines (scroll down)");
+            let more = tf(Msg::LinesBelow, &[&hidden]);
             dc.text(pad, y, full, &more, theme.text_dim);
             break;
         }

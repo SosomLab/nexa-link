@@ -6,6 +6,7 @@
 
 use nexa_tray::{TrayContent, TrayItem};
 
+use crate::i18n::{t, Msg};
 use crate::model::Agent;
 
 /// 메뉴 "창 열기".
@@ -36,19 +37,19 @@ const fn plain(disc: [u8; 3]) -> Look {
 
 /// 상태의 한 줄 요약(툴팁 · 메뉴 머리말)과 아이콘의 모습.
 /// 녹색 = 떠 있다 · 진한 녹색에 불빛 = 세션이 열려 있다 · 회색 = 꺼져 있다 · 주황 = 살펴볼 것이 있다.
-fn summary(agent: &Agent) -> (&'static str, Look) {
+fn summary(agent: &Agent) -> (Msg, Look) {
     match agent {
-        Agent::Loading => ("asking the agent...", plain(GREY)),
-        Agent::NotRunning(_) => ("the agent is not running", plain(GREY)),
-        Agent::Unknown(_) => ("the agent's state is unknown", plain(AMBER)),
+        Agent::Loading => (Msg::TrayAsking, plain(GREY)),
+        Agent::NotRunning(_) => (Msg::TrayNotRunning, plain(GREY)),
+        Agent::Unknown(_) => (Msg::TrayUnknown, plain(AMBER)),
         Agent::Running { status, .. } => {
             if status.sessions.iter().any(|s| s.udp_sending == Some(false)) {
-                ("a UDP session is held", plain(AMBER))
+                (Msg::TrayUdpHeld, plain(AMBER))
             } else if status.sessions.is_empty() {
-                ("the agent is running", plain(GREEN))
+                (Msg::TrayRunning, plain(GREEN))
             } else {
                 (
-                    "a session is open",
+                    Msg::TraySession,
                     Look {
                         disc: DEEP_GREEN,
                         eye: LIT,
@@ -123,6 +124,7 @@ fn icon(side: u32, look: Look) -> Vec<u8> {
 /// 지금 상태로 트레이에 올릴 것.
 pub(crate) fn content(agent: &Agent) -> TrayContent {
     let (state, look) = summary(agent);
+    let state = t(state);
     TrayContent {
         rgba: icon(SIDE, look),
         side: SIDE,
@@ -136,12 +138,12 @@ pub(crate) fn content(agent: &Agent) -> TrayContent {
             TrayItem::Separator,
             TrayItem::Action {
                 id: OPEN,
-                label: "Open window".to_owned(),
+                label: t(Msg::TrayOpen).to_owned(),
                 enabled: true,
             },
             TrayItem::Action {
                 id: QUIT,
-                label: "Quit this window (the agent keeps running)".to_owned(),
+                label: t(Msg::TrayQuit).to_owned(),
                 enabled: true,
             },
         ],
@@ -238,9 +240,9 @@ mod tests {
         let (words, look) = summary(&running(vec![session(Some(true))]));
         assert_eq!(
             (words, look.disc, look.eye),
-            ("a session is open", DEEP_GREEN, LIT)
+            (Msg::TraySession, DEEP_GREEN, LIT)
         );
         let (words, look) = summary(&running(vec![session(Some(true)), session(Some(false))]));
-        assert_eq!((words, look), ("a UDP session is held", plain(AMBER)));
+        assert_eq!((words, look), (Msg::TrayUdpHeld, plain(AMBER)));
     }
 }

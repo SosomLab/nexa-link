@@ -1,0 +1,219 @@
+//! 창의 글 — 영어가 기본이고 한국어를 덧붙인다(사용자 2026-12-27 · 형제 nexa-clip `nclip-core::i18n`과 같은 모양).
+//!
+//! 한 키 = 한 줄 두 언어([`catalog!`])라 빠진 글과 어긋난 글이 한눈에 보인다. 새 글 = 줄 하나.
+//! 언어는 프로세스에 하나다([`set_lang`]) — 창을 띄울 때만 정한다. `--dump` · `--press`는 정하지 않으므로
+//! 언제나 영어로 찍는다(스크립트와 시험이 읽는 글이 OS 언어에 따라 바뀌지 않게).
+//! 에이전트 · OS가 준 글(오류 원문 · 릴레이 상태 낱말 · 서비스 이름)은 옮기지 않는다.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use crate::prefs::LangMode;
+
+/// 글의 언어.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Lang {
+    #[default]
+    En,
+    Ko,
+}
+
+static LANG: AtomicU8 = AtomicU8::new(0);
+
+/// 이 프로세스의 언어를 정한다.
+pub(crate) fn set_lang(lang: Lang) {
+    LANG.store(lang as u8, Ordering::Relaxed);
+}
+
+fn current() -> Lang {
+    if LANG.load(Ordering::Relaxed) == Lang::Ko as u8 {
+        Lang::Ko
+    } else {
+        Lang::En
+    }
+}
+
+/// 설정(`ui.lang`)과 OS의 화면 언어(주 언어 태그 · 모르면 `None`)로 쓸 언어를 정한다.
+pub(crate) fn resolve(mode: LangMode, os: Option<&str>) -> Lang {
+    match mode {
+        LangMode::En => Lang::En,
+        LangMode::Ko => Lang::Ko,
+        LangMode::System if os == Some("ko") => Lang::Ko,
+        LangMode::System => Lang::En,
+    }
+}
+
+macro_rules! catalog {
+    ($($name:ident => $en:literal, $ko:literal;)*) => {
+        /// 화면에 나오는 글의 키.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum Msg { $($name),* }
+
+        impl Msg {
+            #[cfg(test)]
+            const ALL: &'static [Msg] = &[$(Msg::$name),*];
+
+            /// `[영어, 한국어]`.
+            const fn row(self) -> [&'static str; 2] {
+                match self { $(Msg::$name => [$en, $ko]),* }
+            }
+        }
+    };
+}
+
+catalog! {
+    // 버튼.
+    Start => "Start", "시작";
+    Stop => "Stop", "중지";
+    Revoke => "Revoke", "회수";
+    // 시킨 일의 결과.
+    LastAction => "Last action - {}: {}", "마지막 동작 - {}: {}";
+    WhereStatus => "status", "상태";
+    WhereList => "list", "목록";
+    NotReached => "not done; could not reach the agent: {}", "되지 않았습니다. 에이전트에 닿지 못했습니다: {}";
+    NotConfirmed => "could not confirm ({}); check the {} below", "확인하지 못했습니다({}). 아래 {}에서 확인하세요";
+    Refused => "not done; the agent answered: {}", "되지 않았습니다. 에이전트의 답: {}";
+    StartIsNoRequest => "not done; starting is not a request to a running agent", "되지 않았습니다. 시작은 떠 있는 에이전트에 보내는 요청이 아닙니다";
+    Stopping => "the agent is stopping", "에이전트를 끝내는 중입니다";
+    PartlyRevoked => "only partly done (revoked {} for {}); then: {}", "일부만 됐습니다(회수: {} · 기기 {}). 그 뒤: {}";
+    Revoked => "revoked {} for {}", "회수했습니다: {} · 기기 {}";
+    RevokedAll => "revoked everything for {}", "기기 {}의 허용을 모두 회수했습니다";
+    NothingToRevoke => "nothing to revoke for {} (it was already gone)", "기기 {}에서 회수할 것이 없습니다(이미 없습니다)";
+    StartIsService => "not done; this is the installed service - start it with the system's service tools", "되지 않았습니다. 설치된 서비스입니다 - OS의 서비스 도구로 시작하세요";
+    StartUnderWay => "not done; a start is already under way - see the status below", "되지 않았습니다. 이미 시작하는 중입니다 - 아래 상태를 보세요";
+    CouldNotRun => "not done; could not run {}: {}", "되지 않았습니다. {}을(를) 실행하지 못했습니다: {}";
+    EndedRightAway => "not done; the agent ended right away ({}) - run 'nexa-link expose' in a terminal to see why", "되지 않았습니다. 에이전트가 곧바로 끝났습니다({}) - 터미널에서 'nexa-link expose'를 실행해 까닭을 보세요";
+    NowRunning => "the agent is running ({})", "에이전트가 실행 중입니다({})";
+    StartedNoAnswer => "started {}, but it has not answered yet; check the status below", "{}을(를) 띄웠지만 아직 답이 없습니다. 아래 상태를 확인하세요";
+    // 상태 화면.
+    Agent => "Agent", "에이전트";
+    Folder => "folder  {}", "폴더  {}";
+    Asking => "asking the agent...", "에이전트에 묻는 중...";
+    CannotTell => "cannot tell whether it is running", "실행 중인지 알 수 없습니다";
+    NotRunning => "not running", "꺼져 있음";
+    StartHint => "Start runs 'nexa-link expose' for this folder", "시작은 이 폴더로 'nexa-link expose'를 띄웁니다";
+    Running => "running  {}", "실행 중  {}";
+    Id => "id  {}", "ID  {}";
+    Version => "version  {}", "버전  {}";
+    Relays => "Relays ({})", "릴레이 ({})";
+    NoRelay => "none set (peers need this device's address)", "설정 없음(상대가 이 기기의 주소를 알아야 합니다)";
+    Sessions => "Sessions ({})", "세션 ({})";
+    NoOne => "no one is connected", "연결된 기기가 없습니다";
+    UdpSending => "  sending", "  보내는 중";
+    UdpHeld => "  held (udp.direct_guard)", "  막힘 (udp.direct_guard)";
+    Allowed => "Allowed devices", "허용된 기기";
+    AllowedCount => "Allowed devices ({})", "허용된 기기 ({})";
+    AllowListUnread => "could not read the allow list: {}", "허용 목록을 읽지 못했습니다: {}";
+    NoneAllowed => "no device is allowed yet (nexa-link allow <id> <service>)", "아직 허용된 기기가 없습니다(nexa-link allow <id> <service>)";
+    Expired => "expired", "만료됨";
+    TimeLeft => "{} left", "{} 남음";
+    MoreNotShown => "... {} more lines are not shown", "... {}줄은 보이지 않습니다";
+    LinesAbove => "... {} lines above (scroll up)", "... 위로 {}줄 (위로 스크롤)";
+    LinesBelow => "... {} more lines (scroll down)", "... 아래로 {}줄 (아래로 스크롤)";
+    // 에이전트에 닿지 못한 까닭.
+    Unreadable => "the agent answered in a way this window cannot read: {}", "에이전트의 답을 이 창이 읽지 못했습니다: {}";
+    NoAnswer => "no running 'nexa-link expose' answers for this folder", "이 폴더로 떠 있는 'nexa-link expose'가 없습니다";
+    NotPermitted => "this user may not talk to that agent (the device-wide agent needs an administrator)", "이 사용자는 그 에이전트와 통신할 수 없습니다(기기 공용 에이전트는 관리자 권한이 필요합니다)";
+    NoChannelOnOs => "the control channel is not available on this OS yet", "이 OS에서는 아직 제어 통로를 쓸 수 없습니다";
+    PathTooLong => "the settings folder path is too long for the control channel; use a shorter --home", "설정 폴더 경로가 제어 통로에 쓰기에 너무 깁니다. 더 짧은 --home을 쓰세요";
+    CouldNotReach => "could not reach the agent: {}", "에이전트에 닿지 못했습니다: {}";
+    // 트레이.
+    TrayAsking => "asking the agent...", "에이전트에 묻는 중...";
+    TrayNotRunning => "the agent is not running", "에이전트가 꺼져 있습니다";
+    TrayUnknown => "the agent's state is unknown", "에이전트의 상태를 알 수 없습니다";
+    TrayRunning => "the agent is running", "에이전트가 실행 중입니다";
+    TraySession => "a session is open", "세션이 열려 있습니다";
+    TrayUdpHeld => "a UDP session is held", "UDP 세션이 막혀 있습니다";
+    TrayOpen => "Open window", "창 열기";
+    TrayQuit => "Quit this window (the agent keeps running)", "이 창 끝내기(에이전트는 계속 실행됩니다)";
+}
+
+/// 정해 둔 언어의 글(한국어가 비어 있으면 영어).
+pub(crate) fn t(msg: Msg) -> &'static str {
+    tr(current(), msg)
+}
+
+fn tr(lang: Lang, msg: Msg) -> &'static str {
+    let row = msg.row();
+    match lang {
+        Lang::Ko if !row[1].is_empty() => row[1],
+        _ => row[0],
+    }
+}
+
+/// `{}` 자리에 인자를 차례로 넣은 글.
+pub(crate) fn tf(msg: Msg, args: &[&dyn std::fmt::Display]) -> String {
+    fill(t(msg), args)
+}
+
+fn fill(pattern: &str, args: &[&dyn std::fmt::Display]) -> String {
+    let mut out = String::with_capacity(pattern.len() + 16);
+    let mut parts = pattern.split("{}");
+    let mut args = args.iter();
+    if let Some(first) = parts.next() {
+        out.push_str(first);
+    }
+    for part in parts {
+        // 인자가 모자라면 자리를 그대로 둔다(시험이 자리 수를 맞춘다).
+        match args.next() {
+            Some(arg) => out.push_str(&arg.to_string()),
+            None => out.push_str("{}"),
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_line_has_both_languages_with_the_same_number_of_slots() {
+        for msg in Msg::ALL {
+            let [en, ko] = msg.row();
+            assert!(!en.is_empty() && !ko.is_empty(), "{msg:?}");
+            assert_eq!(
+                en.matches("{}").count(),
+                ko.matches("{}").count(),
+                "{msg:?}"
+            );
+            // 앞의 빈칸(줄 안의 자리 맞춤)도 같아야 한다.
+            assert_eq!(
+                en.len() - en.trim_start().len(),
+                ko.len() - ko.trim_start().len(),
+                "{msg:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn slots_are_filled_in_order_and_a_missing_one_is_left() {
+        assert_eq!(fill("a {} b {}", &[&1, &"x"]), "a 1 b x");
+        assert_eq!(fill("a {} b {}", &[&1]), "a 1 b {}");
+        assert_eq!(fill("none", &[&1]), "none");
+    }
+
+    #[test]
+    fn the_language_follows_the_setting_and_then_the_os() {
+        assert_eq!(resolve(LangMode::System, Some("ko")), Lang::Ko);
+        assert_eq!(resolve(LangMode::System, Some("ja")), Lang::En);
+        assert_eq!(resolve(LangMode::System, None), Lang::En);
+        assert_eq!(resolve(LangMode::En, Some("ko")), Lang::En);
+        assert_eq!(resolve(LangMode::Ko, None), Lang::Ko);
+        assert_eq!(tr(Lang::Ko, Msg::Stop), "중지");
+        assert_eq!(tr(Lang::En, Msg::Stop), "Stop");
+    }
+
+    /// 시험은 언어를 바꾸지 않는다 — 전역이라 다른 시험(영어 글을 대조한다)이 흔들린다.
+    #[test]
+    fn nothing_but_the_window_sets_the_language() {
+        for (name, source) in [
+            ("model.rs", include_str!("model.rs")),
+            ("view.rs", include_str!("view.rs")),
+            ("tray.rs", include_str!("tray.rs")),
+            ("main.rs", include_str!("main.rs")),
+        ] {
+            assert!(!source.contains("set_lang("), "{name} sets the language");
+        }
+    }
+}

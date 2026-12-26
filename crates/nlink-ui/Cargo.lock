@@ -678,6 +678,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-sys"
+version = "0.1.0"
+
+[[package]]
 name = "nexa-tray"
 version = "0.1.0"
 
@@ -701,6 +705,7 @@ dependencies = [
  "nexa-ctl",
  "nexa-font",
  "nexa-gfx",
+ "nexa-sys",
  "nexa-tray",
  "nlink-core",
  "nlink-plat",
