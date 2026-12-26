@@ -1,7 +1,7 @@
 //! 트레이 아이콘에 올릴 것(그림 · 툴팁 · 메뉴)을 만든다. OS 호출은 형제 `nexa-ui`의 `nexa-tray`가 한다(DR-25) —
 //! 여기는 "무엇을 보일까"만 정하므로 창 없이 시험할 수 있다.
 //!
-//! 트레이는 보기만 한다: 상태를 색으로 보이고, 창을 다시 열고, 창 프로그램을 끝낸다. 에이전트를 끝내거나 허용을
+//! 트레이는 보기만 한다: 상태를 아이콘의 색으로 보이고, 창을 다시 열고, 창 프로그램을 끝낸다. 에이전트를 끝내거나 허용을
 //! 거두는 일은 창 안의 버튼(= 명령줄에도 있는 것)에만 있다 — 메뉴에서 한 번 눌러 되돌릴 수 없는 일이 일어나지 않게.
 
 use nexa_tray::{TrayContent, TrayItem};
@@ -16,29 +16,105 @@ pub(crate) const QUIT: u32 = 2;
 /// 아이콘 한 변(픽셀).
 const SIDE: u32 = 32;
 
-/// 상태의 한 줄 요약(툴팁 · 메뉴 머리말)과 점의 색(RGB).
-fn summary(agent: &Agent) -> (&'static str, [u8; 3]) {
+/// 아이콘의 배경색(RGB)과 마디 가운데의 색 — 상태가 곧 색이다(사용자 확정 2026-12-27의 시안 B2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Look {
+    disc: [u8; 3],
+    /// 마디 가운데의 점. 세션이 열려 있으면 밝은 불빛, 아니면 배경색(뚫린 고리로 보인다).
+    eye: [u8; 3],
+}
+
+const GREEN: [u8; 3] = [34, 197, 94];
+const DEEP_GREEN: [u8; 3] = [22, 163, 74];
+const LIT: [u8; 3] = [187, 247, 208];
+const GREY: [u8; 3] = [139, 139, 147];
+const AMBER: [u8; 3] = [245, 158, 11];
+
+const fn plain(disc: [u8; 3]) -> Look {
+    Look { disc, eye: disc }
+}
+
+/// 상태의 한 줄 요약(툴팁 · 메뉴 머리말)과 아이콘의 모습.
+/// 녹색 = 떠 있다 · 진한 녹색에 불빛 = 세션이 열려 있다 · 회색 = 꺼져 있다 · 주황 = 살펴볼 것이 있다.
+fn summary(agent: &Agent) -> (&'static str, Look) {
     match agent {
-        Agent::Loading => ("asking the agent...", [140, 140, 140]),
-        Agent::NotRunning(_) => ("the agent is not running", [140, 140, 140]),
-        Agent::Unknown(_) => ("the agent's state is unknown", [224, 168, 0]),
-        Agent::Running { .. } => ("the agent is running", [46, 184, 92]),
+        Agent::Loading => ("asking the agent...", plain(GREY)),
+        Agent::NotRunning(_) => ("the agent is not running", plain(GREY)),
+        Agent::Unknown(_) => ("the agent's state is unknown", plain(AMBER)),
+        Agent::Running { status, .. } => {
+            if status.sessions.iter().any(|s| s.udp_sending == Some(false)) {
+                ("a UDP session is held", plain(AMBER))
+            } else if status.sessions.is_empty() {
+                ("the agent is running", plain(GREEN))
+            } else {
+                (
+                    "a session is open",
+                    Look {
+                        disc: DEEP_GREEN,
+                        eye: LIT,
+                    },
+                )
+            }
+        }
     }
 }
 
-/// 색을 채운 둥근 점 하나(가장자리는 알파로 부드럽게). RGBA · straight alpha.
-fn dot(side: u32, rgb: [u8; 3]) -> Vec<u8> {
+/// 그림의 좌표계 한 변 — 아래 좌표는 이 크기의 판에 그린 것이고, 실제 크기로 줄여 그린다.
+const GRID: f64 = 64.0;
+/// N의 획: 왼 기둥 · 사선 · 오른 기둥. 사선의 두 끝이 마디(두 기기)다 — N이 둘을 잇는다.
+const STROKES: [[(f64, f64); 2]; 3] = [
+    [(20.0, 47.0), (20.0, 19.0)],
+    [(20.0, 19.0), (44.0, 45.0)],
+    [(44.0, 45.0), (44.0, 17.0)],
+];
+const NODES: [(f64, f64); 2] = [(20.0, 19.0), (44.0, 45.0)];
+const STROKE_HALF: f64 = 3.5;
+const NODE_RADIUS: f64 = 8.5;
+const EYE_RADIUS: f64 = 3.6;
+
+/// 점에서 선분까지의 거리.
+fn to_segment(p: (f64, f64), [a, b]: [(f64, f64); 2]) -> f64 {
+    let (vx, vy) = (b.0 - a.0, b.1 - a.1);
+    let t = (((p.0 - a.0) * vx + (p.1 - a.1) * vy) / (vx * vx + vy * vy)).clamp(0.0, 1.0);
+    (p.0 - a.0 - t * vx).hypot(p.1 - a.1 - t * vy)
+}
+
+fn mix(under: [f64; 3], over: [u8; 3], cover: f64) -> [f64; 3] {
+    [0, 1, 2].map(|i| under[i] + (f64::from(over[i]) - under[i]) * cover)
+}
+
+/// 아이콘: 판을 가득 채운 원 위에 흰 N, 사선의 두 끝에 마디(가장자리는 알파로 부드럽게). RGBA · straight alpha.
+fn icon(side: u32, look: Look) -> Vec<u8> {
     let mut out = Vec::with_capacity((side * side * 4) as usize);
-    let center = f64::from(side) / 2.0;
-    let radius = center - 2.0;
+    let unit = GRID / f64::from(side);
+    // 안쪽으로 `inside`만큼 들어온 곳의 덮임 — 가장자리 한 픽셀에 걸쳐 0 → 1.
+    let cover = |inside: f64| (inside / unit + 0.5).clamp(0.0, 1.0);
+    let near = |p: (f64, f64), to: (f64, f64)| (p.0 - to.0).hypot(p.1 - to.1);
     for y in 0..side {
         for x in 0..side {
-            let (dx, dy) = (f64::from(x) + 0.5 - center, f64::from(y) + 0.5 - center);
-            // 가장자리 한 픽셀에 걸쳐 1 → 0으로 옅어진다.
-            let cover = (radius + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+            let p = ((f64::from(x) + 0.5) * unit, (f64::from(y) + 0.5) * unit);
+            let stroke = STROKES
+                .iter()
+                .map(|s| STROKE_HALF - to_segment(p, *s))
+                .fold(f64::MIN, f64::max);
+            let node = NODES
+                .iter()
+                .map(|n| NODE_RADIUS - near(p, *n))
+                .fold(f64::MIN, f64::max);
+            let eye = NODES
+                .iter()
+                .map(|n| EYE_RADIUS - near(p, *n))
+                .fold(f64::MIN, f64::max);
+            let mut rgb = look.disc.map(f64::from);
+            rgb = mix(rgb, [255, 255, 255], cover(stroke.max(node)));
+            rgb = mix(rgb, look.eye, cover(eye));
+            let alpha = cover(GRID / 2.0 - near(p, (GRID / 2.0, GRID / 2.0)));
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let alpha = (cover * 255.0).round() as u8;
-            out.extend_from_slice(&[rgb[0], rgb[1], rgb[2], alpha]);
+            out.extend(
+                rgb.iter()
+                    .chain([&(alpha * 255.0)])
+                    .map(|v| v.round() as u8),
+            );
         }
     }
     out
@@ -46,9 +122,9 @@ fn dot(side: u32, rgb: [u8; 3]) -> Vec<u8> {
 
 /// 지금 상태로 트레이에 올릴 것.
 pub(crate) fn content(agent: &Agent) -> TrayContent {
-    let (state, rgb) = summary(agent);
+    let (state, look) = summary(agent);
     TrayContent {
-        rgba: dot(SIDE, rgb),
+        rgba: icon(SIDE, look),
         side: SIDE,
         tooltip: format!("{} - {state}", crate::view::TITLE),
         items: vec![
@@ -110,11 +186,61 @@ mod tests {
     }
 
     #[test]
-    fn the_dot_is_a_full_picture_with_clear_corners_and_a_solid_middle() {
-        let px = dot(SIDE, [1, 2, 3]);
+    fn the_icon_is_a_full_disc_with_a_white_n_and_two_nodes() {
+        let look = plain([1, 2, 3]);
+        let px = icon(SIDE, look);
         assert_eq!(px.len(), (SIDE * SIDE * 4) as usize);
         assert_eq!(px[3], 0, "the corner is transparent");
-        let mid = ((SIDE / 2) * SIDE + SIDE / 2) as usize * 4;
-        assert_eq!(&px[mid..mid + 4], &[1, 2, 3, 255]);
+        let at = |gx: f64, gy: f64| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let (x, y) = (
+                (gx / GRID * f64::from(SIDE)) as u32,
+                (gy / GRID * f64::from(SIDE)) as u32,
+            );
+            let i = ((y * SIDE + x) * 4) as usize;
+            [px[i], px[i + 1], px[i + 2], px[i + 3]]
+        };
+        // 원은 판을 가득 채운다(가장자리 가운데가 불투명하다).
+        assert_eq!(at(32.0, 2.0), [1, 2, 3, 255]);
+        // 기둥과 사선은 희다 · 마디 가운데는 배경색(뚫린 고리).
+        assert_eq!(at(20.0, 34.0), [255, 255, 255, 255]);
+        assert_eq!(at(32.5, 32.5), [255, 255, 255, 255]);
+        assert_eq!(at(20.5, 19.5), [1, 2, 3, 255]);
+        assert_eq!(at(20.5, 26.0), [255, 255, 255, 255]);
+        // N의 빈 곳은 배경색이다.
+        assert_eq!(at(34.0, 20.0), [1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn an_open_session_lights_the_nodes_and_a_held_udp_session_turns_it_amber() {
+        use nlink_core::control::{SessionInfo, Status};
+        use nlink_core::id::PeerId;
+        use nlink_core::service::Service;
+        use nlink_core::wire::Kind;
+        let running = |sessions: Vec<SessionInfo>| Agent::Running {
+            status: Status {
+                id: PeerId::from_bytes([7; 32]),
+                uptime_secs: 1,
+                version: String::new(),
+                relays: Vec::new(),
+                sessions,
+            },
+            rules: Ok(String::new()),
+        };
+        let session = |udp_sending| SessionInfo {
+            peer: PeerId::from_bytes([7; 32]),
+            service: Service::Rdp,
+            kind: Kind::Datagram,
+            age_secs: 1,
+            udp_sending,
+        };
+        assert_eq!(summary(&running(vec![])).1, plain(GREEN));
+        let (words, look) = summary(&running(vec![session(Some(true))]));
+        assert_eq!(
+            (words, look.disc, look.eye),
+            ("a session is open", DEEP_GREEN, LIT)
+        );
+        let (words, look) = summary(&running(vec![session(Some(true)), session(Some(false))]));
+        assert_eq!((words, look), ("a UDP session is held", plain(AMBER)));
     }
 }
