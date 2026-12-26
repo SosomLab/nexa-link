@@ -146,6 +146,8 @@ max_burst_bytes = 262144
 
 ### 3-7. 서비스로 돌리기(Linux systemd 예 — 기동 확인 12-27)
 
+그대로 쓸 파일(설정 본보기 · 서비스 정의 · 점검 스크립트)과 운영자용 영어 안내는 [packaging/relay](../packaging/relay/README.md)에 있다(12-27 · DR-29). 실행 파일 자리는 거기서는 `/opt/iroh-relay`다. 이 문서는 그 근거를 적는다.
+
 아래 예에 제한을 더한 것으로 실제 서버에서 기동을 확인했다. 더한 것 = `CapabilityBoundingSet` · `NoNewPrivileges` · `ProtectSystem=strict` · `ProtectHome` · `PrivateTmp` · `StateDirectoryMode=0700` · `MemoryMax`. `KillSignal=SIGINT`의 종료 동작은 아직 보지 못했다.
 
 ```ini
