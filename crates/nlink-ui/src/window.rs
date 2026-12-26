@@ -449,6 +449,7 @@ fn refresher(home: PathBuf, proxy: EventLoopProxy<Msg>, epoch: Epoch) {
 /// (시험용 — 한 장도 못 그리면 실패).
 pub(crate) fn run(
     home: PathBuf,
+    prefs: &crate::prefs::Prefs,
     frames: Option<u32>,
     hold: Duration,
     want_tray: bool,
@@ -481,7 +482,7 @@ pub(crate) fn run(
         rows: compose(&model, None),
         model,
         notice: None,
-        controls: view::Controls::default(),
+        controls: view::Controls::with_confirm_ms(prefs.confirm_ms),
         cursor: (0, 0),
         scroll: view::Scroll::default(),
         frames_left: frames,

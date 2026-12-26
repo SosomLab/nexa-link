@@ -41,6 +41,8 @@ nexa-ctl = { path = "../../../nexa-ui/crates/nexa-ctl" }
 nexa-font = { path = "../../../nexa-ui/crates/nexa-font" }
 # 트레이 아이콘(DR-25) — OS 호출은 nexa-ui가 한다(의존 0 · Windows · macOS · 그 밖은 없음).
 nexa-tray = { path = "../../../nexa-ui/crates/nexa-tray" }
+# 창의 설정 파일(`ui.conf`)의 형식과 원자적 저장 — nexa-ui의 설정 표준(의존 0).
+nexa-conf = { path = "../../../nexa-ui/crates/nexa-conf" }
 # 창 · 입력(winit) + CPU 픽셀 제출(softbuffer) — nexa-ui에는 창 층이 없어 소비하는 앱이 직접 쓴다
 # (형제 nexa-clip · nexa-beep와 같은 판 · Linux는 런타임 dlopen이라 시스템 라이브러리를 링크하지 않는다).
 winit = { version = "0.30", features = ["wayland-dlopen"] }

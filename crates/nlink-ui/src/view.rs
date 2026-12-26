@@ -15,7 +15,7 @@ use crate::model::{Action, Row, Tone};
 /// 확인을 기다리는 시간의 기본값(ms). 한 번 눌러 둔 채 자리를 비운 버튼이 뒤늦은 한 번 누름으로 동작하지
 /// 않게 한다 — 기다리는 동안 버튼은 차오르는 게이지를 보이고(nexa-ctl의 타임아웃 버튼), 다 되면 처음으로
 /// 돌아간다(사용자 2026-12-27: 10초는 길다 · 3000ms · 글에 물음표를 붙이지 않는다).
-pub(crate) const CONFIRM_MS_DEFAULT: u64 = 3000;
+pub(crate) use crate::prefs::CONFIRM_MS_DEFAULT;
 
 /// 버튼이 다른 줄로 옮겨진 직후 누름을 받지 않는 시간. 줄은 2초마다 바뀔 수 있다(세션이 붙고 떨어짐 · 결과 줄)
 /// — 누르려던 자리에 방금 다른 버튼이 와 있을 수 있다.
@@ -146,10 +146,12 @@ impl Controls {
         self.confirm_ms.unwrap_or(CONFIRM_MS_DEFAULT)
     }
 
-    /// 확인을 기다리는 시간을 정한다(설정에서 · 지금 기다리는 버튼에는 다음부터).
-    #[allow(dead_code)] // 설정 화면이 붙으면 쓴다.
-    pub(crate) fn set_confirm_ms(&mut self, ms: u64) {
-        self.confirm_ms = Some(ms);
+    /// 확인을 기다리는 시간을 받아 만든다(창의 설정 `ui.confirm_ms`).
+    pub(crate) fn with_confirm_ms(ms: u64) -> Self {
+        Self {
+            confirm_ms: Some(ms),
+            ..Self::default()
+        }
     }
 
     /// 확인을 기다리는 버튼이 있는가 — 있으면 창이 게이지를 움직이려고 자주 깨어난다.

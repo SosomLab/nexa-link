@@ -652,6 +652,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-conf"
+version = "0.1.0"
+
+[[package]]
 name = "nexa-ctl"
 version = "0.1.0"
 dependencies = [
@@ -693,6 +697,7 @@ dependencies = [
 name = "nlink-ui"
 version = "0.1.0"
 dependencies = [
+ "nexa-conf",
  "nexa-ctl",
  "nexa-font",
  "nexa-gfx",

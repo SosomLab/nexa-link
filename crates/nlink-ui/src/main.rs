@@ -13,6 +13,9 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod model;
+// 테마 · 언어 고르기와 저장은 설정 화면이 붙을 때 쓴다 — 지금은 확인 대기 시간만 읽는다.
+#[allow(dead_code)]
+mod prefs;
 mod tray;
 mod view;
 mod window;
@@ -112,6 +115,16 @@ fn home_dir(args: &Args) -> Result<PathBuf, String> {
     home::resolve_home(args.home.as_deref(), env, portable, platform::OS_KIND).ok_or_else(|| {
         "cannot find a settings folder; pass --home <dir> or set NLINK_HOME".to_owned()
     })
+}
+
+/// 창의 설정 파일 자리 — 보는 설정 폴더 안. 기기 공용 폴더(`--system`)는 일반 사용자가 쓸 수 없으므로
+/// 그때는 이 사용자의 폴더에 둔다(없으면 설정 없이 기본값으로 뜬다).
+fn prefs_path(args: &Args, home: &Path) -> Option<PathBuf> {
+    if !args.system {
+        return Some(home.join(prefs::FILE));
+    }
+    let env = |name: &str| std::env::var(name).ok();
+    home::resolve_home(None, env, None, platform::OS_KIND).map(|dir| dir.join(prefs::FILE))
 }
 
 /// 제어 통로에 물어 상태를 만든다.
@@ -282,8 +295,12 @@ fn main() -> ExitCode {
         Seat::Unknown => None,
     };
     let note = home.join(ERROR_NOTE);
+    let prefs = prefs_path(&args, &home)
+        .map(|path| prefs::Prefs::load(&path))
+        .unwrap_or_default();
     match window::run(
         home,
+        &prefs,
         args.frames,
         std::time::Duration::from_secs(args.hold_secs),
         !args.no_tray,
@@ -359,6 +376,18 @@ mod tests {
                 path.display()
             );
         }
+    }
+
+    #[test]
+    fn the_window_settings_sit_in_the_folder_it_watches_unless_that_is_the_shared_one() {
+        let mine = parse(&["--home", "x"]).expect("args");
+        assert_eq!(
+            prefs_path(&mine, Path::new("x")),
+            Some(Path::new("x").join(prefs::FILE))
+        );
+        let shared = parse(&["--system"]).expect("args");
+        let path = prefs_path(&shared, Path::new("shared"));
+        assert!(path.is_none_or(|p| !p.starts_with("shared")));
     }
 
     #[test]
