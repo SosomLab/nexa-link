@@ -293,9 +293,22 @@ fn bind_listeners(
     Ok((listeners, port))
 }
 
+/// `connect.reconnect_max_secs`가 0(다시 잇지 않음)일 때 링크가 쓰는 상한(초) — 링크는 거둘 때까지 이어
+/// 두는 것이라 다시 잇기를 끌 수 없다. 꺼진 상대를 1초마다 찾으면 릴레이에 짐이 되므로 기본값과 같게 둔다.
+const RETRY_CAP_WHEN_OFF: u64 = 30;
+
+/// 다시 잇기 사이 기다림의 상한(초).
+fn retry_cap(setting: u64) -> u64 {
+    if setting == 0 {
+        RETRY_CAP_WHEN_OFF
+    } else {
+        setting
+    }
+}
+
 /// 다음 기다림(초) — 두 배씩, 상한까지.
-fn next_wait(wait: u64, max: u64) -> u64 {
-    wait.saturating_mul(2).min(max.max(1))
+fn next_wait(wait: u64, cap: u64) -> u64 {
+    wait.saturating_mul(2).min(cap.max(1))
 }
 
 impl<T> Links<T>
@@ -542,7 +555,10 @@ where
             }),
         });
         let who = format!("link {} {service}", peer.short());
+        let cap = retry_cap(setup.retry_max_secs);
         let mut wait = 1;
+        // 같은 까닭은 한 번만 적는다 — 꺼져 있는 상대를 며칠씩 찾는 링크가 로그를 채우지 않게.
+        let mut said = String::new();
         loop {
             let dialed = dial_sharing(
                 &*setup.transport,
@@ -559,6 +575,7 @@ where
                     slot.answer.store(ANSWER_OK, Ordering::Relaxed);
                     slot.set(Some(Arc::clone(&conn)));
                     eprintln!("{who} connected");
+                    said.clear();
                     let started = tokio::time::Instant::now();
                     let end =
                         forward(Arc::clone(&conn), Arc::clone(&listeners), Arc::clone(&cfg)).await;
@@ -570,7 +587,7 @@ where
                         return;
                     }
                     // 한동안 이어져 있었으면 기다림을 처음으로 되돌린다.
-                    if started.elapsed() >= Duration::from_secs(setup.retry_max_secs.max(1)) {
+                    if started.elapsed() >= Duration::from_secs(cap) {
                         wait = 1;
                     }
                     describe(&end)
@@ -578,9 +595,12 @@ where
                 Err(e) => e.to_string(),
             };
             slot.retrying.store(true, Ordering::Relaxed);
-            eprintln!("{who} not connected: {why}; next try in {wait}s");
+            if why != said {
+                eprintln!("{who} not connected: {why}; trying again (every {cap}s at most)");
+                said = why;
+            }
             tokio::time::sleep(Duration::from_secs(wait)).await;
-            wait = next_wait(wait, setup.retry_max_secs);
+            wait = next_wait(wait, cap);
         }
     }
 }
@@ -599,8 +619,9 @@ mod tests {
         assert_eq!(next_wait(1, 30), 2);
         assert_eq!(next_wait(16, 30), 30);
         assert_eq!(next_wait(30, 30), 30);
-        // 상한 0(다시 잇지 않는 설정)이어도 링크는 1초마다 다시 해 본다.
-        assert_eq!(next_wait(1, 0), 1);
+        // 다시 잇기를 끈 설정(0)이어도 링크는 다시 잇는다 — 기본 상한으로.
+        assert_eq!(retry_cap(0), RETRY_CAP_WHEN_OFF);
+        assert_eq!(retry_cap(5), 5);
     }
 
     #[test]
