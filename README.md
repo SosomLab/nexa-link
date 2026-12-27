@@ -187,7 +187,7 @@ If a default local port is busy, `connect` moves to the next free one and says s
 | `connect <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...` | Bring a peer's service to a local loopback port. With `rdp`, `--rdp-file <path>` also writes a `.rdp` file that opens that port (address only; a file you edited is never overwritten). |
 | `proxy <peer-id> <service> [--addr <ip:port>]...` | Carry a service over stdin/stdout (SSH `ProxyCommand`). |
 | `ssh-config <peer-id> [<service>] [--name <alias>] [--addr <ip:port>]...` | Print a `~/.ssh/config` block. |
-| `link <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...` | Ask the running `expose` of this home to bring a peer's service to a local loopback port and keep it connected (it reconnects by itself). Unlike `connect` it needs no second program and shares the agent's relay seat, so incoming connections keep working. Links last until `unlink` or until the agent stops. Prints `link <peer-id> <service> 127.0.0.1:<port> <state>`. |
+| `link <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...` | Ask the running `expose` of this home to bring a peer's service to a local loopback port and keep it connected (it reconnects by itself). Unlike `connect` it needs no second program and shares the agent's relay seat, so incoming connections keep working. Links last until `unlink`: they are kept in `links.conf` in the settings folder and come back on the same port when the agent starts again. Prints `link <peer-id> <service> 127.0.0.1:<port> <state>`. |
 | `unlink <peer-id> [<service>]` | Remove a link (all links to that peer when no service is given); its local port closes. |
 | `verify <peer-id>` | Print a safety number for this device and that peer. If both sides read the same number (twelve groups of five digits), the IDs were not swapped on the way. |
 | `status` | Ask the running `expose` of this home for its device ID, uptime, program version, relay connection state, open sessions and links |
@@ -213,7 +213,7 @@ The allow list is re-read on every request, so `allow` and `revoke` take effect 
 
 ## Settings
 
-Settings live in `settings.conf` in the settings folder (macOS `~/Library/Application Support/nexa-link`, Linux `$XDG_CONFIG_HOME/nexa-link` or `~/.config/nexa-link`, Windows `%APPDATA%\nexa-link`), next to `identity.key` and `allow.conf`. Run `nexa-link config` for the full list. A few keys:
+Settings live in `settings.conf` in the settings folder (macOS `~/Library/Application Support/nexa-link`, Linux `$XDG_CONFIG_HOME/nexa-link` or `~/.config/nexa-link`, Windows `%APPDATA%\nexa-link`), next to `identity.key` and `allow.conf` (and `links.conf` once you use `link`). Run `nexa-link config` for the full list. A few keys:
 
 | Key | Default | Meaning |
 | --- | --- | --- |

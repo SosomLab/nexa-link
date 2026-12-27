@@ -1059,7 +1059,9 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
             port_tries: settings.port_tries,
             retry_max_secs: settings.reconnect_max_secs,
             audit: Arc::clone(&audit),
+            home: home_dir.to_path_buf(),
         });
+        links.restore();
         let linked = Arc::clone(&links);
         let opened =
             platform::control_serve(&lock, home_dir, control::MAX_REQUEST_LEN, move |line| {

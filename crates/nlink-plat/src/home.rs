@@ -19,6 +19,8 @@ const IDENTITY_FILE: &str = "identity.key";
 pub const SETTINGS_FILE: &str = "settings.conf";
 /// 허용 목록 파일 이름(한 줄 = `allow <기기 ID> <서비스,서비스>`).
 const ALLOW_FILE: &str = "allow.conf";
+/// 에이전트가 맡은 나가는 접속 목록 파일 이름(한 줄 = `link <기기 ID> <서비스> <로컬 포트> [<주소>...]`).
+const LINKS_FILE: &str = "links.conf";
 
 /// 사용자 설정 폴더 규칙이 갈리는 OS 갈래.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,14 +154,35 @@ pub fn load_acl(home: &Path) -> io::Result<AccessList> {
 /// 설정 파일을 통째로 바꿔 쓴다(`config --set`) — 허용 목록과 같은 방식: 본인만 읽는 임시 파일에 다 쓴 뒤
 /// 이름을 바꾼다(쓰다 죽어도 앞의 파일이 남는다).
 pub fn save_settings_text(home: &Path, text: &str) -> io::Result<()> {
+    save_private_text(home, SETTINGS_FILE, text)
+}
+
+/// 링크 목록 파일의 글을 읽는다. 없으면 빈 글. 남이 쓸 수 있는 파일은 읽지 않는다 — 그 파일은 "이 PC가
+/// 누구에게 붙고 어느 로컬 포트를 여는가"를 정한다.
+pub fn load_links_text(home: &Path) -> io::Result<String> {
+    platform::check_guarded(&home.join(LINKS_FILE), platform::Guard::Ours)?;
+    match fs::read_to_string(home.join(LINKS_FILE)) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// 링크 목록 파일을 통째로 바꿔 쓴다(쓰는 쪽은 떠 있는 에이전트 하나뿐이다 — 에이전트 잠금).
+pub fn save_links_text(home: &Path, text: &str) -> io::Result<()> {
+    save_private_text(home, LINKS_FILE, text)
+}
+
+/// 홈 폴더의 글 파일 하나를 통째로 바꿔 쓴다 — 본인만 읽는 임시 파일에 다 쓴 뒤 이름을 바꾼다.
+fn save_private_text(home: &Path, name: &str, text: &str) -> io::Result<()> {
     platform::create_private_dir(home)?;
-    let tmp = home.join(format!("{SETTINGS_FILE}.tmp-{}", std::process::id()));
+    let tmp = home.join(format!("{name}.tmp-{}", std::process::id()));
     let _ = fs::remove_file(&tmp);
     let written = (|| {
         let mut file = platform::create_private_file(&tmp)?;
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
-        fs::rename(&tmp, home.join(SETTINGS_FILE))
+        fs::rename(&tmp, home.join(name))
     })();
     if written.is_err() {
         let _ = fs::remove_file(&tmp);

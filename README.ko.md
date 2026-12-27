@@ -187,7 +187,7 @@ PC 두 대: **A**에 서비스(예: SSH 서버)가 있고 **B**가 A에 접속�
 | `connect <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...` | 상대의 서비스를 이 PC의 loopback 포트로 가져옵니다. `rdp`일 때 `--rdp-file <경로>`를 주면 그 포트를 여는 `.rdp` 파일도 쓴다(주소만 · 사용자가 손본 파일은 덮어쓰지 않는다). |
 | `proxy <peer-id> <service> [--addr <ip:port>]...` | 서비스를 표준 입출력으로 나릅니다(SSH `ProxyCommand`). |
 | `ssh-config <peer-id> [<service>] [--name <alias>] [--addr <ip:port>]...` | `~/.ssh/config` 블록을 출력합니다. |
-| `link <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...` | 이 홈으로 떠 있는 `expose`에게 상대의 서비스를 이 PC의 loopback 포트로 가져와 계속 이어 두라고 맡깁니다(끊기면 스스로 다시 잇습니다). `connect`와 달리 둘째 프로그램이 필요 없고 에이전트의 릴레이 자리를 함께 쓰므로 들어오는 접속이 그대로 됩니다. 링크는 `unlink`하거나 에이전트가 멈출 때까지 갑니다. `link <peer-id> <service> 127.0.0.1:<포트> <상태>`를 찍습니다. |
+| `link <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...` | 이 홈으로 떠 있는 `expose`에게 상대의 서비스를 이 PC의 loopback 포트로 가져와 계속 이어 두라고 맡깁니다(끊기면 스스로 다시 잇습니다). `connect`와 달리 둘째 프로그램이 필요 없고 에이전트의 릴레이 자리를 함께 쓰므로 들어오는 접속이 그대로 됩니다. 링크는 `unlink`할 때까지 갑니다 — 설정 폴더의 `links.conf`에 남아, 에이전트가 다시 뜨면 같은 포트로 되살아납니다. `link <peer-id> <service> 127.0.0.1:<포트> <상태>`를 찍습니다. |
 | `unlink <peer-id> [<service>]` | 링크를 거둡니다(서비스를 주지 않으면 그 기기로 가는 것 모두). 로컬 포트가 닫힙니다. |
 | `verify <peer-id>` | 이 기기와 그 상대의 안전번호를 출력합니다. 양쪽이 같은 숫자(다섯 자리 열두 묶음)를 보면 주고받은 ID가 중간에 바뀌지 않은 것입니다. |
 | `status` | 이 홈으로 떠 있는 `expose`에게 기기 ID · 떠 있은 시간 · 프로그램 버전 · 릴레이 연결 상태 · 열린 세션 · 링크를 묻습니다 |
@@ -213,7 +213,7 @@ PC 두 대: **A**에 서비스(예: SSH 서버)가 있고 **B**가 A에 접속�
 
 ## 설정
 
-설정은 설정 폴더(macOS `~/Library/Application Support/nexa-link` · Linux `$XDG_CONFIG_HOME/nexa-link` 또는 `~/.config/nexa-link` · Windows `%APPDATA%\nexa-link`)의 `settings.conf`에 있고, 같은 폴더에 `identity.key` · `allow.conf`가 있습니다. 전체 목록은 `nexa-link config`로 봅니다. 대표 키:
+설정은 설정 폴더(macOS `~/Library/Application Support/nexa-link` · Linux `$XDG_CONFIG_HOME/nexa-link` 또는 `~/.config/nexa-link` · Windows `%APPDATA%\nexa-link`)의 `settings.conf`에 있고, 같은 폴더에 `identity.key` · `allow.conf`(`link`를 쓰면 `links.conf`도)가 있습니다. 전체 목록은 `nexa-link config`로 봅니다. 대표 키:
 
 | 키 | 기본값 | 뜻 |
 | --- | --- | --- |

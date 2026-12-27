@@ -4,10 +4,14 @@
 //! 신원 · 릴레이 자리를 나눠 쓰므로 자리가 겹치지 않고(신원 하나 = 릴레이 자리 하나), 창은 제어 통로로
 //! 접속을 걸고 거둘 수 있다. 링크 하나 = loopback 포트 하나 + 다시 잇는 고리 하나.
 //!
+//! 링크는 홈 폴더의 `links.conf`에 남는다 — 에이전트가 다시 뜨면(재부팅 · 로그인) 같은 포트로 되살린다.
+//! 그 파일은 떠 있는 에이전트만 쓴다(에이전트 잠금이 하나만 뜨게 한다).
+//!
 //! 제어 통로의 요청은 런타임 안의 동기 자리에서 처리된다 — 여기 함수들은 막지 않는다(포트는 곧바로
 //! 묶고, 붙는 일은 태스크에 맡긴다).
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -54,10 +58,70 @@ impl<C: Connection> Slot<C> {
     }
 }
 
+/// 파일에 남는 링크 한 줄 — `link <기기 ID> <서비스> <로컬 포트> [<주소>...]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Saved {
+    peer: PeerId,
+    service: Service,
+    port: u16,
+    addrs: Vec<SocketAddr>,
+}
+
+impl Saved {
+    fn line(&self) -> String {
+        let mut line = format!("link {} {} {}", self.peer, self.service, self.port);
+        for addr in &self.addrs {
+            line.push_str(&format!(" {addr}"));
+        }
+        line.push('\n');
+        line
+    }
+
+    /// 한 줄을 읽는다. 빈 줄과 `#` 줄은 `Ok(None)` · 읽지 못하는 줄은 `Err`(그 줄만 버린다).
+    fn parse(line: &str) -> Result<Option<Self>, ()> {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            return Ok(None);
+        }
+        let mut words = line.split_whitespace();
+        if words.next() != Some("link") {
+            return Err(());
+        }
+        let mut next = || words.next().ok_or(());
+        let saved = Self {
+            peer: next()?.parse().map_err(|_| ())?,
+            service: next()?.parse().map_err(|_| ())?,
+            port: next()?.parse().map_err(|_| ())?,
+            addrs: Vec::new(),
+        };
+        let addrs = words
+            .map(|a| a.parse().map_err(|_| ()))
+            .collect::<Result<Vec<SocketAddr>, ()>>()?;
+        if saved.port == 0 || addrs.len() > nlink_core::control::MAX_LINK_ADDRS {
+            return Err(());
+        }
+        Ok(Some(Self { addrs, ..saved }))
+    }
+}
+
+/// 링크 파일의 글을 읽는다 — 읽은 줄들과 버린 줄 수.
+pub(crate) fn parse_saved(text: &str) -> (Vec<Saved>, usize) {
+    let (mut saved, mut bad) = (Vec::new(), 0);
+    for line in text.lines() {
+        match Saved::parse(line) {
+            Ok(Some(link)) => saved.push(link),
+            Ok(None) => {}
+            Err(()) => bad += 1,
+        }
+    }
+    (saved, bad)
+}
+
 struct Entry<C> {
     peer: PeerId,
     service: Service,
     port: u16,
+    addrs: Vec<SocketAddr>,
     slot: Arc<Slot<C>>,
     task: tokio::task::AbortHandle,
 }
@@ -69,6 +133,15 @@ impl<C: Connection> Entry<C> {
             service: self.service,
             port: self.port,
             state: self.slot.state(),
+        }
+    }
+
+    fn saved(&self) -> Saved {
+        Saved {
+            peer: self.peer,
+            service: self.service,
+            port: self.port,
+            addrs: self.addrs.clone(),
         }
     }
 
@@ -91,12 +164,21 @@ pub(crate) struct LinkSetup<T: Transport> {
     /// 다시 잇기 사이 기다림의 상한(초).
     pub(crate) retry_max_secs: u64,
     pub(crate) audit: Arc<dyn Audit>,
+    /// 링크 목록을 남길 홈 폴더.
+    pub(crate) home: PathBuf,
+}
+
+/// 맡은 링크들과, 파일에는 있지만 이번에 되살리지 못한 줄들(포트를 다른 프로그램이 쓰는 중 등) —
+/// 뒤의 것도 파일에 그대로 남겨 다음에 다시 해 본다.
+struct State<C> {
+    entries: Vec<Entry<C>>,
+    parked: Vec<Saved>,
 }
 
 /// 에이전트가 맡은 링크들.
 pub(crate) struct Links<T: Transport> {
     setup: LinkSetup<T>,
-    entries: Mutex<Vec<Entry<Dialed<T::Conn>>>>,
+    state: Mutex<State<Dialed<T::Conn>>>,
 }
 
 /// `first`부터 `tries`개 포트 가운데 처음 열리는 loopback TCP 리스너(막지 않는다).
@@ -176,14 +258,63 @@ where
     pub(crate) fn new(setup: LinkSetup<T>) -> Arc<Self> {
         Arc::new(Self {
             setup,
-            entries: Mutex::new(Vec::new()),
+            state: Mutex::new(State {
+                entries: Vec::new(),
+                parked: Vec::new(),
+            }),
         })
+    }
+
+    /// 파일에 남아 있던 링크들을 되살린다(에이전트가 뜰 때 한 번). 되살리지 못한 것은 알리고 파일에 둔다.
+    pub(crate) fn restore(self: &Arc<Self>) {
+        let text = match nlink_plat::home::load_links_text(&self.setup.home) {
+            Ok(text) => text,
+            Err(e) => {
+                eprintln!("warning: saved links are not restored (links.conf: {e})");
+                return;
+            }
+        };
+        let (saved, bad) = parse_saved(&text);
+        if bad > 0 {
+            eprintln!("warning: links.conf has {bad} line(s) that cannot be read; ignored");
+        }
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        for link in saved {
+            let made = self.open_locked(
+                &mut state,
+                link.peer,
+                link.service,
+                Some(link.port),
+                link.addrs.clone(),
+            );
+            if let Err(why) = made {
+                eprintln!(
+                    "warning: link {} {} is not restored: {why}",
+                    link.peer.short(),
+                    link.service
+                );
+                state.parked.push(link);
+            }
+        }
+    }
+
+    /// 지금 목록을 파일에 쓴다. 쓰지 못해도 링크는 돈다 — 다시 뜰 때 되살아나지 않을 뿐이라 알리기만 한다.
+    fn save(&self, state: &State<Dialed<T::Conn>>) {
+        let text: String = state
+            .entries
+            .iter()
+            .map(|e| e.saved().line())
+            .chain(state.parked.iter().map(Saved::line))
+            .collect();
+        if let Err(e) = nlink_plat::home::save_links_text(&self.setup.home, &text) {
+            eprintln!("warning: links are not saved (links.conf: {e})");
+        }
     }
 
     /// 지금 맡고 있는 링크들.
     pub(crate) fn snapshot(&self) -> Vec<LinkInfo> {
-        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        entries.iter().map(Entry::info).collect()
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.entries.iter().map(Entry::info).collect()
     }
 
     /// 링크를 건다. 이미 같은 기기 · 서비스의 링크가 있으면 그것을 그대로 알려 준다(포트를 달리 청했으면 거절).
@@ -194,10 +325,31 @@ where
         port: Option<u16>,
         addrs: Vec<SocketAddr>,
     ) -> Result<LinkInfo, String> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = state.entries.len();
+        let info = self.open_locked(&mut state, peer, service, port, addrs)?;
+        if state.entries.len() != before {
+            // 되살리지 못해 묵혀 둔 같은 링크가 있었으면 새것이 그 자리를 갈음한다.
+            state
+                .parked
+                .retain(|p| p.peer != peer || p.service != service);
+            self.save(&state);
+        }
+        Ok(info)
+    }
+
+    fn open_locked(
+        self: &Arc<Self>,
+        state: &mut State<Dialed<T::Conn>>,
+        peer: PeerId,
+        service: Service,
+        port: Option<u16>,
+        addrs: Vec<SocketAddr>,
+    ) -> Result<LinkInfo, String> {
         if peer == self.setup.transport.local_id() {
             return Err("that is this device's own ID".to_owned());
         }
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let entries = &mut state.entries;
         if let Some(entry) = entries
             .iter()
             .find(|e| e.peer == peer && e.service == service)
@@ -220,12 +372,18 @@ where
             conn: Mutex::new(None),
             retrying: AtomicBool::new(false),
         });
-        let task =
-            tokio::spawn(Arc::clone(self).run(peer, service, addrs, listeners, Arc::clone(&slot)));
+        let task = tokio::spawn(Arc::clone(self).run(
+            peer,
+            service,
+            addrs.clone(),
+            listeners,
+            Arc::clone(&slot),
+        ));
         let entry = Entry {
             peer,
             service,
             port,
+            addrs,
             slot,
             task: task.abort_handle(),
         };
@@ -237,9 +395,14 @@ where
 
     /// 링크를 거둔다(서비스가 없으면 그 기기로 가는 것 모두). 거둔 것들을 돌려준다.
     pub(crate) fn close(&self, peer: PeerId, service: Option<Service>) -> Vec<LinkInfo> {
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut closed = Vec::new();
-        entries.retain(|entry| {
+        let parked = state.parked.len();
+        state
+            .parked
+            .retain(|p| p.peer != peer || service.is_some_and(|s| s != p.service));
+        let forgotten = state.parked.len() != parked;
+        state.entries.retain(|entry| {
             if entry.peer != peer || service.is_some_and(|s| s != entry.service) {
                 return true;
             }
@@ -253,21 +416,33 @@ where
             );
             false
         });
+        if forgotten || !closed.is_empty() {
+            self.save(&state);
+        }
         closed
     }
 
-    /// 모두 거둔다(에이전트가 끝날 때).
+    /// 모두 멈춘다(에이전트가 끝날 때). 파일은 그대로 둔다 — 다시 뜨면 되살아난다.
     pub(crate) fn close_all(&self) {
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        for entry in entries.drain(..) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        for entry in state.entries.drain(..) {
             entry.stop();
         }
     }
 
-    /// 고리가 스스로 끝날 때 제 자리를 지운다(다시 해도 같은 결과인 끝).
+    /// 고리가 스스로 끝날 때 제 자리를 지운다(다시 해도 같은 결과인 끝). 파일의 줄은 남긴다 — 에이전트가
+    /// 다시 뜨면 한 번 더 해 본다.
     fn forget(&self, slot: &Arc<Slot<Dialed<T::Conn>>>) {
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        entries.retain(|entry| !Arc::ptr_eq(&entry.slot, slot));
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(at) = state
+            .entries
+            .iter()
+            .position(|entry| Arc::ptr_eq(&entry.slot, slot))
+        else {
+            return;
+        };
+        let entry = state.entries.remove(at);
+        state.parked.push(entry.saved());
     }
 
     /// 링크 하나의 고리 — 붙고, 잇고, 끊기면 다시 붙는다. 로컬 포트는 그동안 그대로 열려 있다.
@@ -362,6 +537,34 @@ mod tests {
             let moved = bind_tcp_near(taken, 8).unwrap();
             assert_ne!(moved.local_addr().unwrap().port(), taken);
         }
+    }
+
+    #[test]
+    fn saved_lines_round_trip_and_bad_lines_are_dropped_one_by_one() {
+        let peer = PeerId::from_bytes([3; 32]);
+        let links = [
+            Saved {
+                peer,
+                service: "rdp".parse().unwrap(),
+                port: 13389,
+                addrs: Vec::new(),
+            },
+            Saved {
+                peer,
+                service: "tcp:9000".parse().unwrap(),
+                port: 19000,
+                addrs: vec!["192.0.2.7:4433".parse().unwrap()],
+            },
+        ];
+        let text: String = links.iter().map(Saved::line).collect();
+        assert_eq!(parse_saved(&text), (links.to_vec(), 0));
+        // 주석 · 빈 줄은 세지 않고, 읽지 못하는 줄(포트 0 · 모르는 서비스 · 낱말 모자람 · 주소 넘침)은 그 줄만 버린다.
+        let messy = format!(
+            "# links\n\n{}link {peer} rdp 0\nlink {peer} nope 1\nlink {peer}\nallow {peer} rdp\n\
+             link {peer} ssh 1 192.0.2.1:1 192.0.2.1:2 192.0.2.1:3 192.0.2.1:4\n",
+            links[0].line()
+        );
+        assert_eq!(parse_saved(&messy), (links[..1].to_vec(), 5));
     }
 
     #[test]

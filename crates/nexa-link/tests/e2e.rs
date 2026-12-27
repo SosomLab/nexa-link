@@ -1080,6 +1080,18 @@ fn a_running_expose_takes_outgoing_links() {
     assert_eq!(moved.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&moved.stderr).contains("already linked"));
 
+    // 에이전트가 다시 떠도 링크는 같은 포트로 되살아난다(`links.conf`).
+    run_ok(&["stop", "--home", home_a.path()]);
+    drop(a);
+    let mut a = Agent::spawn(&["expose", "--home", home_a.path(), "--bind", "127.0.0.1:0"]);
+    a.wait_line("ready", &mut Vec::new());
+    let status = run_ok(&["status", "--home", home_a.path()]);
+    assert!(
+        status.contains(&format!("link {id_b} {service} {local} ")),
+        "{status}"
+    );
+    assert_eq!(round_trip(&local, b"after a restart"), b"after a restart");
+
     // 거두면 목록에서 빠지고 로컬 포트가 닫힌다.
     let gone = run_ok(&["unlink", &id_b, "--home", home_a.path()]);
     assert_eq!(gone, format!("unlinked {id_b} {service}\n"));
@@ -1094,6 +1106,10 @@ fn a_running_expose_takes_outgoing_links() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert!(closed, "local port stays open after unlink");
+    // 거둔 것은 파일에서도 빠진다 — 다시 떠도 돌아오지 않는다.
+    let saved = std::fs::read_to_string(std::path::Path::new(home_a.path()).join("links.conf"))
+        .expect("links.conf");
+    assert_eq!(saved, "");
     run_ok(&["stop", "--home", home_a.path()]);
 }
 
