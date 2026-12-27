@@ -1061,6 +1061,34 @@ fn a_running_expose_takes_outgoing_links() {
         status.contains(&format!("link {id_b} {service} {local} direct\n")),
         "{status}"
     );
+    // 길은 열렸는데 상대가 허용하지 않은 서비스는 써 보면 드러난다 — `direct`가 아니라 `refused`.
+    let made = run_ok(&[
+        "link",
+        &id_b,
+        "tcp:9",
+        "--port",
+        "0",
+        "--addr",
+        &addr,
+        "--home",
+        home_a.path(),
+    ]);
+    let denied_at = made.split_whitespace().nth(3).expect("address").to_owned();
+    assert_eq!(refused_bytes(&denied_at, b"x"), 0);
+    let mut status = String::new();
+    for _ in 0..100 {
+        status = run_ok(&["status", "--home", home_a.path()]);
+        if status.contains(&format!("link {id_b} tcp:9 {denied_at} refused\n")) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        status.contains(&format!("link {id_b} tcp:9 {denied_at} refused\n")),
+        "{status}"
+    );
+    run_ok(&["unlink", &id_b, "tcp:9", "--home", home_a.path()]);
+
     // 같은 것을 또 청하면 있는 것을 알려 주고, 다른 포트로 청하면 거절한다.
     let again = link(&[]);
     assert!(again.contains(&format!(" {local} ")), "{again}");

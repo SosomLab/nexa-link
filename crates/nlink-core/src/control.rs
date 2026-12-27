@@ -12,7 +12,7 @@
 //!        relay <URL> <connecting|connected|refused|failing>       (쓰는 릴레이마다 한 줄)
 //!        session <기기 ID> <서비스> <tcp|udp> <열린 지 몇 초>     (세션마다 한 줄)
 //!        udp <sending|held>        (바로 앞 UDP 세션의 지금 모습 — 한 번이라도 보낸 뒤에만 · 없을 수 있다)
-//!        link <기기 ID> <서비스> <로컬 포트> <connecting|opening|direct|retrying>   (에이전트가 맡은 나가는 접속마다 한 줄)
+//!        link <기기 ID> <서비스> <로컬 포트> <connecting|opening|direct|refused|unavailable|retrying>   (에이전트가 맡은 나가는 접속마다 한 줄)
 //!        end
 //! 오류:  err <까닭>
 //!
@@ -302,6 +302,10 @@ pub enum LinkState {
     Opening,
     /// 직접 경로로 이어져 있다 — 로컬 포트를 쓸 수 있다.
     Direct,
+    /// 이어져 있지만 마지막으로 연 흐름을 상대가 거절했다 — 상대의 허용 목록에 이 기기 · 서비스가 없다.
+    Refused,
+    /// 이어져 있지만 마지막으로 연 흐름에서 상대의 서비스에 닿지 못했다(상대 PC에서 꺼져 있다).
+    Unavailable,
     /// 끊겼거나 붙지 못해 다시 해 보려고 기다리는 중.
     Retrying,
 }
@@ -313,6 +317,8 @@ impl LinkState {
             Self::Connecting => "connecting",
             Self::Opening => "opening",
             Self::Direct => "direct",
+            Self::Refused => "refused",
+            Self::Unavailable => "unavailable",
             Self::Retrying => "retrying",
         }
     }
@@ -322,6 +328,8 @@ impl LinkState {
             Self::Connecting,
             Self::Opening,
             Self::Direct,
+            Self::Refused,
+            Self::Unavailable,
             Self::Retrying,
         ]
         .into_iter()

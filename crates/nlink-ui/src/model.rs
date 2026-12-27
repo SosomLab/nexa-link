@@ -403,7 +403,9 @@ impl Model {
                 for link in &status.links {
                     let tone = match link.state {
                         LinkState::Direct => Tone::Good,
-                        LinkState::Retrying => Tone::Bad,
+                        LinkState::Retrying | LinkState::Refused | LinkState::Unavailable => {
+                            Tone::Bad
+                        }
                         LinkState::Connecting | LinkState::Opening => Tone::Dim,
                     };
                     actions.push((

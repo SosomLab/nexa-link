@@ -12,13 +12,13 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use nlink_agent::tunnel::{
     dial_sharing, forward, path_close_reason, port_candidates, port_unusable, Audit, DialBacks,
-    Dialed, ForwardConfig, Listeners, TunnelConfig, TunnelEnd,
+    Dialed, ForwardConfig, Listeners, StreamReport, TunnelConfig, TunnelEnd,
 };
 use nlink_core::control::{LinkInfo, LinkState};
 use nlink_core::id::PeerId;
@@ -33,13 +33,59 @@ pub(crate) const MAX_LINKS: usize = 16;
 struct Slot<C> {
     conn: Mutex<Option<Arc<C>>>,
     retrying: AtomicBool,
+    /// 마지막으로 연 흐름에 상대가 한 답([`ANSWER_OK`] 등) — 길은 열렸는데 쓰지 못하는 링크를 가려낸다.
+    answer: Arc<AtomicU8>,
+}
+
+const ANSWER_OK: u8 = 0;
+const ANSWER_REFUSED: u8 = 1;
+const ANSWER_UNAVAILABLE: u8 = 2;
+
+/// 링크의 흐름이 받은 답을 적어 두고, 나머지는 에이전트의 기록으로 그대로 넘긴다.
+#[derive(Debug)]
+struct LinkAudit {
+    inner: Arc<dyn Audit>,
+    answer: Arc<AtomicU8>,
+}
+
+impl Audit for LinkAudit {
+    fn route_ready(&self, peer: PeerId, route: nlink_core::policy::Route) {
+        self.inner.route_ready(peer, route);
+    }
+    fn stream_closed(&self, report: &StreamReport) {
+        use nlink_core::wire::Reply;
+        let answer = match report.reply {
+            Some(Reply::Ok) => Some(ANSWER_OK),
+            Some(Reply::Denied) => Some(ANSWER_REFUSED),
+            Some(Reply::Unavailable) => Some(ANSWER_UNAVAILABLE),
+            // 답을 받기 전에 끊긴 것 · 그 밖의 답은 판정을 바꾸지 않는다.
+            _ => None,
+        };
+        if let Some(answer) = answer {
+            self.answer.store(answer, Ordering::Relaxed);
+        }
+        self.inner.stream_closed(report);
+    }
+    fn path_ended(&self, peer: PeerId, reason: nlink_core::policy::EndReason) {
+        self.inner.path_ended(peer, reason);
+    }
+    fn datagram_gate(&self, peer: PeerId, service: Service, open: bool) {
+        self.inner.datagram_gate(peer, service, open);
+    }
+    fn dialed_back(&self, peer: PeerId, asked: bool) {
+        self.inner.dialed_back(peer, asked);
+    }
 }
 
 impl<C: Connection> Slot<C> {
     fn state(&self) -> LinkState {
         let conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
         match conn.as_ref().map(|c| c.path_state()) {
-            Some(PathState::Direct) => LinkState::Direct,
+            Some(PathState::Direct) => match self.answer.load(Ordering::Relaxed) {
+                ANSWER_REFUSED => LinkState::Refused,
+                ANSWER_UNAVAILABLE => LinkState::Unavailable,
+                _ => LinkState::Direct,
+            },
             Some(_) => LinkState::Opening,
             None if self.retrying.load(Ordering::Relaxed) => LinkState::Retrying,
             None => LinkState::Connecting,
@@ -396,6 +442,7 @@ where
         let slot = Arc::new(Slot {
             conn: Mutex::new(None),
             retrying: AtomicBool::new(false),
+            answer: Arc::new(AtomicU8::new(ANSWER_OK)),
         });
         let task = tokio::spawn(Arc::clone(self).run(
             peer,
@@ -489,7 +536,10 @@ where
         let cfg = Arc::new(ForwardConfig {
             service,
             tunnel: setup.tunnel,
-            audit: Arc::clone(&setup.audit),
+            audit: Arc::new(LinkAudit {
+                inner: Arc::clone(&setup.audit),
+                answer: Arc::clone(&slot.answer),
+            }),
         });
         let who = format!("link {} {service}", peer.short());
         let mut wait = 1;
@@ -506,6 +556,7 @@ where
                 Ok(conn) => {
                     let conn = Arc::new(conn);
                     slot.retrying.store(false, Ordering::Relaxed);
+                    slot.answer.store(ANSWER_OK, Ordering::Relaxed);
                     slot.set(Some(Arc::clone(&conn)));
                     eprintln!("{who} connected");
                     let started = tokio::time::Instant::now();
