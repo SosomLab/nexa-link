@@ -121,7 +121,7 @@ Every package was installed on a CI machine of its OS before it was attached her
 
 ## Known issue
 
-Linux package: after `apt remove nexa-link` (not `purge`), installing it again leaves the service switched off. Turn it on with `sudo systemctl enable --now nexa-link`. Fixed in the next release.
+Linux package: after `apt remove nexa-link` (not `purge`), installing it again leaves the service switched off. Turn it on with `sudo systemctl enable --now nexa-link`. This is fixed in the next release, but a 0.2.0 package that was removed still needs that command once after the next version is installed.
 
 ## Not in this release
 
