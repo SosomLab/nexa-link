@@ -905,6 +905,64 @@ fn two_real_programs_say_why_on_a_relay_only_network_and_work_when_a_direct_path
     // 5. 되건 세션이 열린 채 제공 측을 멈추면 접속 측도 곧 끝난다.
     through("[::1]:0", true, true);
 
+    // 6. 링크: 접속 측도 `expose`로 떠 있고(받는 고리가 돈다) 그 에이전트에게 나가는 접속을 맡긴다(`link`).
+    //    같은 "릴레이만 되는" 구성이라 되걸기로 열린다 — 되걸려 온 연결을 받는 고리가 링크에 넘겨줘야 한다.
+    {
+        use std::io::{Read as _, Write as _};
+        settings(&serving, 8);
+        settings(&asking, 8);
+        let mut e = Program::spawn(
+            &bin,
+            &[
+                "expose",
+                "--allow",
+                &allow,
+                "--home",
+                &serving,
+                "--bind",
+                "127.0.0.1:0",
+            ],
+        );
+        e.wait_line("relay ready", STEP);
+        let mut a = Program::spawn(&bin, &["expose", "--home", &asking, "--bind", "[::1]:0"]);
+        a.wait_line("relay ready", STEP);
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new(&bin)
+                .args(args)
+                .args(["--home", &asking])
+                .env_remove("NLINK_HOME")
+                .output()
+                .expect("run nexa-link");
+            assert!(out.status.success(), "{args:?} failed: {out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let made = run(&["link", serving_id.as_str(), &service, "--port", "0"]);
+        let local = made
+            .split_whitespace()
+            .nth(3)
+            .expect("local address")
+            .to_owned();
+        // 로컬 포트는 이미 열려 있다 — 붙는 동안 들어온 연결은 기다렸다가 이어진다.
+        let mut app = std::net::TcpStream::connect(&local).expect("connect the link's port");
+        app.set_read_timeout(Some(STEP)).unwrap();
+        app.write_all(b"ping through the link").unwrap();
+        let mut back = [0u8; 21];
+        app.read_exact(&mut back).expect("echo through the link");
+        assert_eq!(&back, b"ping through the link");
+        a.wait_line("dial-back from", STEP);
+        e.wait_line("dial-back to", STEP);
+        let status = run(&["status"]);
+        assert!(
+            status.contains(&format!("link {serving_id} {service} {local} direct\n")),
+            "{status}"
+        );
+        drop(app);
+        assert_eq!(
+            run(&["unlink", serving_id.as_str()]),
+            format!("unlinked {serving_id} {service}\n")
+        );
+    }
+
     rt.block_on(server.shutdown()).unwrap();
     let _ = std::fs::remove_dir_all(&root);
 }
