@@ -29,6 +29,28 @@ Not there yet:
 
 Targets Windows, macOS and Linux. Development and measurements are on macOS; CI also builds and tests on Windows and Linux.
 
+## Install
+
+```bash
+brew install kiros33/tap/nexa-link     # macOS, Linux: the command-line program (no service)
+sudo apt install nexa-link             # Debian, Ubuntu: installs the system service (add the repository below first)
+```
+
+```powershell
+winget install SosomLab.NexaLink       # Windows: the command-line program (no service)
+choco install nexa-link                # Windows: the command-line program (no service)
+```
+
+The winget and Chocolatey packages go through those repositories' review before the commands work. For apt, add the SosomLab repository once:
+
+```bash
+sudo curl -fsSLo /usr/share/keyrings/sosomlab-archive-keyring.gpg https://pkg.sosomlab.com/sosomlab-archive-keyring.gpg
+sudo curl -fsSLo /etc/apt/sources.list.d/sosomlab.sources https://pkg.sosomlab.com/apt/sosomlab.sources
+sudo apt update
+```
+
+Installers that register the system service on Windows and macOS, and portable bundles for all three, are on the [releases page](https://github.com/SosomLab/nexa-link/releases). Nothing is code-signed yet.
+
 ## Build
 
 Requires a Rust toolchain via `rustup`; the channel and components are pinned in [rust-toolchain.toml](rust-toolchain.toml) (stable, minimum Rust 1.91).

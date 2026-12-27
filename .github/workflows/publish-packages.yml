@@ -7,8 +7,10 @@
 # | Homebrew(탭 저장소 — 검수 없음) | 없음(TAP_TOKEN 유무만) | TAP_TOKEN | 곧바로 |
 # | Chocolatey(커뮤니티 저장소) | `CHOCO_PUSH=true` | CHOCO_API_KEY | 검수 뒤 |
 # | winget(microsoft/winget-pkgs에 PR) | `WINGET_PUBLISH=true` | WINGET_TOKEN | 자동 검증 · 리뷰 뒤 |
+# | apt(pkg.sosomlab.com = SosomLab/linux-repo) | 없음 | LINUX_REPO_DISPATCH_TOKEN(없으면 하루 한 번의 정기 실행이 반영) | 그쪽 publish 뒤 |
 #
-# 세 채널 모두 **명령줄 프로그램만** 놓는다(서비스 등록 없음 · 설정 폴더는 사용자 폴더).
+# 앞의 세 채널은 **명령줄 프로그램만** 놓는다(서비스 등록 없음 · 설정 폴더는 사용자 폴더). apt는 릴리스의 .deb
+# 그대로라 시스템 서비스를 등록한다. apt 저장소는 정식 릴리스만 싣는다(등록 = linux-repo `apps/nexa-link.toml`).
 # release.yml이 릴리스를 만든 뒤 부르고, 손으로도 돌릴 수 있다(첫 게시 · 다시 내기).
 # 한 채널이 실패해도 다른 채널과 릴리스는 그대로다.
 name: publish-packages
@@ -26,6 +28,8 @@ on:
         required: false
       WINGET_TOKEN:
         required: false
+      LINUX_REPO_DISPATCH_TOKEN:
+        required: false
   workflow_dispatch:
     inputs:
       tag:
@@ -38,7 +42,7 @@ on:
         required: true
         default: homebrew
         type: choice
-        options: [homebrew, chocolatey, winget, all]
+        options: [homebrew, chocolatey, winget, linux-repo, all]
 
 permissions:
   contents: read
@@ -188,3 +192,41 @@ jobs:
         if: vars.WINGET_PUBLISH != 'true' || env.WINGET_TOKEN == ''
         shell: bash
         run: echo "::notice::no winget pull request (WINGET_PUBLISH='${{ vars.WINGET_PUBLISH }}')"
+
+  # apt 저장소(pkg.sosomlab.com)에 새 릴리스를 반영하라는 신호. 출처 = ../nexa-sql/.github/workflows/linux-repo.yml ·
+  # ../linux-repo/docs/ADDING-AN-APP.md. 패키지 파일은 이 저장소의 릴리스 자산 그대로다 — 한 번 낸 자산은 지우거나
+  # 다시 올리지 않는다(서명된 색인의 해시가 그 파일을 가리킨다).
+  linux-repo:
+    if: github.event_name != 'workflow_dispatch' || inputs.only == 'linux-repo' || inputs.only == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: the app is registered and the release has the .deb
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          code="$(curl -s -o /dev/null -w '%{http_code}' https://raw.githubusercontent.com/SosomLab/linux-repo/main/apps/nexa-link.toml)"
+          [ "$code" = 200 ] || { echo "::error::nexa-link is not registered at pkg.sosomlab.com (HTTP $code) - add apps/nexa-link.toml to SosomLab/linux-repo"; exit 1; }
+          if [ "$(gh release view "${TAG}" -R "${GITHUB_REPOSITORY}" --json isPrerelease -q .isPrerelease)" = true ]; then
+            echo "::notice::${TAG} is a prerelease - the apt repository carries formal releases only"
+            echo "SKIP=1" >> "$GITHUB_ENV"; exit 0
+          fi
+          # 이름 규칙 = linux-repo `apps/nexa-link.toml`과 같아야 한다(바꾸면 두 곳을 함께).
+          gh release view "${TAG}" -R "${GITHUB_REPOSITORY}" --json assets -q '.assets[].name' \
+            | grep -qx "nexa-link_${TAG#v}_amd64.deb" || { echo "::error::nexa-link_${TAG#v}_amd64.deb is not in the release"; exit 1; }
+      - name: signal pkg.sosomlab.com
+        if: env.SKIP != '1'
+        env:
+          TOKEN: ${{ secrets.LINUX_REPO_DISPATCH_TOKEN }}
+        run: |
+          set -euo pipefail
+          # 스텝 `if:`에서는 secrets를 읽을 수 없다 — 토큰 유무는 셸에서 본다.
+          if [ -z "${TOKEN}" ]; then echo "::notice::no LINUX_REPO_DISPATCH_TOKEN - the daily run of linux-repo picks the release up"; exit 0; fi
+          curl -fsS -X POST https://api.github.com/repos/SosomLab/linux-repo/dispatches \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -d "{\"event_type\":\"app-released\",\"client_payload\":{\"app\":\"nexa-link\",\"tag\":\"${TAG}\",\"repo\":\"${GITHUB_REPOSITORY}\",\"run_url\":\"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}}"
+          echo "signal sent - see the publish run at https://github.com/SosomLab/linux-repo/actions"

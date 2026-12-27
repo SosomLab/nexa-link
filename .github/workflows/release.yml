@@ -32,6 +32,8 @@ jobs:
         run: |
           VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
           test "v${VERSION}" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} is not v${VERSION}"; exit 1; }
+          # 릴리스 글의 첫 줄이 이 판을 가리켜야 한다(글을 고치지 않은 채 내보내지 않는다).
+          test "$(head -1 packaging/RELEASE-NOTES.md)" = "# Nexa Link ${VERSION}" || { echo "packaging/RELEASE-NOTES.md does not start with '# Nexa Link ${VERSION}'"; exit 1; }
       # 이 태그의 커밋을 이 OS에서 시험한 뒤에만 묶음을 만든다(main의 CI가 밀려 있어도 시험 없이 나가지 않게).
       - name: test
         run: cargo test --workspace --locked
@@ -97,13 +99,14 @@ jobs:
           ls -l
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
-      # 서명 전이라 시험판(prerelease)으로 낸다. 글은 저장소의 파일 그대로다(영어 — docs/16 §5).
+      # 정식 릴리스로 낸다(사용자 확정 2026-12-27 — pkg.sosomlab.com은 정식 릴리스만 싣는다 · 서명이 없다는 것은
+      # 글에 적는다). 글은 저장소의 파일 그대로다(영어 — docs/16 §5).
       - name: create the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "${GITHUB_REF_NAME}" dist/* \
-            --verify-tag --prerelease \
+            --verify-tag --latest \
             --title "Nexa Link ${GITHUB_REF_NAME#v}" \
             --notes-file packaging/RELEASE-NOTES.md
 
@@ -118,3 +121,4 @@ jobs:
       TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
       CHOCO_API_KEY: ${{ secrets.CHOCO_API_KEY }}
       WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+      LINUX_REPO_DISPATCH_TOKEN: ${{ secrets.LINUX_REPO_DISPATCH_TOKEN }}

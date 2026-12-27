@@ -29,6 +29,28 @@ Nexa Link는 접속하는 PC와 접속받는 PC 양쪽에 작은 에이전트를
 
 대상 OS는 Windows · macOS · Linux입니다. 개발과 실측은 macOS에서 하고, CI가 Windows · Linux에서도 빌드 · 시험합니다.
 
+## 설치
+
+```bash
+brew install kiros33/tap/nexa-link     # macOS · Linux: 명령줄 프로그램만(서비스 없음)
+sudo apt install nexa-link             # Debian · Ubuntu: 시스템 서비스를 설치(아래 저장소를 먼저 등록)
+```
+
+```powershell
+winget install SosomLab.NexaLink       # Windows: 명령줄 프로그램만(서비스 없음)
+choco install nexa-link                # Windows: 명령줄 프로그램만(서비스 없음)
+```
+
+winget과 Chocolatey 패키지는 그 저장소들의 검수를 지난 뒤부터 위 명령이 됩니다. apt는 SosomLab 저장소를 한 번 등록합니다:
+
+```bash
+sudo curl -fsSLo /usr/share/keyrings/sosomlab-archive-keyring.gpg https://pkg.sosomlab.com/sosomlab-archive-keyring.gpg
+sudo curl -fsSLo /etc/apt/sources.list.d/sosomlab.sources https://pkg.sosomlab.com/apt/sosomlab.sources
+sudo apt update
+```
+
+Windows · macOS에서 시스템 서비스를 등록하는 설치본과 세 OS의 포터블 묶음은 [릴리스 페이지](https://github.com/SosomLab/nexa-link/releases)에 있습니다. 아직 코드 서명은 없습니다.
+
 ## 빌드
 
 `rustup`으로 설치한 Rust 도구 체인이 필요합니다. 채널과 구성 요소는 [rust-toolchain.toml](rust-toolchain.toml)에 고정돼 있습니다(stable · 최소 Rust 1.91).
