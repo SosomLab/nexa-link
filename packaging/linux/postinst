@@ -1,6 +1,10 @@
 #!/bin/sh
 # Registers and starts the system service. A fresh install enables it; an upgrade restarts it
 # only if it was running (an administrator who disabled the service keeps it disabled).
+# A reinstall after 'remove' is not a fresh install to dpkg ($2 holds the old version), and prerm
+# has disabled the service by then: prerm leaves a marker when the service was enabled, and the
+# service is enabled again only then.
+MARK=/var/lib/nexa-link.enabled-before-remove
 set -e
 if [ "$1" = "configure" ] && [ -d /run/systemd/system ]; then
   systemctl daemon-reload
@@ -9,8 +13,13 @@ if [ "$1" = "configure" ] && [ -d /run/systemd/system ]; then
     echo "nexa-link: the system service is running. Nobody can connect until you allow a device:"
     echo "  sudo nexa-link --system id"
     echo "  sudo nexa-link --system allow <peer-id> <service>"
+  elif [ -e "$MARK" ]; then
+    systemctl enable --now nexa-link.service
   else
     systemctl try-restart nexa-link.service
   fi
+fi
+if [ "$1" = "configure" ]; then
+  rm -f "$MARK"
 fi
 exit 0

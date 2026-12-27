@@ -2,6 +2,11 @@
 # Stops the service before its program is removed (not on upgrade: postinst restarts it).
 set -e
 if [ "$1" = "remove" ] && [ -d /run/systemd/system ]; then
+  # Remember that it was enabled, so that installing the package again turns it back on
+  # (and leaves it off when an administrator had disabled it). See postinst.
+  if systemctl is-enabled --quiet nexa-link.service 2>/dev/null; then
+    : > /var/lib/nexa-link.enabled-before-remove || true
+  fi
   systemctl disable --now nexa-link.service || true
 fi
 exit 0

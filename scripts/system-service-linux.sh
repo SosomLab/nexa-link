@@ -176,10 +176,28 @@ wait_for 20 restarted || fail "not restarted after being killed"
 sleep 8
 [ "$(systemctl is-active nexa-link)" != "active" ] || fail "restarted after 'nexa-link stop'"
 
+# 9) 설치본: 지웠다가(remove — 신원은 남는다) 다시 깔면 켜져 있던 서비스는 다시 켜지고 같은 기기다.
+#    관리자가 꺼 둔 서비스는 다시 깔아도 꺼진 채다(T-77 — dpkg는 remove 뒤의 설치를 새 설치로 보지 않는다).
+if [ -n "${PKG}" ]; then
+  sudo dpkg -r nexa-link >/dev/null || fail "dpkg -r"
+  sudo test -e /var/lib/nexa-link.enabled-before-remove || fail "remove left no marker for an enabled service"
+  sudo dpkg -i "${PKG}" >/dev/null || fail "dpkg -i after remove"
+  [ "$(systemctl is-enabled nexa-link)" = "enabled" ] || fail "reinstall after remove did not enable the service"
+  wait_for 15 sudo "${BIN}" --system status || fail "no answer after reinstall"
+  [ "$(sudo "${BIN}" --system status | sed -n 's/^id //p')" = "${SERVICE_ID}" ] || fail "device ID changed across remove and reinstall"
+  sudo test ! -e /var/lib/nexa-link.enabled-before-remove || fail "the marker was not cleared"
+  sudo systemctl disable --now nexa-link >/dev/null 2>&1 || fail "disable"
+  sudo dpkg -r nexa-link >/dev/null || fail "dpkg -r (disabled)"
+  sudo dpkg -i "${PKG}" >/dev/null || fail "dpkg -i after remove (disabled)"
+  [ "$(systemctl is-enabled nexa-link 2>/dev/null)" != "enabled" ] || fail "reinstall enabled a service the administrator had disabled"
+  [ "$(systemctl is-active nexa-link 2>/dev/null)" != "active" ] || fail "reinstall started a service the administrator had disabled"
+  echo "reinstall after remove: enabled stays enabled (same device) · disabled stays disabled"
+fi
+
 cleanup
 if [ -n "${PKG}" ]; then
   # 제거(purge) 뒤에는 아무것도 남지 않는다.
-  for left in /usr/bin/nexa-link /usr/lib/systemd/system/nexa-link.service /usr/share/doc/nexa-link /var/lib/nexa-link /var/lib/private/nexa-link; do
+  for left in /usr/bin/nexa-link /usr/lib/systemd/system/nexa-link.service /usr/share/doc/nexa-link /var/lib/nexa-link /var/lib/private/nexa-link /var/lib/nexa-link.enabled-before-remove; do
     if sudo test -e "${left}"; then echo "★ SYSTEM-SERVICE 실패: left behind after purge: ${left}"; exit 1; fi
   done
   if systemctl cat nexa-link >/dev/null 2>&1; then echo "★ SYSTEM-SERVICE 실패: the unit is still known to systemd"; exit 1; fi
