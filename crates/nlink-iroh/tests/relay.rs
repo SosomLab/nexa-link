@@ -885,6 +885,8 @@ fn two_real_programs_say_why_on_a_relay_only_network_and_work_when_a_direct_path
         if dialed {
             e.wait_line("dial-back to", STEP);
         }
+        // 세션의 끝은 제공 측 기록에 남는다 — 세션이 열린 채 멈췄을 때도(전에는 그 줄이 빠졌다).
+        e.wait_line("stream peer=", Duration::from_secs(10));
         assert_eq!(
             p.seen.iter().any(|l| l.contains("dial-back")),
             dialed,

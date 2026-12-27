@@ -1126,9 +1126,11 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
                 }),
             }),
         };
+        let serving = serve(Arc::clone(&transport), Arc::new(cfg));
+        tokio::pin!(serving);
         let served = until_signal(async {
             tokio::select! {
-                end = serve(Arc::clone(&transport), Arc::new(cfg)) => Err::<(), _>(describe(&end)),
+                end = &mut serving => Err::<(), _>(describe(&end)),
                 () = stop.notified() => {
                     // 승낙 답이 통로로 나갈 틈을 준 뒤 끝낸다(답은 요청을 처리한 태스크가 쓴다).
                     tokio::time::sleep(STOP_GRACE).await;
@@ -1138,6 +1140,11 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
         })
         .await;
         transport.close().await;
+        if served.is_ok() {
+            // 멈춤이나 신호로 끝난다: 끝점을 닫았으니 열려 있던 세션이 곧 끝난다 — 그 끝이 로그와 접속 기록
+            // 파일에 남도록 제공 고리가 스스로 돌아올 때까지 둔다(고리가 상한을 지킨다 · 여유를 조금 더 준다).
+            let _ = tokio::time::timeout(STOP_DRAIN, &mut serving).await;
+        }
         if control_open {
             platform::control_cleanup(home_dir);
         }
@@ -1147,6 +1154,8 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
 
 /// `stop` 요청을 받은 뒤 끝내기 전에 승낙 답이 나가도록 두는 틈.
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_millis(50);
+/// 끝점을 닫은 뒤 열려 있던 세션들이 끝을 기록하기를 기다리는 한도(제공 고리의 상한보다 조금 길게).
+const STOP_DRAIN: std::time::Duration = std::time::Duration::from_secs(3);
 /// `stop`이 승낙을 받은 뒤 에이전트가 실제로 사라지기를 기다리는 한도 · 다시 물어보는 간격.
 /// 에이전트는 끝점을 닫고(상대에게 알림) 나서야 끝나므로 넉넉히 둔다.
 const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(15);

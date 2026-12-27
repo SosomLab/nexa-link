@@ -363,12 +363,21 @@ where
             // 끝점이 닫혔을 때만 끝낸다. 그 밖의 오류(연결 하나의 실패)로 제공을 멈추면 신원을 증명하지
             // 않은 패킷 몇 개가 이 PC의 모든 세션을 끊을 수 있다 — 잠깐 쉬고 계속 받는다.
             Err(e) if e.kind == nlink_core::transport::TransportErrorKind::Closed => {
-                return TunnelEnd::Transport(e)
+                // 열려 있던 세션이 끝을 기록할 틈을 준다 — 여기서 곧바로 돌아가면 세션을 맡은 태스크가
+                // 중단돼 그 세션의 끝이 로그와 접속 기록 파일에서 빠진다(끝점이 닫혔으니 곧 끝난다).
+                let _ = timeout(CLOSE_DRAIN, async {
+                    while conns.join_next().await.is_some() {}
+                })
+                .await;
+                return TunnelEnd::Transport(e);
             }
             Err(_) => tokio::time::sleep(ACCEPT_BACKOFF).await,
         }
     }
 }
+
+/// 끝점이 닫힌 뒤 열려 있던 세션들이 끝을 기록하기를 기다리는 상한.
+const CLOSE_DRAIN: Duration = Duration::from_secs(2);
 
 /// 함께 기다릴 수 있는 되걸기 청의 수(넘치면 그 청은 거절된다).
 const DIAL_QUEUE: usize = 8;

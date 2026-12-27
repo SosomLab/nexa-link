@@ -315,10 +315,13 @@ async fn loopback_datagrams() {
         // 6) 연결을 닫으면 recv_datagram이 오류 · 보내기는 Closed.
         ca.close("test done");
         assert!(ca.recv_datagram().await.is_err());
-        let e = timeout(Duration::from_secs(10), cb.recv_datagram())
-            .await
-            .expect("recv_datagram must end after close");
-        assert!(e.is_err(), "unexpected: {e:?}");
+        // 위 5)의 고리에서 상한이 바뀌는 틈에 실제로 나간 데이터그램이 남아 있을 수 있다 — 오류가 나올
+        // 때까지 읽어 버린다(전에는 첫 읽기만 보고 단언해 가끔 실패했다).
+        timeout(Duration::from_secs(10), async {
+            while cb.recv_datagram().await.is_ok() {}
+        })
+        .await
+        .expect("recv_datagram must end after close");
         assert_eq!(ca.send_datagram(b"x", false), Err(DatagramError::Closed));
         a.close().await;
         b.close().await;
