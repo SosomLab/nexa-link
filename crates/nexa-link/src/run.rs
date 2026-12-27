@@ -940,7 +940,27 @@ impl nlink_core::acl::Access for LiveAcl {
                 }
                 Decision::DenyUnknownPeer
             }
-        }
+        };
+        merge_decisions(extra, file)
+    }
+}
+
+/// `--allow`로 준 목록의 판정과 파일의 판정을 하나로 합친다(순수 계산 · 시간대 판정은 이 앞에서 끝났다).
+///
+/// 어느 한쪽이 허용하면 허용이다. 아니면 **어느 한쪽이라도 그 기기를 알면** "서비스만 안 됨"이다 — 전에는
+/// 파일의 답을 그대로 돌려줘, `--allow`로만 준 기기가 다른 서비스를 물으면 모르는 기기로 세었다(모르는
+/// 기기의 연결 상한에 걸리고 되걸기도 받지 못했다).
+fn merge_decisions(
+    extra: nlink_core::acl::Decision,
+    file: nlink_core::acl::Decision,
+) -> nlink_core::acl::Decision {
+    use nlink_core::acl::Decision;
+    if extra == Decision::Allow || file == Decision::Allow {
+        Decision::Allow
+    } else if extra == Decision::DenyService || file == Decision::DenyService {
+        Decision::DenyService
+    } else {
+        file
     }
 }
 
@@ -1407,6 +1427,21 @@ pub(crate) fn proxy(
 mod tests {
     use super::{control, Service};
     use super::{in_parts, routable};
+
+    /// MC/DC — 조건 A(한쪽이라도 허용) · B(한쪽이라도 그 기기를 안다). 각 조건을 `--allow` 쪽과 파일 쪽에서
+    /// 따로 뒤집어 본다. 시간대 밖 답은 여기까지 오지 않는다.
+    #[test]
+    fn merged_decision_knows_a_device_from_either_list() {
+        use super::merge_decisions as m;
+        use nlink_core::acl::Decision::{Allow, DenyService, DenyUnknownPeer};
+        assert_eq!(m(Allow, DenyUnknownPeer), Allow);
+        assert_eq!(m(DenyUnknownPeer, Allow), Allow);
+        assert_eq!(m(DenyService, Allow), Allow);
+        // --allow로만 준 기기가 다른 서비스를 묻는다 — 아는 기기다(전에는 모르는 기기로 세었다).
+        assert_eq!(m(DenyService, DenyUnknownPeer), DenyService);
+        assert_eq!(m(DenyUnknownPeer, DenyService), DenyService);
+        assert_eq!(m(DenyUnknownPeer, DenyUnknownPeer), DenyUnknownPeer);
+    }
     use std::cell::RefCell;
     use std::net::SocketAddr;
 
