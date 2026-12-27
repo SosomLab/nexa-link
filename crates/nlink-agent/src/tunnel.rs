@@ -353,11 +353,16 @@ impl<C> DialBacks<C> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// `id`로 걸려 올 연결을 기다린다고 적는다.
-    fn expect(&self, id: PeerId) -> oneshot::Receiver<C> {
+    /// `id`로 걸려 올 연결을 기다린다고 적는다. 이미 누가 그 ID를 기다리고 있으면 `None` — 일회용 ID는
+    /// 한 번만 쓰이므로 겹칠 수 없다(상대가 같은 ID를 두 번 불렀다면 앞 자리를 덮게 두지 않는다).
+    fn expect(&self, id: PeerId) -> Option<oneshot::Receiver<C>> {
+        let mut waiting = self.lock();
+        if waiting.contains_key(&id) {
+            return None;
+        }
         let (tx, rx) = oneshot::channel();
-        self.lock().insert(id, tx);
-        rx
+        waiting.insert(id, tx);
+        Some(rx)
     }
 
     /// 기다림을 거둔다(시간이 다 됐거나 그만뒀다).
@@ -412,11 +417,20 @@ where
         match accepted {
             Ok(conn) => {
                 let peer = conn.peer();
-                // 이 끝점에서 거는 쪽이 기다리던 되걸기 연결이면 넘겨준다(제공하지 않는다).
-                let Some(conn) = backs.claim(&peer, conn) else {
-                    continue;
+                let known = is_known(cfg.acl.as_ref(), &peer);
+                // 이 끝점에서 거는 쪽이 기다리던 되걸기 연결이면 넘겨준다(제공하지 않는다). 허용 목록에 있는
+                // 기기의 연결은 넘기지 않는다 — 기다리는 ID는 우리가 건 상대가 불러 준 것이라, 그 상대가
+                // 일회용 ID 대신 우리가 허용한 기기의 ID를 부르면 그 기기의 접속이 가로채인다(일회용 ID는
+                // 허용 목록에 있을 수 없다).
+                let conn = if known {
+                    conn
+                } else {
+                    match backs.claim(&peer, conn) {
+                        Some(conn) => conn,
+                        None => continue,
+                    }
                 };
-                match reserve(&table, peer, is_known(cfg.acl.as_ref(), &peer), &cfg.tunnel) {
+                match reserve(&table, peer, known, &cfg.tunnel) {
                     Some(slot) => {
                         let cfg = Arc::clone(&cfg);
                         let gate = Arc::new(DialGate {
@@ -1190,7 +1204,11 @@ async fn take_dial_back<T: Transport>(
                 self.0.forget(&self.1);
             }
         }
-        let waiting = backs.expect(id);
+        // 상대가 부른 ID가 일회용일 수 없는 것이면 받지 않는다 — 이 끝점 자신 · 지금 그 상대의 ID.
+        if id == transport.local_id() || id == conn.peer() {
+            return None;
+        }
+        let waiting = backs.expect(id)?;
         let _forget = Forget(backs, id);
         // 기다릴 자리를 적은 뒤에야 스트림을 닫는다 — 상대는 그것을 보고 건다.
         let _ = asked.finish().await;
@@ -1768,6 +1786,42 @@ mod tests {
         assert_eq!(conn.path_state(), PathState::Direct);
         // 기다리던 자리는 비었다.
         assert!(backs.lock().is_empty());
+    }
+
+    /// 기다리는 ID는 우리가 건 상대가 불러 준 것이다 — 그 상대가 우리가 허용한 기기의 ID를 불러도 그 기기의
+    /// 접속은 넘어가지 않고 평소처럼 제공된다. 허용 목록에 없는 ID(일회용)만 넘어간다. 같은 ID를 두 번
+    /// 기다릴 수도 없다.
+    #[tokio::test]
+    async fn a_waiting_slot_never_takes_the_connection_of_an_allowed_device() {
+        let svc = Service::Port(9);
+        let hub = MemHub::with_path(PathState::Direct);
+        let server = Arc::new(hub.endpoint(PeerId::from_bytes(B)));
+        let allowed = hub.endpoint(PeerId::from_bytes(A));
+        let stranger = hub.endpoint(PeerId::from_bytes([7; 32]));
+        let backs = Arc::new(DialBacks::new());
+        tokio::spawn(serve_sharing(
+            Arc::clone(&server),
+            Arc::new(ServeConfig {
+                acl: Arc::new(allow(svc)),
+                sessions: Arc::default(),
+                tunnel: TunnelConfig::default(),
+                audit: Arc::new(Log::default()),
+            }),
+            Arc::clone(&backs),
+        ));
+        let mut for_allowed = backs.expect(allowed.local_id()).expect("first wait");
+        assert!(backs.expect(allowed.local_id()).is_none());
+        let mut for_stranger = backs.expect(stranger.local_id()).expect("wait");
+
+        let target = PeerAddr::new(server.local_id());
+        let _kept = allowed.connect(&target).await.expect("connect");
+        let _gone = stranger.connect(&target).await.expect("connect");
+        // 모르는 ID의 연결은 넘어오고, 허용된 기기의 연결은 넘어오지 않는다(자리가 그대로 남는다).
+        let taken = timeout(Duration::from_secs(5), &mut for_stranger).await;
+        assert!(matches!(taken, Ok(Ok(_))));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(for_allowed.try_recv().is_err());
+        assert!(backs.lock().contains_key(&allowed.local_id()));
     }
 
     /// 제공 측에서 되걸기를 껐으면(`path.dial_back_secs=0`) 허용된 기기의 청도 들어주지 않는다.

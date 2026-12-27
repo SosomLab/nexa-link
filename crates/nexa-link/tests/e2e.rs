@@ -1107,9 +1107,22 @@ fn a_running_expose_takes_outgoing_links() {
     }
     assert!(closed, "local port stays open after unlink");
     // 거둔 것은 파일에서도 빠진다 — 다시 떠도 돌아오지 않는다.
-    let saved = std::fs::read_to_string(std::path::Path::new(home_a.path()).join("links.conf"))
-        .expect("links.conf");
-    assert_eq!(saved, "");
+    let file = std::path::Path::new(home_a.path()).join("links.conf");
+    assert_eq!(std::fs::read_to_string(&file).expect("links.conf"), "");
+
+    // 사람이 고치다 틀린 줄은 버리지 않는다 — 다음에 파일을 다시 써도 그대로 남는다.
+    run_ok(&["stop", "--home", home_a.path()]);
+    drop(a);
+    std::fs::write(&file, "link someone rdp 13389\n").expect("write links.conf");
+    let mut a = Agent::spawn(&["expose", "--home", home_a.path(), "--bind", "127.0.0.1:0"]);
+    a.wait_line("ready", &mut Vec::new());
+    link(&["--port", "0"]);
+    let saved = std::fs::read_to_string(&file).expect("links.conf");
+    assert!(
+        saved.starts_with(&format!("link {id_b} {service} ")),
+        "{saved}"
+    );
+    assert!(saved.ends_with("\nlink someone rdp 13389\n"), "{saved}");
     run_ok(&["stop", "--home", home_a.path()]);
 }
 

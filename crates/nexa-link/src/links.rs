@@ -104,14 +104,14 @@ impl Saved {
     }
 }
 
-/// 링크 파일의 글을 읽는다 — 읽은 줄들과 버린 줄 수.
-pub(crate) fn parse_saved(text: &str) -> (Vec<Saved>, usize) {
-    let (mut saved, mut bad) = (Vec::new(), 0);
+/// 링크 파일의 글을 읽는다 — 읽은 줄들과, 읽지 못한 줄들(그대로 — 다시 쓸 때 지우지 않는다).
+pub(crate) fn parse_saved(text: &str) -> (Vec<Saved>, Vec<String>) {
+    let (mut saved, mut bad) = (Vec::new(), Vec::new());
     for line in text.lines() {
         match Saved::parse(line) {
             Ok(Some(link)) => saved.push(link),
             Ok(None) => {}
-            Err(()) => bad += 1,
+            Err(()) => bad.push(line.to_owned()),
         }
     }
     (saved, bad)
@@ -173,6 +173,10 @@ pub(crate) struct LinkSetup<T: Transport> {
 struct State<C> {
     entries: Vec<Entry<C>>,
     parked: Vec<Saved>,
+    /// 파일에 있던, 읽지 못한 줄들 — 다시 쓸 때 그대로 둔다(사람이 고칠 수 있게).
+    unread: Vec<String>,
+    /// 파일을 읽지 못했다(권한 검사 등) — 그 파일을 덮어쓰지 않는다(저장돼 있던 링크가 사라진다).
+    frozen: bool,
 }
 
 /// 에이전트가 맡은 링크들.
@@ -261,6 +265,8 @@ where
             state: Mutex::new(State {
                 entries: Vec::new(),
                 parked: Vec::new(),
+                unread: Vec::new(),
+                frozen: false,
             }),
         })
     }
@@ -270,15 +276,25 @@ where
         let text = match nlink_plat::home::load_links_text(&self.setup.home) {
             Ok(text) => text,
             Err(e) => {
-                eprintln!("warning: saved links are not restored (links.conf: {e})");
+                eprintln!(
+                    "warning: saved links are not restored, and links made in this run will not be saved (links.conf: {e})"
+                );
+                self.state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .frozen = true;
                 return;
             }
         };
         let (saved, bad) = parse_saved(&text);
-        if bad > 0 {
-            eprintln!("warning: links.conf has {bad} line(s) that cannot be read; ignored");
+        if !bad.is_empty() {
+            eprintln!(
+                "warning: links.conf has {} line(s) that cannot be read; left as they are",
+                bad.len()
+            );
         }
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.unread = bad;
         for link in saved {
             let made = self.open_locked(
                 &mut state,
@@ -300,11 +316,15 @@ where
 
     /// 지금 목록을 파일에 쓴다. 쓰지 못해도 링크는 돈다 — 다시 뜰 때 되살아나지 않을 뿐이라 알리기만 한다.
     fn save(&self, state: &State<Dialed<T::Conn>>) {
+        if state.frozen {
+            return;
+        }
         let text: String = state
             .entries
             .iter()
             .map(|e| e.saved().line())
             .chain(state.parked.iter().map(Saved::line))
+            .chain(state.unread.iter().map(|line| format!("{line}\n")))
             .collect();
         if let Err(e) = nlink_plat::home::save_links_text(&self.setup.home, &text) {
             eprintln!("warning: links are not saved (links.conf: {e})");
@@ -359,6 +379,11 @@ where
                     "already linked on local port {}; unlink it first to move it",
                     entry.port
                 )),
+                // 주소 실마리는 도는 고리가 이미 쥐고 있다 — 말없이 버리지 않는다.
+                _ if !addrs.is_empty() && addrs != entry.addrs => Err(
+                    "already linked with other addresses; unlink it first to change them"
+                        .to_owned(),
+                ),
                 _ => Ok(entry.info()),
             };
         }
@@ -557,14 +582,17 @@ mod tests {
             },
         ];
         let text: String = links.iter().map(Saved::line).collect();
-        assert_eq!(parse_saved(&text), (links.to_vec(), 0));
+        assert_eq!(parse_saved(&text), (links.to_vec(), Vec::new()));
         // 주석 · 빈 줄은 세지 않고, 읽지 못하는 줄(포트 0 · 모르는 서비스 · 낱말 모자람 · 주소 넘침)은 그 줄만 버린다.
         let messy = format!(
             "# links\n\n{}link {peer} rdp 0\nlink {peer} nope 1\nlink {peer}\nallow {peer} rdp\n\
              link {peer} ssh 1 192.0.2.1:1 192.0.2.1:2 192.0.2.1:3 192.0.2.1:4\n",
             links[0].line()
         );
-        assert_eq!(parse_saved(&messy), (links[..1].to_vec(), 5));
+        let (read, unread) = parse_saved(&messy);
+        assert_eq!(read, links[..1].to_vec());
+        assert_eq!(unread.len(), 5);
+        assert_eq!(unread[0], format!("link {peer} rdp 0"));
     }
 
     #[test]

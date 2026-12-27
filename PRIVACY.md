@@ -8,6 +8,7 @@ This notice lists everything the program sends over the network, to whom, and ho
 
 - **Your device identity** (a private key) is created on the device and never leaves it. Only the public half, the device ID, is shown to others.
 - **Your allow list, settings and audit log** are files in the settings folder on your device. Nothing uploads them.
+- **Your links** (`nexa-link link`) are kept in `links.conf` in the same folder: the other device's ID, the service, the local port, and any address you gave for that device.
 - **The audit log is off by default.** If you turn it on (`audit.file`), it records connection attempts with the time, the other device's ID, the service and the byte count. It does not record what was sent in a session, and it does not record IP addresses.
 
 ## What is sent, and to whom
@@ -34,6 +35,7 @@ This notice lists everything the program sends over the network, to whom, and ho
 - **Bind to one address** (`net.bind`) so that only that address is offered to other devices, instead of every address your computer has.
 - **Turn on `acl.silent_deny`** so that devices you have not allowed get no answer at all.
 - **Keep your device ID to yourself.** A device needs your ID before it can attempt a connection.
+- **Remove links you no longer use** (`nexa-link unlink`). A link keeps trying to reach its device until you remove it, also after a restart, so a relay keeps seeing those attempts (their time and the ID you look for), and the link's local port stays open to programs on this computer.
 
 ## Known limits
 
