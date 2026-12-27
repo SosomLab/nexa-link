@@ -216,7 +216,9 @@ jobs:
           fi
           # 이름 규칙 = linux-repo `apps/nexa-link.toml`과 같아야 한다(바꾸면 두 곳을 함께).
           gh release view "${TAG}" -R "${GITHUB_REPOSITORY}" --json assets -q '.assets[].name' \
-            | grep -qx "nexa-link_${TAG#v}_amd64.deb" || { echo "::error::nexa-link_${TAG#v}_amd64.deb is not in the release"; exit 1; }
+            > names.txt
+          grep -qx "nexa-link_${TAG#v}_amd64.deb" names.txt || { echo "::error::nexa-link_${TAG#v}_amd64.deb is not in the release"; exit 1; }
+          grep -qx "nexa-link-${TAG#v}-1.x86_64.rpm" names.txt || echo "::warning::nexa-link-${TAG#v}-1.x86_64.rpm is not in the release - the dnf repository will not carry this version"
       - name: signal pkg.sosomlab.com
         if: env.SKIP != '1'
         env:

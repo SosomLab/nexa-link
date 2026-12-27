@@ -61,6 +61,13 @@ jobs:
           PKG="$(sed -n 's/^★ PACKAGE OK //p' package.log)"
           test -n "$PKG"
           NLINK_CI_SYSTEM=1 NLINK_PKG="$PKG" bash scripts/system-service-linux.sh
+          # Fedora 계열 설치본(.rpm): 만들고, Fedora · Rocky 컨테이너에 실제로 설치해 본다(서비스가 뜨고 답하는지까지).
+          sudo apt-get install -y -qq rpm >/dev/null
+          bash packaging/linux/build-rpm.sh > rpm.log 2>&1 || { cat rpm.log; exit 1; }
+          cat rpm.log
+          RPM="$(sed -n 's/^★ PACKAGE OK //p' rpm.log)"
+          test -n "$RPM"
+          bash scripts/rpm-check.sh "$RPM"
           bash packaging/portable/build-portable.sh
       - name: package (macos pkg)
         if: runner.os == 'macOS'
@@ -119,6 +126,7 @@ jobs:
           name: nexa-link-${{ matrix.os }}
           path: |
             target/packaging/*.deb
+            target/packaging/*.rpm
             target/packaging/*.pkg
             target/packaging/*.zip
             target/packaging/*.tar.gz

@@ -44,4 +44,30 @@ pkg_stage_docs() {
     || pkg_fail "third-party notices"
 }
 
+# Linux 설치본(.deb · .rpm)이 함께 쓰는 `/usr` 아래의 내용을 `<dir>/usr`에 놓는다: 실행 파일 · systemd 시스템 유닛 ·
+# 문서. 두 설치본이 같은 파일을 싣게 한 곳에서 만든다. 유닛 글은 프로그램이 직접 낸다
+# (`autostart --system --program /usr/bin/nexa-link`) — 손으로 쓴 사본을 두지 않는다.
+pkg_stage_linux() {
+  local root="$1" bin="$2"
+  mkdir -p "${root}/usr/bin" "${root}/usr/lib/systemd/system" "${root}/usr/share/doc/${PKG_NAME}"
+  install -m 755 "${bin}" "${root}/usr/bin/nexa-link"
+  "${bin}" autostart --system --program /usr/bin/nexa-link > "${root}/usr/lib/systemd/system/nexa-link.service" \
+    || pkg_fail "unit"
+  grep -q '^# WARNING' "${root}/usr/lib/systemd/system/nexa-link.service" && pkg_fail "unit warns about the program path"
+  chmod 644 "${root}/usr/lib/systemd/system/nexa-link.service"
+  pkg_stage_docs "${root}/usr/share/doc/${PKG_NAME}"
+  cat > "${root}/usr/share/doc/${PKG_NAME}/copyright" <<COPY
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: nexa-link
+Source: ${PKG_HOMEPAGE}
+
+Files: *
+Copyright: SosomLab
+License: PolyForm-Noncommercial-1.0.0
+ See /usr/share/doc/${PKG_NAME}/LICENSE.md for the full text.
+ Commercial use requires a separate license.
+COPY
+  chmod 644 "${root}/usr/share/doc/${PKG_NAME}"/*
+}
+
 pkg_fail() { echo "★ PACKAGE 실패: $*"; exit 1; }
