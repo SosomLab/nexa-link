@@ -320,6 +320,74 @@ where
     <T::Conn as Connection>::Send: 'static,
     <T::Conn as Connection>::Recv: 'static,
 {
+    serve_sharing(transport, cfg, Arc::new(DialBacks::new())).await
+}
+
+/// 되걸려 올 연결을 기다리는 자리들 — 한 끝점이 접속을 **받으면서**(이 모듈의 [`serve`]) 다른 기기로
+/// **걸기도** 할 때 쓴다. 되걸려 온 연결은 받는 고리 하나로만 들어오므로, 거는 쪽([`dial_sharing`])이
+/// 기다리는 일회용 ID를 여기에 적어 두면 받는 고리가 그 연결을 제공하지 않고 넘겨준다.
+#[derive(Debug)]
+pub struct DialBacks<C> {
+    waiting: Mutex<std::collections::HashMap<PeerId, oneshot::Sender<C>>>,
+}
+
+impl<C> Default for DialBacks<C> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<C> DialBacks<C> {
+    /// 빈 등록부.
+    pub fn new() -> Self {
+        Self {
+            waiting: Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    fn lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<PeerId, oneshot::Sender<C>>> {
+        self.waiting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `id`로 걸려 올 연결을 기다린다고 적는다.
+    fn expect(&self, id: PeerId) -> oneshot::Receiver<C> {
+        let (tx, rx) = oneshot::channel();
+        self.lock().insert(id, tx);
+        rx
+    }
+
+    /// 기다림을 거둔다(시간이 다 됐거나 그만뒀다).
+    fn forget(&self, id: &PeerId) {
+        self.lock().remove(id);
+    }
+
+    /// 받은 연결이 기다리던 것이면 넘겨주고 `None`, 아니면 그대로 돌려준다.
+    fn claim(&self, peer: &PeerId, conn: C) -> Option<C> {
+        let Some(waiter) = self.lock().remove(peer) else {
+            return Some(conn);
+        };
+        // 기다리던 쪽이 이미 떠났으면 연결을 버린다(일회용 ID는 그 한 번을 위한 것이다).
+        let _ = waiter.send(conn);
+        None
+    }
+}
+
+/// [`serve`]와 같되, 같은 끝점으로 거는 쪽과 되걸기 등록부를 함께 쓴다.
+pub async fn serve_sharing<T>(
+    transport: Arc<T>,
+    cfg: Arc<ServeConfig>,
+    backs: Arc<DialBacks<T::Conn>>,
+) -> TunnelEnd
+where
+    T: Transport + 'static,
+    T::Conn: 'static,
+    <T::Conn as Connection>::Send: 'static,
+    <T::Conn as Connection>::Recv: 'static,
+{
     if let Err(end) = check_policy(cfg.tunnel.policy) {
         return end;
     }
@@ -344,6 +412,10 @@ where
         match accepted {
             Ok(conn) => {
                 let peer = conn.peer();
+                // 이 끝점에서 거는 쪽이 기다리던 되걸기 연결이면 넘겨준다(제공하지 않는다).
+                let Some(conn) = backs.claim(&peer, conn) else {
+                    continue;
+                };
                 match reserve(&table, peer, is_known(cfg.acl.as_ref(), &peer), &cfg.tunnel) {
                     Some(slot) => {
                         let cfg = Arc::clone(&cfg);
@@ -388,6 +460,9 @@ struct DialAsk {
     peer: PeerId,
     /// 되거는 끝점의 일회용 기기 ID를 돌려받는 자리. 들어주지 못하면 `None`.
     answer: oneshot::Sender<Option<PeerId>>,
+    /// 청한 쪽이 답을 읽고 받을 채비를 마쳤다는 신호(청한 쪽이 스트림을 닫으면 온다). 그 전에 걸면,
+    /// 접속도 받고 있는 끝점에서는 되건 연결이 기다리는 자리보다 먼저 닿아 보통 접속으로 받아들여진다.
+    go: oneshot::Receiver<()>,
 }
 
 /// 연결 하나가 되걸기를 청할 수 있는 자리 — 연결마다 한 번만 쓴다(허용된 기기라도 끝점을 줄줄이
@@ -420,7 +495,7 @@ async fn dial_back<T>(
         let _ = ask.answer.send(None);
         return;
     };
-    if ask.answer.send(Some(eph.local_id())).is_ok() {
+    if ask.answer.send(Some(eph.local_id())).is_ok() && ask.go.await.is_ok() {
         cfg.audit.dialed_back(ask.peer, true);
         let target = PeerAddr {
             id: ask.peer,
@@ -806,24 +881,37 @@ async fn answer_dial_back<S: SendStream, R: RecvStream>(
         _ if cfg.tunnel.dial_back_after.is_zero() => None,
         Some(gate) if !gate.used.swap(true, Ordering::Relaxed) => {
             let (answer, answered) = oneshot::channel();
-            match gate.tx.try_send(DialAsk { peer, answer }) {
+            let (go, gone) = oneshot::channel();
+            match gate.tx.try_send(DialAsk {
+                peer,
+                answer,
+                go: gone,
+            }) {
                 Ok(()) => timeout(cfg.tunnel.header_timeout, answered)
                     .await
                     .ok()
                     .and_then(Result::ok)
-                    .flatten(),
+                    .flatten()
+                    .map(|id| (id, go)),
                 Err(_) => None,
             }
         }
         _ => None,
     };
     match id {
-        Some(id) => {
+        Some((id, go)) => {
             let mut out = Vec::with_capacity(RESPONSE_LEN + DIAL_BACK_ID_LEN);
             out.extend_from_slice(&Reply::Ok.encode());
             out.extend_from_slice(id.as_bytes());
             if send.write_all(&out).await.is_ok() {
                 let _ = send.finish().await;
+                // 청한 쪽이 답을 읽고 스트림을 닫을 때까지 기다렸다가 건다(닫힘이 보이지 않으면 상한에서 건다).
+                let mut rest = [0u8; 8];
+                let _ = timeout(cfg.tunnel.header_timeout, async {
+                    while matches!(recv.read(&mut rest).await, Ok(n) if n > 0) {}
+                })
+                .await;
+                let _ = go.send(());
             }
             recv.stop();
         }
@@ -1021,6 +1109,18 @@ pub async fn dial<T: Transport>(
     cfg: &TunnelConfig,
     audit: &dyn Audit,
 ) -> TransportResult<Dialed<T::Conn>> {
+    dial_sharing(transport, target, cfg, audit, None).await
+}
+
+/// [`dial`]과 같되, 이 끝점이 접속도 받고 있으면([`serve_sharing`]) 그 등록부를 준다 — 되걸려 온 연결을
+/// 직접 받지 않고 받는 고리에게서 넘겨받는다(받는 고리가 둘이면 서로의 연결을 가로챈다).
+pub async fn dial_sharing<T: Transport>(
+    transport: &T,
+    target: &PeerAddr,
+    cfg: &TunnelConfig,
+    audit: &dyn Audit,
+    backs: Option<&DialBacks<T::Conn>>,
+) -> TransportResult<Dialed<T::Conn>> {
     let conn = transport.connect(target).await?;
     let peer = conn.peer();
     let back = if cfg.dial_back_after.is_zero() || cfg.policy != PathPolicy::DirectOnly {
@@ -1034,7 +1134,7 @@ pub async fn dial<T: Transport>(
             Err(_) => tokio::select! {
                 biased;
                 _ = wait_direct(&conn) => None,
-                back = take_dial_back(transport, &conn, cfg) => back,
+                back = take_dial_back(transport, &conn, cfg, backs) => back,
             },
         }
     };
@@ -1075,11 +1175,28 @@ async fn take_dial_back<T: Transport>(
     transport: &T,
     conn: &T::Conn,
     cfg: &TunnelConfig,
+    backs: Option<&DialBacks<T::Conn>>,
 ) -> Option<T::Conn> {
-    let id = timeout(cfg.header_timeout, ask_dial_back(conn))
+    let (id, mut asked) = timeout(cfg.header_timeout, ask_dial_back_held(conn))
         .await
         .ok()
         .flatten()?;
+    if let Some(backs) = backs {
+        // 받는 고리가 따로 있다 — 그 고리가 넘겨주기를 기다린다. 이 함수가 중간에 버려져도(처음 연결이 먼저
+        // 열렸다) 적어 둔 자리가 남지 않게 지킴이가 거둔다.
+        struct Forget<'a, C>(&'a DialBacks<C>, PeerId);
+        impl<C> Drop for Forget<'_, C> {
+            fn drop(&mut self) {
+                self.0.forget(&self.1);
+            }
+        }
+        let waiting = backs.expect(id);
+        let _forget = Forget(backs, id);
+        // 기다릴 자리를 적은 뒤에야 스트림을 닫는다 — 상대는 그것을 보고 건다.
+        let _ = asked.finish().await;
+        return timeout(cfg.timers.direct_wait, waiting).await.ok()?.ok();
+    }
+    let _ = asked.finish().await;
     // 그 일회용 ID로 걸려 오는 연결만 받는다 — 그 밖의 것은 닫는다(접속 측은 받는 쪽이 아니다).
     timeout(cfg.timers.direct_wait, async {
         loop {
@@ -1097,7 +1214,15 @@ async fn take_dial_back<T: Transport>(
 
 /// 되걸기 청을 보내고 답(되거는 끝점의 일회용 기기 ID)을 읽는다. 이 스트림은 직접 경로에 묶지 않는다 —
 /// 직접 경로가 없어서 청하는 것이다. 오가는 것은 머리말과 ID뿐이다.
+#[cfg(test)]
 async fn ask_dial_back<C: Connection>(conn: &C) -> Option<PeerId> {
+    let (id, mut send) = ask_dial_back_held(conn).await?;
+    let _ = send.finish().await;
+    Some(id)
+}
+
+/// 위와 같되 스트림을 닫지 않고 돌려준다 — 닫는 것이 "이제 걸어도 된다"는 신호다(받을 채비를 마친 뒤 닫는다).
+async fn ask_dial_back_held<C: Connection>(conn: &C) -> Option<(PeerId, C::Send)> {
     let (mut send, mut recv) = conn.open_stream().await.ok()?;
     send.write_all(&Request::dial_back().encode()).await.ok()?;
     let mut buf = [0u8; RESPONSE_LEN + DIAL_BACK_ID_LEN];
@@ -1109,12 +1234,12 @@ async fn ask_dial_back<C: Connection>(conn: &C) -> Option<PeerId> {
             Ok(n) => filled += n,
         }
     }
-    let _ = send.finish().await;
     if filled < buf.len() || Reply::decode(&buf[..RESPONSE_LEN]) != Ok(Some(Reply::Ok)) {
+        let _ = send.finish().await;
         return None;
     }
     let id: [u8; DIAL_BACK_ID_LEN] = buf[RESPONSE_LEN..].try_into().ok()?;
-    Some(PeerId::from_bytes(id))
+    Some((PeerId::from_bytes(id), send))
 }
 
 /// TCP 리스너가 있으면 연결을 받고, 없으면 영원히 기다린다(UDP만 받는 서비스).
@@ -1602,6 +1727,47 @@ mod tests {
         let first = ask_dial_back(&conn).await.expect("first ask");
         assert_ne!(first, b_id);
         assert_eq!(ask_dial_back(&conn).await, None);
+    }
+
+    /// 접속을 받고 있는 끝점에서 걸어도 되걸기가 된다 — 되걸려 온 연결은 받는 고리로 들어오지만 등록부를
+    /// 거쳐 거는 쪽에 넘어간다(제공되지 않는다). 등록부 없이 걸면 받는 고리가 그 연결을 가져가 버린다.
+    #[tokio::test]
+    async fn an_endpoint_that_serves_can_also_dial_and_take_the_dial_back() {
+        let svc = Service::Port(9);
+        let hub = MemHub::with_path(PathState::RelayOnly).dial_back_path(PathState::Direct);
+        let a = Arc::new(hub.endpoint(PeerId::from_bytes(A)));
+        let b = Arc::new(hub.endpoint(PeerId::from_bytes(B)));
+        let serve_cfg = |log: &Arc<Log>| {
+            Arc::new(ServeConfig {
+                acl: Arc::new(allow(svc)),
+                sessions: Arc::default(),
+                tunnel: TunnelConfig::default(),
+                audit: log.clone(),
+            })
+        };
+        let (a_log, b_log) = (Arc::new(Log::default()), Arc::new(Log::default()));
+        let backs = Arc::new(DialBacks::new());
+        tokio::spawn(serve_sharing(
+            Arc::clone(&a),
+            serve_cfg(&a_log),
+            Arc::clone(&backs),
+        ));
+        tokio::spawn(serve(Arc::clone(&b), serve_cfg(&b_log)));
+
+        let conn = dial_sharing(
+            a.as_ref(),
+            &PeerAddr::new(b.local_id()),
+            &quick_dial(),
+            &NoAudit,
+            Some(backs.as_ref()),
+        )
+        .await
+        .expect("dial");
+        assert!(conn.dialed_back());
+        assert_eq!(conn.peer(), b.local_id());
+        assert_eq!(conn.path_state(), PathState::Direct);
+        // 기다리던 자리는 비었다.
+        assert!(backs.lock().is_empty());
     }
 
     /// 제공 측에서 되걸기를 껐으면(`path.dial_back_secs=0`) 허용된 기기의 청도 들어주지 않는다.
