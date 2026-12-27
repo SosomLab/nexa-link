@@ -43,8 +43,11 @@ cp -a %{_stagedir}/usr %{buildroot}/
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload || :
   if [ "$1" -eq 1 ]; then
-    systemctl enable --now nexa-link.service || :
-    echo "nexa-link: the system service is running. Nobody can connect until you allow a device:"
+    if systemctl enable --now nexa-link.service; then
+      echo "nexa-link: the system service is running. Nobody can connect until you allow a device:"
+    else
+      echo "nexa-link: the system service did not start (sudo systemctl status nexa-link). Once it runs, allow a device:"
+    fi
     echo "  sudo nexa-link --system id"
     echo "  sudo nexa-link --system allow <peer-id> <service>"
   fi

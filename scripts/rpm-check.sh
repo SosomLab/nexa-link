@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # .rpm을 Fedora 계열 컨테이너에 실제로 설치해 본다(Docker). 이 기기에는 아무것도 설치하지 않는다.
 #
-#   scripts/rpm-check.sh <rpm 파일> [이미지 ...]      (기본 이미지 = fedora:latest rockylinux:9)
+#   scripts/rpm-check.sh <rpm 파일> [이미지 ...]      (기본 이미지 = fedora:45 rockylinux:9)
 #
 # 이미지마다 두 가지를 본다:
 #  1) 보통 컨테이너(systemd 없음): dnf로 설치 → 판 번호 → 파일 → 제거 → 남은 프로그램 파일 없음.
@@ -12,7 +12,7 @@ set -u
 RPM="${1:?usage: rpm-check.sh <rpm> [image ...]}"; shift
 [ -f "${RPM}" ] || { echo "★ RPM-CHECK 실패: no such file: ${RPM}"; exit 1; }
 command -v docker >/dev/null 2>&1 || { echo "SKIP: docker not found"; exit 99; }
-[ $# -gt 0 ] || set -- fedora:latest rockylinux:9
+[ $# -gt 0 ] || set -- fedora:45 rockylinux:9
 DIR="$(cd "$(dirname "${RPM}")" && pwd)"; FILE="$(basename "${RPM}")"
 VERSION="$(printf '%s' "${FILE}" | sed -n 's/^nexa-link-\(.*\)-1\.[a-z0-9_]*\.rpm$/\1/p')"
 [ -n "${VERSION}" ] || { echo "★ RPM-CHECK 실패: unexpected file name: ${FILE}"; exit 1; }
