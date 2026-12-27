@@ -4,7 +4,7 @@
 use crate::i18n::{t, tf, Msg};
 use std::path::{Path, PathBuf};
 
-use nlink_core::control::{self, Changes, ControlError, Request, Status};
+use nlink_core::control::{self, Changes, ControlError, LinkState, Request, Status};
 use nlink_core::id::PeerId;
 use nlink_core::service::Service;
 use nlink_core::wire::Kind;
@@ -46,7 +46,14 @@ pub(crate) enum Action {
         peer: PeerId,
         services: Vec<Service>,
     },
+    /// 그 기기의 서비스를 이 PC의 로컬 포트로 가져온다(`nexa-link link` — 에이전트가 맡아 이어 둔다).
+    Link { peer: PeerId, service: Service },
+    /// 맡긴 연결을 거둔다(`nexa-link unlink`).
+    Unlink { peer: PeerId, service: Service },
 }
+
+/// 창이 "연결" 버튼을 내놓는 서비스들 — 기본 로컬 포트가 있는 것(그 밖의 것은 명령줄 `link --port`로).
+const LINKABLE: [Service; 3] = [Service::Rdp, Service::Vnc, Service::Ssh];
 
 impl Action {
     /// 버튼에 적는 글.
@@ -55,12 +62,15 @@ impl Action {
             Self::Start => t(Msg::Start),
             Self::Stop => t(Msg::Stop),
             Self::Revoke { .. } => t(Msg::Revoke),
+            Self::Link { .. } => t(Msg::Connect),
+            Self::Unlink { .. } => t(Msg::Disconnect),
         }
     }
 
-    /// 두 번 눌러야 하는가 — 열린 세션을 끊는 것(끝내기 · 거두기)만. 띄우기는 잃는 것이 없어 한 번에 한다.
+    /// 두 번 눌러야 하는가 — 열린 세션을 끊는 것(끝내기 · 거두기 · 끊기)만. 띄우기 · 연결은 잃는 것이 없어
+    /// 한 번에 한다.
     pub(crate) fn confirms(&self) -> bool {
-        !matches!(self, Self::Start)
+        !matches!(self, Self::Start | Self::Link { .. })
     }
 
     /// 보낼 요청들. 요청 하나가 실을 수 있는 서비스 수에는 상한이 있다(`control::MAX_SERVICES`) — 허용 목록의
@@ -76,6 +86,16 @@ impl Action {
                     services: part.to_vec(),
                 })
                 .collect(),
+            Self::Link { peer, service } => vec![Request::Link {
+                peer: *peer,
+                service: *service,
+                port: None,
+                addrs: Vec::new(),
+            }],
+            Self::Unlink { peer, service } => vec![Request::Unlink {
+                peer: *peer,
+                service: Some(*service),
+            }],
         }
     }
 
@@ -93,6 +113,7 @@ impl Action {
         let where_ = match self {
             Self::Start | Self::Stop => t(Msg::WhereStatus),
             Self::Revoke { .. } => t(Msg::WhereList),
+            Self::Link { .. } | Self::Unlink { .. } => t(Msg::WhereLinks),
         };
         let send = |request: &Request| {
             ask(&request.encode()).map_err(|e| match e.kind() {
@@ -138,6 +159,28 @@ impl Action {
                     (false, _) => tf(Msg::Revoked, &[&names.join(","), &who]),
                     (true, true) => tf(Msg::RevokedAll, &[&who]),
                     (true, false) => tf(Msg::NothingToRevoke, &[&who]),
+                })
+            }
+            Self::Link { peer, service } | Self::Unlink { peer, service } => {
+                let who = peer.short();
+                let reply = send(&self.requests()[0])?;
+                let links = control::parse_links(&reply).map_err(failed)?;
+                Ok(match (self, links.first()) {
+                    (Self::Link { .. }, Some(link)) => tf(
+                        Msg::Linked,
+                        &[
+                            service,
+                            &who,
+                            &format!("127.0.0.1:{}", link.port),
+                            &link.state.word(),
+                        ],
+                    ),
+                    // 맡았다는 답에 줄이 없다 — 됐는지 알 수 없다.
+                    (Self::Link { .. }, None) => {
+                        return Err(tf(Msg::NotConfirmed, &[&"no link line", &where_]))
+                    }
+                    (_, Some(_)) => tf(Msg::Unlinked, &[service, &who]),
+                    (_, None) => tf(Msg::NothingToUnlink, &[&who]),
                 })
             }
         }
@@ -354,6 +397,33 @@ impl Model {
                         ),
                     ));
                 }
+                if !status.links.is_empty() {
+                    out.push((Tone::Head, tf(Msg::Links, &[&status.links.len()])));
+                }
+                for link in &status.links {
+                    let tone = match link.state {
+                        LinkState::Direct => Tone::Good,
+                        LinkState::Retrying => Tone::Bad,
+                        LinkState::Connecting | LinkState::Opening => Tone::Dim,
+                    };
+                    actions.push((
+                        out.len(),
+                        Action::Unlink {
+                            peer: link.peer,
+                            service: link.service,
+                        },
+                    ));
+                    out.push((
+                        tone,
+                        format!(
+                            "{}  127.0.0.1:{}  {}  {}",
+                            link.service,
+                            link.port,
+                            link.state.word(),
+                            link.peer
+                        ),
+                    ));
+                }
                 match rules {
                     Err(why) => {
                         out.push((Tone::Head, t(Msg::Allowed).to_owned()));
@@ -375,6 +445,37 @@ impl Model {
                                 actions.push((out.len(), action));
                             }
                             out.push((row.tone, row.text));
+                        }
+                        // 연결할 수 있는 곳 — 허용 목록의 기기들(내 기기끼리는 서로 허용해 둔다). 이미 맡긴
+                        // 것은 위 "나가는 연결"에 있으므로 뺀다. 목록에 없는 기기 · 다른 서비스는 명령줄
+                        // `nexa-link link`로 건다.
+                        let mut peers: Vec<PeerId> = Vec::new();
+                        for line in text.lines() {
+                            let mut words = line.split_whitespace();
+                            if let (Some("allow"), Some(Ok(peer))) =
+                                (words.next(), words.next().map(str::parse::<PeerId>))
+                            {
+                                if !peers.contains(&peer) {
+                                    peers.push(peer);
+                                }
+                            }
+                        }
+                        let offers: Vec<(PeerId, Service)> = peers
+                            .iter()
+                            .flat_map(|peer| LINKABLE.iter().map(move |s| (*peer, *s)))
+                            .filter(|(peer, service)| {
+                                !status
+                                    .links
+                                    .iter()
+                                    .any(|l| l.peer == *peer && l.service == *service)
+                            })
+                            .collect();
+                        if !offers.is_empty() {
+                            out.push((Tone::Head, t(Msg::ConnectTo).to_owned()));
+                        }
+                        for (peer, service) in offers {
+                            actions.push((out.len(), Action::Link { peer, service }));
+                            out.push((Tone::Text, format!("{service}  {peer}")));
                         }
                     }
                 }
@@ -553,6 +654,83 @@ mod tests {
             )),
             "{dump}"
         );
+    }
+
+    /// 나가는 연결: 맡긴 것은 끊기 버튼과 함께 보이고, 허용 목록의 기기마다 아직 맡기지 않은 서비스에 연결
+    /// 버튼이 붙는다. 버튼은 명령줄 `link` · `unlink`와 같은 요청을 보낸다.
+    #[test]
+    fn links_are_listed_with_disconnect_and_allowed_devices_offer_connect() {
+        use nlink_core::control::LinkInfo;
+        let peer = PeerId::from_bytes([9; 32]);
+        let mut status = status();
+        status.links = vec![LinkInfo {
+            peer,
+            service: Service::Rdp,
+            port: 13389,
+            state: LinkState::Direct,
+        }];
+        let model = Model {
+            home: PathBuf::from("/x"),
+            agent: Agent::Running {
+                status,
+                rules: Ok(format!("allow {peer} ssh\n")),
+            },
+        };
+        let dump = model.dump_at(0);
+        assert!(
+            dump.contains(&format!(
+                "# Outgoing connections (1)\n+ rdp  127.0.0.1:13389  direct  {peer}  [2 Disconnect]\n"
+            )),
+            "{dump}"
+        );
+        // rdp는 이미 맡겼으므로 빠진다.
+        assert!(
+            dump.ends_with(&format!(
+                "# Connect to a device\n  vnc  {peer}  [4 Connect]\n  ssh  {peer}  [5 Connect]\n"
+            )),
+            "{dump}"
+        );
+        let link = Action::Link {
+            peer,
+            service: Service::Ssh,
+        };
+        let unlink = Action::Unlink {
+            peer,
+            service: Service::Rdp,
+        };
+        assert!(!link.confirms());
+        assert!(unlink.confirms());
+        let made = LinkInfo {
+            peer,
+            service: Service::Ssh,
+            port: 10022,
+            state: LinkState::Connecting,
+        };
+        let said = link.perform(|request| {
+            assert_eq!(request, format!("nlctl 1 link {peer} ssh\n"));
+            Ok(control::encode_links(&[made]))
+        });
+        assert_eq!(
+            said,
+            Ok(format!(
+                "ssh of {} is at 127.0.0.1:10022 on this PC (connecting)",
+                peer.short()
+            ))
+        );
+        let said = unlink.perform(|request| {
+            assert_eq!(request, format!("nlctl 1 unlink {peer} rdp\n"));
+            Ok(control::encode_links(&[]))
+        });
+        assert_eq!(
+            said,
+            Ok(format!(
+                "nothing to disconnect for {} (it was already gone)",
+                peer.short()
+            ))
+        );
+        // 에이전트가 거절하면(포트 사용 중 등) 그 까닭이 그대로 나온다.
+        let refused = link.perform(|_| Ok(control::encode_failure("local port 10022: in use")));
+        assert!(refused.unwrap_err().contains("local port 10022"), "refused");
     }
 
     #[test]

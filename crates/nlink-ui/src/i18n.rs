@@ -65,6 +65,14 @@ catalog! {
     Start => "Start", "시작";
     Stop => "Stop", "중지";
     Revoke => "Revoke", "회수";
+    Connect => "Connect", "연결";
+    Disconnect => "Disconnect", "끊기";
+    WhereLinks => "outgoing connections", "나가는 연결";
+    Linked => "{} of {} is at {} on this PC ({})", "{} · 기기 {} — 이 PC의 {}로 접속합니다({})";
+    Unlinked => "disconnected {} of {}", "끊었습니다: {} · 기기 {}";
+    NothingToUnlink => "nothing to disconnect for {} (it was already gone)", "기기 {}에서 끊을 것이 없습니다(이미 없습니다)";
+    Links => "Outgoing connections ({})", "나가는 연결 ({})";
+    ConnectTo => "Connect to a device", "기기에 연결";
     // 시킨 일의 결과.
     LastAction => "Last action - {}: {}", "마지막 동작 - {}: {}";
     WhereStatus => "status", "상태";
