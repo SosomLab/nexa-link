@@ -114,6 +114,16 @@ pub(crate) struct Saved {
 }
 
 impl Saved {
+    /// 돌지 않는 채 저장만 돼 있는 링크의 모습.
+    fn info(&self) -> LinkInfo {
+        LinkInfo {
+            peer: self.peer,
+            service: self.service,
+            port: self.port,
+            state: LinkState::Stopped,
+        }
+    }
+
     fn line(&self) -> String {
         let mut line = format!("link {} {} {}", self.peer, self.service, self.port);
         for addr in &self.addrs {
@@ -393,7 +403,12 @@ where
     /// 지금 맡고 있는 링크들.
     pub(crate) fn snapshot(&self) -> Vec<LinkInfo> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.entries.iter().map(Entry::info).collect()
+        state
+            .entries
+            .iter()
+            .map(Entry::info)
+            .chain(state.parked.iter().map(Saved::info))
+            .collect()
     }
 
     /// 링크를 건다. 이미 같은 기기 · 서비스의 링크가 있으면 그것을 그대로 알려 준다(포트를 달리 청했으면 거절).
@@ -482,11 +497,14 @@ where
     pub(crate) fn close(&self, peer: PeerId, service: Option<Service>) -> Vec<LinkInfo> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut closed = Vec::new();
-        let parked = state.parked.len();
-        state
-            .parked
-            .retain(|p| p.peer != peer || service.is_some_and(|s| s != p.service));
-        let forgotten = state.parked.len() != parked;
+        // 돌지 않는 채 저장만 돼 있던 것도 거둔 것으로 알린다.
+        state.parked.retain(|p| {
+            if p.peer != peer || service.is_some_and(|s| s != p.service) {
+                return true;
+            }
+            closed.push(p.info());
+            false
+        });
         state.entries.retain(|entry| {
             if entry.peer != peer || service.is_some_and(|s| s != entry.service) {
                 return true;
@@ -501,7 +519,7 @@ where
             );
             false
         });
-        if forgotten || !closed.is_empty() {
+        if !closed.is_empty() {
             self.save(&state);
         }
         closed

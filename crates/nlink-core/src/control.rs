@@ -12,7 +12,7 @@
 //!        relay <URL> <connecting|connected|refused|failing>       (쓰는 릴레이마다 한 줄)
 //!        session <기기 ID> <서비스> <tcp|udp> <열린 지 몇 초>     (세션마다 한 줄)
 //!        udp <sending|held>        (바로 앞 UDP 세션의 지금 모습 — 한 번이라도 보낸 뒤에만 · 없을 수 있다)
-//!        link <기기 ID> <서비스> <로컬 포트> <connecting|opening|direct|refused|unavailable|retrying>   (에이전트가 맡은 나가는 접속마다 한 줄)
+//!        link <기기 ID> <서비스> <로컬 포트> <connecting|opening|direct|refused|unavailable|retrying|stopped>   (에이전트가 맡은 나가는 접속마다 한 줄)
 //!        end
 //! 오류:  err <까닭>
 //!
@@ -308,6 +308,9 @@ pub enum LinkState {
     Unavailable,
     /// 끊겼거나 붙지 못해 다시 해 보려고 기다리는 중.
     Retrying,
+    /// 저장돼 있지만 돌지 않는다 — 에이전트가 뜰 때 되살리지 못했다(로컬 포트를 다른 프로그램이 쓰는 중 등).
+    /// 에이전트가 다시 뜨면 또 해 본다.
+    Stopped,
 }
 
 impl LinkState {
@@ -320,6 +323,7 @@ impl LinkState {
             Self::Refused => "refused",
             Self::Unavailable => "unavailable",
             Self::Retrying => "retrying",
+            Self::Stopped => "stopped",
         }
     }
 
@@ -331,6 +335,7 @@ impl LinkState {
             Self::Refused,
             Self::Unavailable,
             Self::Retrying,
+            Self::Stopped,
         ]
         .into_iter()
         .find(|s| s.word() == word)

@@ -1146,6 +1146,24 @@ fn a_running_expose_takes_outgoing_links() {
     a.wait_line("ready", &mut Vec::new());
     link(&["--port", "0"]);
     let saved = std::fs::read_to_string(&file).expect("links.conf");
+    // 포트를 다른 프로그램이 쥐고 있어 되살리지 못한 링크는 `stopped`로 보이고, 거두면 파일에서 빠진다.
+    run_ok(&["stop", "--home", home_a.path()]);
+    drop(a);
+    let held = TcpListener::bind("127.0.0.1:0").expect("hold a port");
+    let port = held.local_addr().expect("addr").port();
+    std::fs::write(&file, format!("link {id_b} ssh {port}\n")).expect("write links.conf");
+    let mut a = Agent::spawn(&["expose", "--home", home_a.path(), "--bind", "127.0.0.1:0"]);
+    a.wait_line("ready", &mut Vec::new());
+    let status = run_ok(&["status", "--home", home_a.path()]);
+    assert!(
+        status.contains(&format!("link {id_b} ssh 127.0.0.1:{port} stopped\n")),
+        "{status}"
+    );
+    assert_eq!(
+        run_ok(&["unlink", &id_b, "ssh", "--home", home_a.path()]),
+        format!("unlinked {id_b} ssh\n")
+    );
+    assert_eq!(std::fs::read_to_string(&file).expect("links.conf"), "");
     assert!(
         saved.starts_with(&format!("link {id_b} {service} ")),
         "{saved}"
