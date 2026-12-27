@@ -852,7 +852,7 @@ fn two_real_programs_say_why_on_a_relay_only_network_and_work_when_a_direct_path
             input
         };
         if stop {
-            // 세션이 열린 채 제공 측을 멈춘다 — 접속 측이 곧바로 알아야 한다(아래 20초 안에 끝난다 ·
+            // 세션이 열린 채 제공 측을 멈춘다 — 접속 측이 곧바로 알아야 한다(아래 10초 안에 끝난다 ·
             // 되건 세션의 끝점이 닫히지 않으면 유휴 시간 초과인 25초가 걸렸다).
             let out = std::process::Command::new(&bin)
                 .args(["stop", "--home", &serving])

@@ -153,6 +153,9 @@ pub struct IrohTransport {
     /// 이 끝점에서 뽑은 일회용 끝점들 — 이 끝점을 닫을 때 함께 닫는다. 되건 세션을 맡은 태스크가 중단되면
     /// 제 끝점을 닫지 못하고, 그러면 상대는 유휴 시간 초과까지 세션이 끝난 줄 모른다.
     children: std::sync::Arc<std::sync::Mutex<Vec<Endpoint>>>,
+    /// 이 끝점이 일회용 끝점이면, 저를 뽑은 끝점의 목록 — 닫힐 때 거기서 빠진다(닫힌 끝점이 목록에 남아
+    /// 메모리를 붙들지 않게 · DR-17).
+    listed_in: Option<std::sync::Arc<std::sync::Mutex<Vec<Endpoint>>>>,
 }
 
 // 디버그 출력에 릴레이 토큰이 나오지 않게 한다(있다 · 없다만).
@@ -410,6 +413,7 @@ impl IrohTransport {
             opts: kept,
             trust_test_relay,
             children: std::sync::Arc::default(),
+            listed_in: None,
         })
     }
 }
@@ -499,12 +503,16 @@ impl Transport for IrohTransport {
             child.close().await;
         }
         self.ep.close().await;
+        if let Some(Ok(mut list)) = self.listed_in.as_ref().map(|l| l.lock()) {
+            list.retain(|ep| !ep.is_closed());
+        }
     }
 
     async fn ephemeral(&self) -> TransportResult<Self> {
         // 새 소켓(임의 포트) · 일회용 신원. 릴레이 · 전송 조정은 이 끝점과 같다.
-        let eph =
+        let mut eph =
             Self::bind_inner(generate_secret(), self.opts.clone(), self.trust_test_relay).await?;
+        eph.listed_in = Some(std::sync::Arc::clone(&self.children));
         if let Ok(mut list) = self.children.lock() {
             list.retain(|ep| !ep.is_closed());
             list.push(eph.ep.clone());
