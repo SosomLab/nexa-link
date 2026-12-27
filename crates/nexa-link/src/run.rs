@@ -7,8 +7,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use nlink_agent::tunnel::{
-    bind_loopback_near, bind_loopback_udp, forward, proxy as proxy_stream, serve, Audit,
-    ForwardConfig, Listeners, ServeConfig, StreamReport, TunnelEnd,
+    bind_loopback_near, bind_loopback_udp, forward, proxy as proxy_stream, serve_sharing, Audit,
+    DialBacks, ForwardConfig, Listeners, ServeConfig, StreamReport, TunnelEnd,
 };
 use nlink_core::acl::AccessList;
 use nlink_core::control;
@@ -502,7 +502,7 @@ pub(crate) fn doctor(home_dir: &Path, common: &Common) -> Result<(), String> {
     })
 }
 
-fn describe(end: &TunnelEnd) -> String {
+pub(crate) fn describe(end: &TunnelEnd) -> String {
     match end {
         TunnelEnd::Path(EndReason::NoDirectPath) => {
             "no direct path to the peer (direct-only: session data never goes through a relay)"
@@ -1034,6 +1034,33 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
         let stop = Arc::new(tokio::sync::Notify::new());
         let stop_asked = Arc::clone(&stop);
         let ctl_home = home_dir.to_path_buf();
+        // 접속 기록 파일(옵션): 상대 경로는 홈 폴더 기준.
+        let file = (!settings.audit_file.is_empty()).then(|| {
+            audit_log::AuditFile::new(
+                home_dir.join(&settings.audit_file),
+                settings.audit_max_bytes,
+            )
+        });
+        let audit: Arc<dyn Audit> = Arc::new(ConsoleAudit {
+            stdout_is_data: false,
+            file,
+            limits: Some(ConsoleLimits {
+                refusals: audit_log::Limited::refusals(),
+                paths: audit_log::Limited::paths(),
+            }),
+        });
+        // 나가는 접속도 이 끝점이 맡는다(`link`) — 되걸려 온 연결은 받는 고리가 등록부로 넘겨 준다.
+        let backs = Arc::new(DialBacks::new());
+        let links = crate::links::Links::new(crate::links::LinkSetup {
+            transport: Arc::clone(&transport),
+            backs: Arc::clone(&backs),
+            tunnel: settings.tunnel(),
+            relay: settings.relay.first().cloned(),
+            port_tries: settings.port_tries,
+            retry_max_secs: settings.reconnect_max_secs,
+            audit: Arc::clone(&audit),
+        });
+        let linked = Arc::clone(&links);
         let opened =
             platform::control_serve(&lock, home_dir, control::MAX_REQUEST_LEN, move |line| {
                 match control::Request::parse(line) {
@@ -1056,8 +1083,21 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
                                 udp_sending: s.udp_sending,
                             })
                             .collect(),
+                        links: linked.snapshot(),
                     }
                     .encode(),
+                    Ok(control::Request::Link {
+                        peer,
+                        service,
+                        port,
+                        addrs,
+                    }) => match linked.open(peer, service, port, addrs) {
+                        Ok(link) => control::encode_links(&[link]),
+                        Err(why) => control::encode_failure(&why),
+                    },
+                    Ok(control::Request::Unlink { peer, service }) => {
+                        control::encode_links(&linked.close(peer, service))
+                    }
                     Ok(control::Request::Stop) => {
                         stop_asked.notify_one();
                         control::encode_ack()
@@ -1106,27 +1146,13 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
             Err(e) => eprintln!("warning: 'nexa-link status' will not work for this run: {e}"),
         }
         println!("ready");
-        // 접속 기록 파일(옵션): 상대 경로는 홈 폴더 기준.
-        let file = (!settings.audit_file.is_empty()).then(|| {
-            audit_log::AuditFile::new(
-                home_dir.join(&settings.audit_file),
-                settings.audit_max_bytes,
-            )
-        });
         let cfg = ServeConfig {
             acl: Arc::new(acl),
             sessions: Arc::clone(&sessions),
             tunnel: settings.tunnel(),
-            audit: Arc::new(ConsoleAudit {
-                stdout_is_data: false,
-                file,
-                limits: Some(ConsoleLimits {
-                    refusals: audit_log::Limited::refusals(),
-                    paths: audit_log::Limited::paths(),
-                }),
-            }),
+            audit,
         };
-        let serving = serve(Arc::clone(&transport), Arc::new(cfg));
+        let serving = serve_sharing(Arc::clone(&transport), Arc::new(cfg), backs);
         tokio::pin!(serving);
         let served = until_signal(async {
             tokio::select! {
@@ -1139,6 +1165,7 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
             }
         })
         .await;
+        links.close_all();
         transport.close().await;
         if served.is_ok() {
             // 멈춤이나 신호로 끝난다: 끝점을 닫았으니 열려 있던 세션이 곧 끝난다 — 그 끝이 로그와 접속 기록
@@ -1205,6 +1232,56 @@ pub(crate) fn status(home_dir: &Path) -> Result<(), String> {
     let reply = ask_agent(home_dir, "status", &control::Request::Status)?;
     let status = control::Status::parse(&reply).map_err(|e| format!("status: {e}"))?;
     print!("{}", hint::status_text(&status));
+    Ok(())
+}
+
+/// `link` — 떠 있는 `expose`에게 나가는 접속을 맡긴다. 맡은 줄(`link <ID> <서비스> 127.0.0.1:<포트> <상태>`)을 찍는다.
+pub(crate) fn link(
+    home_dir: &Path,
+    peer: PeerId,
+    service: Service,
+    port: Option<u16>,
+    addrs: Vec<std::net::SocketAddr>,
+) -> Result<(), String> {
+    let request = control::Request::Link {
+        peer,
+        service,
+        port,
+        addrs,
+    };
+    let reply = ask_agent(home_dir, "link", &request)?;
+    let links = control::parse_links(&reply).map_err(|e| format!("link: {e}"))?;
+    for link in &links {
+        print!("{}", hint::link_line(link));
+        if let Some(hint) = hint::connect_hint(
+            link.service,
+            std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, link.port)),
+            crate::platform::OS_KIND,
+        ) {
+            eprintln!("hint: {hint}");
+        }
+    }
+    Ok(())
+}
+
+/// `unlink` — 맡긴 접속을 거둔다. 거둔 줄마다 찍고, 없었으면 그렇게 알린다(오류는 아니다).
+pub(crate) fn unlink(
+    home_dir: &Path,
+    peer: PeerId,
+    service: Option<Service>,
+) -> Result<(), String> {
+    let reply = ask_agent(
+        home_dir,
+        "unlink",
+        &control::Request::Unlink { peer, service },
+    )?;
+    let links = control::parse_links(&reply).map_err(|e| format!("unlink: {e}"))?;
+    if links.is_empty() {
+        eprintln!("note: no such link");
+    }
+    for link in &links {
+        println!("unlinked {} {}", link.peer, link.service);
+    }
     Ok(())
 }
 

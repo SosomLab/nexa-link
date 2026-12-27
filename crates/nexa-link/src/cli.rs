@@ -27,8 +27,12 @@ Usage:
        use tcp:<port> when the peer's SSH server listens on another port)
     nexa-link verify <peer-id>
       (prints a safety number; if both sides read the same number, the device IDs were not swapped on the way)
+  nexa-link link <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...
+      (asks the running 'expose' of this home to bring the peer's service to a local port and keep it
+       connected; unlike 'connect' it needs no second program and shares the relay seat)
+  nexa-link unlink <peer-id> [<service>]
   nexa-link status
-      (asks the running 'expose' of this home: device ID, uptime, open sessions)
+      (asks the running 'expose' of this home: device ID, uptime, open sessions, links)
   nexa-link stop
       (asks the running 'expose' of this home to shut down cleanly; prints 'stopped' once it is gone)
   nexa-link doctor
@@ -110,6 +114,20 @@ pub(crate) enum Command {
     },
     /// 허용 목록 파일을 보여 준다.
     Allowed(Common),
+    /// 떠 있는 `expose`에게 나가는 접속을 맡긴다.
+    Link {
+        common: Common,
+        peer: PeerId,
+        service: Service,
+        port: Option<u16>,
+        addrs: Vec<SocketAddr>,
+    },
+    /// 맡긴 접속을 거둔다(`service`가 없으면 그 기기로 가는 것 모두).
+    Unlink {
+        common: Common,
+        peer: PeerId,
+        service: Option<Service>,
+    },
     /// 떠 있는 `expose`의 상태를 보여 준다.
     Status(Common),
     Stop(Common),
@@ -401,6 +419,37 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
             no_extra("allowed")?;
             Ok(Command::Allowed(common))
         }
+        ["link", peer, service] => {
+            only_for("link", "--allow", !allow_lines.is_empty())?;
+            if addrs.len() > nlink_core::control::MAX_LINK_ADDRS {
+                return Err(format!(
+                    "link takes at most {} --addr",
+                    nlink_core::control::MAX_LINK_ADDRS
+                ));
+            }
+            let peer = peer.parse().map_err(|e| format!("peer id: {e}"))?;
+            let service = service.parse().map_err(|e| format!("service: {e}"))?;
+            Ok(Command::Link {
+                common,
+                peer,
+                service,
+                port,
+                addrs,
+            })
+        }
+        ["unlink", peer] | ["unlink", peer, _] => {
+            no_extra("unlink")?;
+            let peer = peer.parse().map_err(|e| format!("peer id: {e}"))?;
+            let service = match words.get(2) {
+                Some(service) => Some(service.parse().map_err(|e| format!("service: {e}"))?),
+                None => None,
+            };
+            Ok(Command::Unlink {
+                common,
+                peer,
+                service,
+            })
+        }
         ["expose"] => {
             only_for("expose", "--port", port.is_some())?;
             only_for("expose", "--addr", !addrs.is_empty())?;
@@ -462,6 +511,8 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                     | "allow"
                     | "revoke"
                     | "allowed"
+                    | "link"
+                    | "unlink"
                     | "expose"
                     | "connect"
                     | "proxy"
@@ -617,6 +668,42 @@ mod tests {
         );
         assert!(parse(&["proxy", &a, "ssh", "--port", "22"]).is_err());
         assert!(parse(&["proxy", &a]).is_err());
+    }
+
+    #[test]
+    fn link_and_unlink() {
+        let peer = PeerId::from_bytes([7; 32]);
+        let id = peer.to_string();
+        assert_eq!(
+            parse(&["link", &id, "rdp", "--port", "13400"]),
+            Ok(Command::Link {
+                common: Common::default(),
+                peer,
+                service: "rdp".parse().unwrap(),
+                port: Some(13400),
+                addrs: Vec::new(),
+            })
+        );
+        assert_eq!(
+            parse(&["unlink", &id]),
+            Ok(Command::Unlink {
+                common: Common::default(),
+                peer,
+                service: None,
+            })
+        );
+        assert_eq!(
+            parse(&["unlink", &id, "ssh"]),
+            Ok(Command::Unlink {
+                common: Common::default(),
+                peer,
+                service: Some("ssh".parse().unwrap()),
+            })
+        );
+        assert!(parse(&["link", &id]).is_err());
+        let four = ["--addr", "192.0.2.1:1"].repeat(4);
+        assert!(parse(&[&["link", id.as_str(), "rdp"][..], &four[..]].concat()).is_err());
+        assert!(parse(&["unlink", &id, "rdp", "--port", "1"]).is_err());
     }
 
     #[test]

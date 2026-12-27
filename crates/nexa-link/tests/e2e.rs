@@ -999,6 +999,104 @@ fn status_lists_open_sessions_of_the_running_expose() {
     assert!(closed.contains("\nsessions 0\n"), "{closed}");
 }
 
+/// `link`: 떠 있는 `expose`가 나가는 접속을 맡는다 — 둘째 프로그램 없이 상대의 서비스가 로컬 포트로 오고,
+/// `status`에 보이고, `unlink`로 거두면 포트가 닫힌다. 양쪽 모두 `expose`만 떠 있다.
+#[test]
+fn a_running_expose_takes_outgoing_links() {
+    let (home_a, home_b) = (TempHome::new("la"), TempHome::new("lb"));
+    let (id_a, id_b) = (agent_id(&home_a), agent_id(&home_b));
+    let service = format!("tcp:{}", echo_service());
+    run_ok(&["allow", &id_a, &service, "--home", home_b.path()]);
+    let mut b = Agent::spawn(&["expose", "--home", home_b.path(), "--bind", "127.0.0.1:0"]);
+    let mut seen = Vec::new();
+    b.wait_line("ready", &mut seen);
+    let addr = seen
+        .iter()
+        .find_map(|l| l.strip_prefix("listen "))
+        .expect("listen line")
+        .to_owned();
+
+    // 에이전트가 없으면 맡길 곳이 없다.
+    let none = Command::new(BIN)
+        .args([
+            "link",
+            &id_b,
+            &service,
+            "--port",
+            "0",
+            "--home",
+            home_a.path(),
+        ])
+        .env_remove("NLINK_HOME")
+        .output()
+        .expect("run link");
+    assert_eq!(none.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&none.stderr).contains("no running"));
+
+    let mut a = Agent::spawn(&["expose", "--home", home_a.path(), "--bind", "127.0.0.1:0"]);
+    a.wait_line("ready", &mut Vec::new());
+    let link = |extra: &[&str]| {
+        let mut args = vec!["link", id_b.as_str(), service.as_str()];
+        args.extend_from_slice(extra);
+        args.extend_from_slice(&["--addr", addr.as_str(), "--home", home_a.path()]);
+        run_ok(&args)
+    };
+    let made = link(&["--port", "0"]);
+    let words: Vec<&str> = made.split_whitespace().collect();
+    assert_eq!(
+        &words[..3],
+        ["link", id_b.as_str(), service.as_str()],
+        "{made}"
+    );
+    let local = words[3].to_owned();
+    assert!(local.starts_with("127.0.0.1:"), "{made}");
+
+    // 로컬 포트는 곧바로 열려 있다 — 붙는 동안 들어온 연결은 기다렸다가 이어진다.
+    assert_eq!(
+        round_trip(&local, b"through the agent"),
+        b"through the agent"
+    );
+    let status = run_ok(&["status", "--home", home_a.path()]);
+    assert!(
+        status.contains(&format!("link {id_b} {service} {local} direct\n")),
+        "{status}"
+    );
+    // 같은 것을 또 청하면 있는 것을 알려 주고, 다른 포트로 청하면 거절한다.
+    let again = link(&[]);
+    assert!(again.contains(&format!(" {local} ")), "{again}");
+    let moved = Command::new(BIN)
+        .args([
+            "link",
+            &id_b,
+            &service,
+            "--port",
+            "1",
+            "--home",
+            home_a.path(),
+        ])
+        .env_remove("NLINK_HOME")
+        .output()
+        .expect("run link");
+    assert_eq!(moved.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&moved.stderr).contains("already linked"));
+
+    // 거두면 목록에서 빠지고 로컬 포트가 닫힌다.
+    let gone = run_ok(&["unlink", &id_b, "--home", home_a.path()]);
+    assert_eq!(gone, format!("unlinked {id_b} {service}\n"));
+    let status = run_ok(&["status", "--home", home_a.path()]);
+    assert!(!status.contains("\nlink "), "{status}");
+    let mut closed = false;
+    for _ in 0..100 {
+        if TcpStream::connect(&local).is_err() {
+            closed = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(closed, "local port stays open after unlink");
+    run_ok(&["stop", "--home", home_a.path()]);
+}
+
 /// 접속 기록 파일(`audit.file`): 거절과 성공이 시각 · 줄이지 않은 기기 ID와 함께 남는다.
 #[test]
 fn audit_file_records_refusals_and_sessions_with_full_ids() {

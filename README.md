@@ -187,8 +187,10 @@ If a default local port is busy, `connect` moves to the next free one and says s
 | `connect <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...` | Bring a peer's service to a local loopback port. With `rdp`, `--rdp-file <path>` also writes a `.rdp` file that opens that port (address only; a file you edited is never overwritten). |
 | `proxy <peer-id> <service> [--addr <ip:port>]...` | Carry a service over stdin/stdout (SSH `ProxyCommand`). |
 | `ssh-config <peer-id> [<service>] [--name <alias>] [--addr <ip:port>]...` | Print a `~/.ssh/config` block. |
+| `link <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...` | Ask the running `expose` of this home to bring a peer's service to a local loopback port and keep it connected (it reconnects by itself). Unlike `connect` it needs no second program and shares the agent's relay seat, so incoming connections keep working. Links last until `unlink` or until the agent stops. Prints `link <peer-id> <service> 127.0.0.1:<port> <state>`. |
+| `unlink <peer-id> [<service>]` | Remove a link (all links to that peer when no service is given); its local port closes. |
 | `verify <peer-id>` | Print a safety number for this device and that peer. If both sides read the same number (twelve groups of five digits), the IDs were not swapped on the way. |
-| `status` | Ask the running `expose` of this home for its device ID, uptime, program version, relay connection state and open sessions |
+| `status` | Ask the running `expose` of this home for its device ID, uptime, program version, relay connection state, open sessions and links |
 | `stop` | Ask the running `expose` of this home to shut down cleanly. Prints `stopped` once it is gone, so the same home can be started again right away An `expose` started from the `autostart` definition is restarted only when it fails, not after `stop`. Only one `expose` runs per home; a second one is refused until the first ends. |
 | `doctor` | Check this device's side of the network (addresses, relay) and say what is wrong and which setting to try. Exits with 1 when it finds a problem. |
 | `relay-id [<peer-id>]` | Print a device ID in the form a relay server's allow list takes (this device when omitted). |

@@ -3,6 +3,7 @@
 mod audit_log;
 mod cli;
 mod hint;
+mod links;
 mod run;
 
 use std::path::PathBuf;
@@ -99,6 +100,18 @@ fn main() -> ExitCode {
             services,
         } => home_dir(&common).and_then(|dir| run::revoke(&dir, peer, &services)),
         Command::Allowed(common) => home_dir(&common).and_then(|dir| run::allowed(&dir)),
+        Command::Link {
+            common,
+            peer,
+            service,
+            port,
+            addrs,
+        } => home_dir(&common).and_then(|dir| run::link(&dir, peer, service, port, addrs)),
+        Command::Unlink {
+            common,
+            peer,
+            service,
+        } => home_dir(&common).and_then(|dir| run::unlink(&dir, peer, service)),
         Command::SshConfig {
             common,
             peer,

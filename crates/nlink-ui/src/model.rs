@@ -479,6 +479,7 @@ mod tests {
                 age_secs: 65,
                 udp_sending: None,
             }],
+            links: Vec::new(),
         }
     }
 

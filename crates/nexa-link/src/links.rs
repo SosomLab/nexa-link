@@ -1,0 +1,374 @@
+//! 에이전트가 맡는 나가는 접속("링크").
+//!
+//! `connect`는 접속 하나에 프로세스 하나를 쓴다. 떠 있는 `expose`가 같은 홈으로 그 일을 맡으면 끝점 ·
+//! 신원 · 릴레이 자리를 나눠 쓰므로 자리가 겹치지 않고(신원 하나 = 릴레이 자리 하나), 창은 제어 통로로
+//! 접속을 걸고 거둘 수 있다. 링크 하나 = loopback 포트 하나 + 다시 잇는 고리 하나.
+//!
+//! 제어 통로의 요청은 런타임 안의 동기 자리에서 처리된다 — 여기 함수들은 막지 않는다(포트는 곧바로
+//! 묶고, 붙는 일은 태스크에 맡긴다).
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use nlink_agent::tunnel::{
+    dial_sharing, forward, path_close_reason, port_candidates, port_unusable, Audit, DialBacks,
+    Dialed, ForwardConfig, Listeners, TunnelConfig, TunnelEnd,
+};
+use nlink_core::control::{LinkInfo, LinkState};
+use nlink_core::id::PeerId;
+use nlink_core::policy::PathState;
+use nlink_core::service::Service;
+use nlink_core::transport::{Connection, PeerAddr, Transport};
+
+/// 에이전트 하나가 맡는 링크 수의 상한 — 링크마다 포트 · 연결 · 태스크가 든다.
+pub(crate) const MAX_LINKS: usize = 16;
+
+/// 링크 하나의 지금 모습을 고리와 상태 조회가 함께 본다.
+struct Slot<C> {
+    conn: Mutex<Option<Arc<C>>>,
+    retrying: AtomicBool,
+}
+
+impl<C: Connection> Slot<C> {
+    fn state(&self) -> LinkState {
+        let conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        match conn.as_ref().map(|c| c.path_state()) {
+            Some(PathState::Direct) => LinkState::Direct,
+            Some(_) => LinkState::Opening,
+            None if self.retrying.load(Ordering::Relaxed) => LinkState::Retrying,
+            None => LinkState::Connecting,
+        }
+    }
+
+    fn set(&self, conn: Option<Arc<C>>) {
+        *self.conn.lock().unwrap_or_else(PoisonError::into_inner) = conn;
+    }
+
+    fn close(&self) {
+        let conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(conn) = conn.as_ref() {
+            conn.close("stopped");
+        }
+    }
+}
+
+struct Entry<C> {
+    peer: PeerId,
+    service: Service,
+    port: u16,
+    slot: Arc<Slot<C>>,
+    task: tokio::task::AbortHandle,
+}
+
+impl<C: Connection> Entry<C> {
+    fn info(&self) -> LinkInfo {
+        LinkInfo {
+            peer: self.peer,
+            service: self.service,
+            port: self.port,
+            state: self.slot.state(),
+        }
+    }
+
+    fn stop(&self) {
+        // 연결부터 닫아 상대가 곧바로 알게 한 뒤 고리를 멈춘다(리스너는 고리와 함께 사라진다).
+        self.slot.close();
+        self.task.abort();
+    }
+}
+
+/// 링크를 걸 때 쓰는 것들(에이전트의 끝점과 설정).
+pub(crate) struct LinkSetup<T: Transport> {
+    pub(crate) transport: Arc<T>,
+    pub(crate) backs: Arc<DialBacks<T::Conn>>,
+    pub(crate) tunnel: TunnelConfig,
+    /// 상대를 찾을 릴레이(없으면 전송이 아는 길로만).
+    pub(crate) relay: Option<String>,
+    /// 기본 포트를 쓸 수 없을 때 옮겨 가 볼 포트 수.
+    pub(crate) port_tries: u16,
+    /// 다시 잇기 사이 기다림의 상한(초).
+    pub(crate) retry_max_secs: u64,
+    pub(crate) audit: Arc<dyn Audit>,
+}
+
+/// 에이전트가 맡은 링크들.
+pub(crate) struct Links<T: Transport> {
+    setup: LinkSetup<T>,
+    entries: Mutex<Vec<Entry<Dialed<T::Conn>>>>,
+}
+
+/// `first`부터 `tries`개 포트 가운데 처음 열리는 loopback TCP 리스너(막지 않는다).
+fn bind_tcp_near(first: u16, tries: u16) -> std::io::Result<std::net::TcpListener> {
+    let mut last = std::io::Error::new(std::io::ErrorKind::InvalidInput, "no port to try");
+    for port in port_candidates(first, tries) {
+        match std::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port))) {
+            Ok(listener) => return Ok(listener),
+            Err(e) if port_unusable(e.kind()) => last = e,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last)
+}
+
+/// 이 서비스가 쓸 loopback 자리를 연다 — TCP 리스너와, 서비스가 UDP도 쓰면 같은 번호의 UDP 소켓.
+/// UDP를 열지 못해도 TCP가 있으면 계속한다(원격 프로그램은 UDP가 안 되면 TCP로 내려간다).
+fn bind_listeners(
+    service: Service,
+    port: Option<u16>,
+    port_tries: u16,
+) -> Result<(Listeners, u16), String> {
+    // 직접 고른 포트는 옮기지 않는다. 기본 포트만 다음 빈 포트로 옮긴다(`connect`와 같다).
+    let (first, tries) = match (port, service.default_local_port()) {
+        (Some(port), _) => (port, 1),
+        (None, Some(port)) => (port, port_tries),
+        (None, None) => {
+            return Err(format!(
+                "service '{service}' has no default local port; give a local port"
+            ));
+        }
+    };
+    let mut listeners = Listeners::default();
+    let mut port = first;
+    if service.has_tcp() {
+        let listener =
+            bind_tcp_near(first, tries).map_err(|e| format!("local port {first}: {e}"))?;
+        port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        listeners.tcp =
+            Some(tokio::net::TcpListener::from_std(listener).map_err(|e| e.to_string())?);
+    }
+    if service.udp_port().is_some() {
+        let opened = std::net::UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+            .and_then(|socket| {
+                socket.set_nonblocking(true)?;
+                tokio::net::UdpSocket::from_std(socket)
+            });
+        match opened {
+            Ok(socket) => {
+                if listeners.tcp.is_none() {
+                    port = socket.local_addr().map_err(|e| e.to_string())?.port();
+                }
+                listeners.udp = Some(socket);
+            }
+            Err(e) if listeners.tcp.is_some() => {
+                eprintln!("note: link UDP port {port} is not available ({e}); TCP only");
+            }
+            Err(e) => return Err(format!("local UDP port {port}: {e}")),
+        }
+    }
+    Ok((listeners, port))
+}
+
+/// 다음 기다림(초) — 두 배씩, 상한까지.
+fn next_wait(wait: u64, max: u64) -> u64 {
+    wait.saturating_mul(2).min(max.max(1))
+}
+
+impl<T> Links<T>
+where
+    T: Transport + Send + Sync + 'static,
+    T::Conn: Send + Sync + 'static,
+    <T::Conn as Connection>::Send: 'static,
+    <T::Conn as Connection>::Recv: 'static,
+{
+    pub(crate) fn new(setup: LinkSetup<T>) -> Arc<Self> {
+        Arc::new(Self {
+            setup,
+            entries: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// 지금 맡고 있는 링크들.
+    pub(crate) fn snapshot(&self) -> Vec<LinkInfo> {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.iter().map(Entry::info).collect()
+    }
+
+    /// 링크를 건다. 이미 같은 기기 · 서비스의 링크가 있으면 그것을 그대로 알려 준다(포트를 달리 청했으면 거절).
+    pub(crate) fn open(
+        self: &Arc<Self>,
+        peer: PeerId,
+        service: Service,
+        port: Option<u16>,
+        addrs: Vec<SocketAddr>,
+    ) -> Result<LinkInfo, String> {
+        if peer == self.setup.transport.local_id() {
+            return Err("that is this device's own ID".to_owned());
+        }
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = entries
+            .iter()
+            .find(|e| e.peer == peer && e.service == service)
+        {
+            return match port {
+                Some(port) if port != entry.port => Err(format!(
+                    "already linked on local port {}; unlink it first to move it",
+                    entry.port
+                )),
+                _ => Ok(entry.info()),
+            };
+        }
+        if entries.len() >= MAX_LINKS {
+            return Err(format!(
+                "too many links (at most {MAX_LINKS}); unlink one first"
+            ));
+        }
+        let (listeners, port) = bind_listeners(service, port, self.setup.port_tries)?;
+        let slot = Arc::new(Slot {
+            conn: Mutex::new(None),
+            retrying: AtomicBool::new(false),
+        });
+        let task =
+            tokio::spawn(Arc::clone(self).run(peer, service, addrs, listeners, Arc::clone(&slot)));
+        let entry = Entry {
+            peer,
+            service,
+            port,
+            slot,
+            task: task.abort_handle(),
+        };
+        let info = entry.info();
+        entries.push(entry);
+        eprintln!("link {} {service} 127.0.0.1:{port} added", peer.short());
+        Ok(info)
+    }
+
+    /// 링크를 거둔다(서비스가 없으면 그 기기로 가는 것 모두). 거둔 것들을 돌려준다.
+    pub(crate) fn close(&self, peer: PeerId, service: Option<Service>) -> Vec<LinkInfo> {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut closed = Vec::new();
+        entries.retain(|entry| {
+            if entry.peer != peer || service.is_some_and(|s| s != entry.service) {
+                return true;
+            }
+            closed.push(entry.info());
+            entry.stop();
+            eprintln!(
+                "link {} {} 127.0.0.1:{} removed",
+                entry.peer.short(),
+                entry.service,
+                entry.port
+            );
+            false
+        });
+        closed
+    }
+
+    /// 모두 거둔다(에이전트가 끝날 때).
+    pub(crate) fn close_all(&self) {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        for entry in entries.drain(..) {
+            entry.stop();
+        }
+    }
+
+    /// 고리가 스스로 끝날 때 제 자리를 지운다(다시 해도 같은 결과인 끝).
+    fn forget(&self, slot: &Arc<Slot<Dialed<T::Conn>>>) {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.retain(|entry| !Arc::ptr_eq(&entry.slot, slot));
+    }
+
+    /// 링크 하나의 고리 — 붙고, 잇고, 끊기면 다시 붙는다. 로컬 포트는 그동안 그대로 열려 있다.
+    async fn run(
+        self: Arc<Self>,
+        peer: PeerId,
+        service: Service,
+        addrs: Vec<SocketAddr>,
+        listeners: Listeners,
+        slot: Arc<Slot<Dialed<T::Conn>>>,
+    ) {
+        let setup = &self.setup;
+        let target = PeerAddr {
+            id: peer,
+            relay: setup.relay.clone(),
+            direct: addrs,
+        };
+        let listeners = Arc::new(listeners);
+        let cfg = Arc::new(ForwardConfig {
+            service,
+            tunnel: setup.tunnel,
+            audit: Arc::clone(&setup.audit),
+        });
+        let who = format!("link {} {service}", peer.short());
+        let mut wait = 1;
+        loop {
+            let dialed = dial_sharing(
+                &*setup.transport,
+                &target,
+                &setup.tunnel,
+                &*setup.audit,
+                Some(&setup.backs),
+            )
+            .await;
+            let why = match dialed {
+                Ok(conn) => {
+                    let conn = Arc::new(conn);
+                    slot.retrying.store(false, Ordering::Relaxed);
+                    slot.set(Some(Arc::clone(&conn)));
+                    eprintln!("{who} connected");
+                    let started = tokio::time::Instant::now();
+                    let end =
+                        forward(Arc::clone(&conn), Arc::clone(&listeners), Arc::clone(&cfg)).await;
+                    conn.close(path_close_reason(&end).unwrap_or("stopped"));
+                    slot.set(None);
+                    if !end.is_retryable() {
+                        eprintln!("{who} ended: {}; link removed", describe(&end));
+                        self.forget(&slot);
+                        return;
+                    }
+                    // 한동안 이어져 있었으면 기다림을 처음으로 되돌린다.
+                    if started.elapsed() >= Duration::from_secs(setup.retry_max_secs.max(1)) {
+                        wait = 1;
+                    }
+                    describe(&end)
+                }
+                Err(e) => e.to_string(),
+            };
+            slot.retrying.store(true, Ordering::Relaxed);
+            eprintln!("{who} not connected: {why}; next try in {wait}s");
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            wait = next_wait(wait, setup.retry_max_secs);
+        }
+    }
+}
+
+/// 링크가 끊긴 까닭(로그용 — 자세한 진단은 `connect` · `doctor`가 한다).
+fn describe(end: &TunnelEnd) -> String {
+    crate::run::describe(end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waits_double_up_to_the_cap() {
+        assert_eq!(next_wait(1, 30), 2);
+        assert_eq!(next_wait(16, 30), 30);
+        assert_eq!(next_wait(30, 30), 30);
+        // 상한 0(다시 잇지 않는 설정)이어도 링크는 1초마다 다시 해 본다.
+        assert_eq!(next_wait(1, 0), 1);
+    }
+
+    #[test]
+    fn a_chosen_port_is_not_moved_but_a_default_one_is() {
+        // 먼저 한 자리를 잡아 두고, 같은 번호를 직접 고르면 거절 · 기본 포트 탐색은 다음으로 옮긴다.
+        let held = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let taken = held.local_addr().unwrap().port();
+        assert!(bind_tcp_near(taken, 1).is_err());
+        if taken < u16::MAX - 8 {
+            let moved = bind_tcp_near(taken, 8).unwrap();
+            assert_ne!(moved.local_addr().unwrap().port(), taken);
+        }
+    }
+
+    #[test]
+    fn a_service_without_a_default_port_needs_one() {
+        let service: Service = "tcp:9000".parse().unwrap();
+        if service.default_local_port().is_none() {
+            assert!(bind_listeners(service, None, 4).is_err());
+        }
+    }
+}

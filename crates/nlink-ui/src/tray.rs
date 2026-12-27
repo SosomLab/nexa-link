@@ -226,6 +226,7 @@ mod tests {
                 version: String::new(),
                 relays: Vec::new(),
                 sessions,
+                links: Vec::new(),
             },
             rules: Ok(String::new()),
         };

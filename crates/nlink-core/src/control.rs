@@ -12,6 +12,7 @@
 //!        relay <URL> <connecting|connected|refused|failing>       (쓰는 릴레이마다 한 줄)
 //!        session <기기 ID> <서비스> <tcp|udp> <열린 지 몇 초>     (세션마다 한 줄)
 //!        udp <sending|held>        (바로 앞 UDP 세션의 지금 모습 — 한 번이라도 보낸 뒤에만 · 없을 수 있다)
+//!        link <기기 ID> <서비스> <로컬 포트> <connecting|opening|direct|retrying>   (에이전트가 맡은 나가는 접속마다 한 줄)
 //!        end
 //! 오류:  err <까닭>
 //!
@@ -19,6 +20,13 @@
 //!        nlctl 1 revoke <기기 ID> [<서비스>[,<서비스>...]]        (서비스가 없으면 그 기기를 통째로)
 //! 응답:  ok 1
 //!        changed <서비스>      (실제로 바뀐 것마다 한 줄 · 기기를 통째로 뺐으면 `changed *`)
+//!        end
+//!
+//! 요청:  nlctl 1 link <기기 ID> <서비스> [<로컬 포트>] [<ip:port>]...   (상대의 서비스를 이 PC의 loopback 포트로 — 에이전트가 맡는다 ·
+//!                                                                   주소는 상대를 찾을 실마리 · 많아야 MAX_LINK_ADDRS개)
+//!        nlctl 1 unlink <기기 ID> [<서비스>]                      (서비스가 없으면 그 기기로 가는 것 모두)
+//! 응답:  ok 1
+//!        link <기기 ID> <서비스> <로컬 포트> <상태>     (link: 맡은 것 한 줄 · unlink: 거둔 것마다 한 줄)
 //!        end
 //!
 //! 요청:  nlctl 1 allowed
@@ -31,6 +39,7 @@
 //! 허용 목록 파일의 권한과 같아야 한다(이 요청으로 얻는 힘이 파일을 직접 고치는 힘을 넘지 않게).
 
 use core::fmt;
+use std::net::SocketAddr;
 
 use crate::id::PeerId;
 use crate::service::Service;
@@ -42,6 +51,8 @@ pub const MAGIC: &str = "nlctl";
 pub const VERSION: u32 = 1;
 /// 요청 한 줄의 최대 길이(바이트 · 줄바꿈 포함). 넘으면 읽지 않고 끊는다.
 pub const MAX_REQUEST_LEN: usize = 256;
+/// `link` 요청에 실을 수 있는 주소 실마리 수(요청 한 줄의 상한 안에 든다).
+pub const MAX_LINK_ADDRS: usize = 3;
 /// 요청 하나에 적을 수 있는 서비스 수.
 pub const MAX_SERVICES: usize = 8;
 
@@ -70,6 +81,24 @@ pub enum Request {
     },
     /// 허용 목록을 보여 달라.
     Allowed,
+    /// 상대의 서비스를 이 PC의 loopback 포트로 가져온다 — 에이전트가 그 접속을 맡아 계속 이어 둔다.
+    Link {
+        /// 상대 기기.
+        peer: PeerId,
+        /// 가져올 서비스.
+        service: Service,
+        /// 로컬 포트(없으면 서비스의 기본 포트 근처).
+        port: Option<u16>,
+        /// 상대의 주소 실마리(릴레이 없이 같은 망에서 만날 때).
+        addrs: Vec<SocketAddr>,
+    },
+    /// 맡긴 접속을 거둔다(서비스가 없으면 그 기기로 가는 것 모두).
+    Unlink {
+        /// 상대 기기.
+        peer: PeerId,
+        /// 거둘 서비스.
+        service: Option<Service>,
+    },
 }
 
 fn service_list(services: &[Service]) -> String {
@@ -142,6 +171,30 @@ impl Request {
             Self::Revoke { peer, services } => {
                 format!("{head} revoke {peer} {}\n", service_list(services))
             }
+            Self::Link {
+                peer,
+                service,
+                port,
+                addrs,
+            } => {
+                let mut line = format!("{head} link {peer} {service}");
+                if let Some(port) = port {
+                    line.push_str(&format!(" {port}"));
+                }
+                for addr in addrs {
+                    line.push_str(&format!(" {addr}"));
+                }
+                line.push('\n');
+                line
+            }
+            Self::Unlink {
+                peer,
+                service: None,
+            } => format!("{head} unlink {peer}\n"),
+            Self::Unlink {
+                peer,
+                service: Some(service),
+            } => format!("{head} unlink {peer} {service}\n"),
         }
     }
 
@@ -185,7 +238,39 @@ impl Request {
                 peer: peer(id)?,
                 services: parse_services(list)?,
             }),
-            ("status" | "stop" | "allowed" | "allow" | "revoke", _) => Err(ControlError::Malformed),
+            ("link", [id, service, rest @ ..]) => {
+                // 로컬 포트는 숫자 하나 · 주소는 `:`이 들어 있다 — 포트가 먼저 온다.
+                let (port, addrs) = match rest {
+                    [port, addrs @ ..] if !port.contains(':') => (
+                        Some(port.parse().map_err(|_| ControlError::Malformed)?),
+                        addrs,
+                    ),
+                    addrs => (None, addrs),
+                };
+                if addrs.len() > MAX_LINK_ADDRS {
+                    return Err(ControlError::Malformed);
+                }
+                Ok(Self::Link {
+                    peer: peer(id)?,
+                    service: service.parse().map_err(|_| ControlError::Malformed)?,
+                    port,
+                    addrs: addrs
+                        .iter()
+                        .map(|a| a.parse().map_err(|_| ControlError::Malformed))
+                        .collect::<Result<_, _>>()?,
+                })
+            }
+            ("unlink", [id]) => Ok(Self::Unlink {
+                peer: peer(id)?,
+                service: None,
+            }),
+            ("unlink", [id, service]) => Ok(Self::Unlink {
+                peer: peer(id)?,
+                service: Some(service.parse().map_err(|_| ControlError::Malformed)?),
+            }),
+            ("status" | "stop" | "allowed" | "allow" | "revoke" | "link" | "unlink", _) => {
+                Err(ControlError::Malformed)
+            }
             _ => Err(ControlError::UnknownRequest),
         }
     }
@@ -206,6 +291,102 @@ pub struct SessionInfo {
     /// (`udp.direct_guard`)에 막혀 버려진다 · `None` = TCP이거나 아직 보낸 적이 없다(옛 에이전트의 답도).
     /// "마지막으로 보낸 결과"라, 직접 경로가 죽은 뒤 한동안은 앞의 값이 남는다.
     pub udp_sending: Option<bool>,
+}
+
+/// 에이전트가 맡은 나가는 접속의 지금 모습.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkState {
+    /// 상대를 찾아 붙는 중.
+    Connecting,
+    /// 붙었고 직접 경로를 여는 중(아직 쓸 수 없다).
+    Opening,
+    /// 직접 경로로 이어져 있다 — 로컬 포트를 쓸 수 있다.
+    Direct,
+    /// 끊겼거나 붙지 못해 다시 해 보려고 기다리는 중.
+    Retrying,
+}
+
+impl LinkState {
+    /// 글 형식의 낱말.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Connecting => "connecting",
+            Self::Opening => "opening",
+            Self::Direct => "direct",
+            Self::Retrying => "retrying",
+        }
+    }
+
+    fn from_word(word: &str) -> Option<Self> {
+        [
+            Self::Connecting,
+            Self::Opening,
+            Self::Direct,
+            Self::Retrying,
+        ]
+        .into_iter()
+        .find(|s| s.word() == word)
+    }
+}
+
+/// 에이전트가 맡은 나가는 접속 하나.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkInfo {
+    /// 상대 기기.
+    pub peer: PeerId,
+    /// 가져온 서비스.
+    pub service: Service,
+    /// 이 PC의 loopback 포트.
+    pub port: u16,
+    /// 지금 모습.
+    pub state: LinkState,
+}
+
+impl LinkInfo {
+    fn line(&self) -> String {
+        format!(
+            "link {} {} {} {}\n",
+            self.peer,
+            self.service,
+            self.port,
+            self.state.word()
+        )
+    }
+
+    /// `link` 줄의 낱말들(첫 낱말 `link` 뒤)을 읽는다.
+    fn from_words<'a>(mut words: impl Iterator<Item = &'a str>) -> Option<Self> {
+        let info = Self {
+            peer: words.next()?.parse().ok()?,
+            service: words.next()?.parse().ok()?,
+            port: words.next()?.parse().ok()?,
+            state: LinkState::from_word(words.next()?)?,
+        };
+        words.next().is_none().then_some(info)
+    }
+}
+
+/// `link` · `unlink`의 답 — 맡은 것(하나) 또는 거둔 것들.
+pub fn encode_links(links: &[LinkInfo]) -> String {
+    let mut out = format!("ok {VERSION}\n");
+    for link in links {
+        out.push_str(&link.line());
+    }
+    out.push_str("end\n");
+    out
+}
+
+/// `link` · `unlink`의 답을 읽는다(끝 줄 `end`가 있어야 한다 · 모르는 줄은 건너뛴다).
+pub fn parse_links(text: &str) -> Result<Vec<LinkInfo>, ControlError> {
+    parse_ack(text)?;
+    Ok(text
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split(' ');
+            (words.next() == Some("link"))
+                .then(|| LinkInfo::from_words(words))
+                .flatten()
+        })
+        .collect())
 }
 
 /// 릴레이와의 연결 상태(제어 통로에 싣는 낱말).
@@ -266,6 +447,8 @@ pub struct Status {
     pub relays: Vec<RelayInfo>,
     /// 열린 세션.
     pub sessions: Vec<SessionInfo>,
+    /// 에이전트가 맡은 나가는 접속(옛 에이전트의 답이면 비어 있다).
+    pub links: Vec<LinkInfo>,
 }
 
 /// 한 줄의 낱말 하나로 실을 수 있는 글인가(비어 있지 않고 빈칸 · 제어 문자가 없다).
@@ -315,6 +498,9 @@ impl Status {
                 });
             }
         }
+        for link in &self.links {
+            out.push_str(&link.line());
+        }
         out.push_str("end\n");
         out
     }
@@ -340,6 +526,7 @@ impl Status {
         }
         let (mut id, mut uptime, mut sessions, mut ended) = (None, None, Vec::new(), false);
         let (mut relays, mut program) = (Vec::new(), String::new());
+        let mut links = Vec::new();
         for line in lines {
             let mut words = line.split(' ');
             match (words.next(), ended) {
@@ -400,6 +587,8 @@ impl Status {
                         }
                     }
                 }
+                // 모양이 다른 줄(뒤 판이 낱말을 더했다)은 건너뛴다.
+                (Some("link"), _) => links.extend(LinkInfo::from_words(words)),
                 // 모르는 줄은 건너뛴다 — 같은 판 안에서 줄을 더할 수 있게.
                 _ => {}
             }
@@ -411,6 +600,7 @@ impl Status {
                 version: program,
                 relays,
                 sessions,
+                links,
             }),
             _ => Err(bad()),
         }
@@ -739,6 +929,88 @@ mod tests {
         assert_eq!(parse_rules("ok 1\nrule x\n"), Err(ControlError::Malformed));
     }
 
+    #[test]
+    fn link_requests_and_answers_round_trip() {
+        let peer = PeerId::from_bytes([4; 32]);
+        for request in [
+            Request::Link {
+                peer,
+                service: Service::Rdp,
+                port: None,
+                addrs: Vec::new(),
+            },
+            Request::Link {
+                peer,
+                service: Service::Port(9000),
+                port: Some(19000),
+                addrs: vec!["192.0.2.7:4433".parse().unwrap()],
+            },
+            Request::Link {
+                peer,
+                service: Service::Ssh,
+                port: None,
+                addrs: vec![
+                    "[2001:db8:ffff:ffff:ffff:ffff:ffff:ffff]:65535"
+                        .parse()
+                        .unwrap();
+                    MAX_LINK_ADDRS
+                ],
+            },
+            Request::Unlink {
+                peer,
+                service: None,
+            },
+            Request::Unlink {
+                peer,
+                service: Some(Service::Ssh),
+            },
+        ] {
+            assert!(request.encode().len() <= MAX_REQUEST_LEN);
+            assert_eq!(Request::parse(&request.encode()), Ok(request));
+        }
+        for bad in [
+            format!("nlctl 1 link {peer}"),
+            format!("nlctl 1 link {peer} rdp 70000"),
+            format!("nlctl 1 link {peer} rdp 1 2"),
+            format!("nlctl 1 link {peer} rdp 192.0.2.7:1 13389"),
+            format!("nlctl 1 link {peer} rdp 192.0.2.7:1 192.0.2.7:2 192.0.2.7:3 192.0.2.7:4"),
+            "nlctl 1 unlink".to_owned(),
+            format!("nlctl 1 unlink {peer} nope"),
+        ] {
+            assert_eq!(Request::parse(&bad), Err(ControlError::Malformed), "{bad}");
+        }
+        let links = [
+            LinkInfo {
+                peer,
+                service: Service::Rdp,
+                port: 13389,
+                state: LinkState::Connecting,
+            },
+            LinkInfo {
+                peer,
+                service: Service::Ssh,
+                port: 10022,
+                state: LinkState::Retrying,
+            },
+        ];
+        let answer = encode_links(&links);
+        assert!(is_complete(&answer));
+        assert_eq!(parse_links(&answer).as_deref(), Ok(&links[..]));
+        assert_eq!(parse_links(&encode_links(&[])).as_deref(), Ok(&[][..]));
+        // 끊긴 답은 받지 않고, 모양이 다른 줄(뒤 판)은 건너뛴다.
+        assert_eq!(parse_links("ok 1\nlink x\n"), Err(ControlError::Malformed));
+        assert_eq!(
+            parse_links(&format!("ok 1\nlink {peer} rdp 1 direct extra\nend\n")).as_deref(),
+            Ok(&[][..])
+        );
+        // 옛 에이전트의 상태 답(link 줄 없음)은 빈 목록으로 읽힌다.
+        let old = Status {
+            links: Vec::new(),
+            ..status()
+        };
+        assert_eq!(Status::parse(&old.encode()), Ok(old));
+    }
+
     fn status() -> Status {
         Status {
             id: PeerId::from_bytes([1; 32]),
@@ -777,6 +1049,12 @@ mod tests {
                     udp_sending: None,
                 },
             ],
+            links: vec![LinkInfo {
+                peer: PeerId::from_bytes([4; 32]),
+                service: Service::Rdp,
+                port: 13389,
+                state: LinkState::Direct,
+            }],
         }
     }
 

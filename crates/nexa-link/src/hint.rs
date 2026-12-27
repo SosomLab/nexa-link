@@ -205,7 +205,21 @@ pub(crate) fn status_text(status: &nlink_core::control::Status) -> String {
             duration(s.age_secs)
         ));
     }
+    for link in &status.links {
+        out.push_str(&link_line(link));
+    }
     out
+}
+
+/// 링크 한 줄 — `link <기기 ID> <서비스> 127.0.0.1:<포트> <상태>`(`status` · `link` · `unlink`가 함께 쓴다).
+pub(crate) fn link_line(link: &nlink_core::control::LinkInfo) -> String {
+    format!(
+        "link {} {} 127.0.0.1:{} {}\n",
+        link.peer,
+        link.service,
+        link.port,
+        link.state.word()
+    )
 }
 
 /// 초를 사람이 읽는 길이로(큰 단위 둘까지): `45s` · `30m` · `1h59m` · `2d3h`.
@@ -473,6 +487,7 @@ mod tests {
                 age_secs: 65,
                 udp_sending: None,
             }],
+            links: Vec::new(),
         };
         let text = status_text(&status);
         assert_eq!(
@@ -493,6 +508,32 @@ mod tests {
             status_text(&status).ends_with(" rdp udp 1m5s held (udp.direct_guard)\n"),
             "{}",
             status_text(&status)
+        );
+    }
+
+    /// 링크는 세션 뒤에 한 줄씩 — 로컬 주소와 상태가 보인다.
+    #[test]
+    fn status_text_lists_links_after_sessions() {
+        use nlink_core::control::{LinkInfo, LinkState, Status};
+        use nlink_core::id::PeerId;
+        use nlink_core::service::Service;
+        let peer = PeerId::from_bytes([9; 32]);
+        let status = Status {
+            id: peer,
+            uptime_secs: 5,
+            version: String::new(),
+            relays: Vec::new(),
+            sessions: Vec::new(),
+            links: vec![LinkInfo {
+                peer,
+                service: Service::Rdp,
+                port: 13389,
+                state: LinkState::Direct,
+            }],
+        };
+        assert_eq!(
+            status_text(&status),
+            format!("id {peer}\nuptime 5s\nsessions 0\nlink {peer} rdp 127.0.0.1:13389 direct\n")
         );
     }
 
