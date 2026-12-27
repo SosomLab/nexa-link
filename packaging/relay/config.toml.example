@@ -35,8 +35,11 @@ contact = "admin@relay.example"
 cert_dir = "/var/lib/iroh-relay"
 
 # What one client may send to the relay. Nexa Link sends no session data through the relay
-# (it is direct-only), so a low limit does not slow it down. What this limit holds back is other
-# iroh programs relaying their data through an open relay. Starting values, not measured ones.
+# (it is direct-only): one device sends about 9 KB to meet another, then next to nothing.
+# What this limit holds back is other iroh programs relaying their data through an open relay.
+# Measured with iroh-relay 1.7.0: meeting takes the same time down to 2048 B/s with a 16 KiB
+# burst; below that the relay starts dropping packets. These values leave a 4x margin, and the
+# burst holds one whole relay frame (64 KiB). Raise them if one device serves many others at once.
 [limits.client.rx]
-bytes_per_second = 65536
-max_burst_bytes = 262144
+bytes_per_second = 8192
+max_burst_bytes = 65536
