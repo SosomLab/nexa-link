@@ -71,6 +71,9 @@ pub struct BindOptions {
     pub relay_quic_port: Option<u16>,
     /// 묶을 UDP 소켓 주소. 비어 있으면 iroh 기본(IPv4 · IPv6 임의 주소 · 임의 포트).
     pub bind_addrs: Vec<SocketAddr>,
+    /// 되걸기용 일회용 끝점([`Transport::ephemeral`])이 묶을 주소. 비어 있으면 `bind_addrs`의 IP를 그대로 쓰고
+    /// 포트만 임의로 고른다(인터페이스를 고른 선택은 지키고, 새로 필요한 것은 포트뿐이다).
+    pub dial_back_bind: Vec<SocketAddr>,
     /// 밖에서 이 끝점에 닿는 주소(사용자가 아는 공인 주소 · 손으로 넘긴 포트). 스스로 알아낸 주소와 함께
     /// 상대에게 알려 직접 경로의 후보로 쓴다 — 서버(STUN · 릴레이)가 없어도 공인 주소를 후보에 넣는 수단.
     /// 비어 있으면 아무것도 더하지 않는다(iroh `Builder::external_addr`).
@@ -143,10 +146,13 @@ pub struct IrohTransport {
     handshakes: std::sync::Arc<
         tokio::sync::Mutex<tokio::task::JoinSet<Option<iroh::endpoint::Connection>>>,
     >,
-    /// 이 끝점을 묶은 선택 — 되걸기용 일회용 끝점([`Transport::ephemeral`])이 물려받는다
-    /// (묶을 주소 · 바깥 주소는 비운 채).
+    /// 되걸기용 일회용 끝점([`Transport::ephemeral`])을 묶을 선택 — 이 끝점의 것에서 묶을 주소의 포트를
+    /// 임의로 바꾸고(또는 `dial_back_bind`) 바깥 주소를 비운 것.
     opts: BindOptions,
     trust_test_relay: bool,
+    /// 이 끝점에서 뽑은 일회용 끝점들 — 이 끝점을 닫을 때 함께 닫는다. 되건 세션을 맡은 태스크가 중단되면
+    /// 제 끝점을 닫지 못하고, 그러면 상대는 유휴 시간 초과까지 세션이 끝난 줄 모른다.
+    children: std::sync::Arc<std::sync::Mutex<Vec<Endpoint>>>,
 }
 
 // 디버그 출력에 릴레이 토큰이 나오지 않게 한다(있다 · 없다만).
@@ -270,7 +276,14 @@ impl IrohTransport {
         trust_test_relay: bool,
     ) -> TransportResult<Self> {
         let kept = BindOptions {
-            bind_addrs: Vec::new(),
+            bind_addrs: if opts.dial_back_bind.is_empty() {
+                opts.bind_addrs
+                    .iter()
+                    .map(|a| SocketAddr::new(a.ip(), 0))
+                    .collect()
+            } else {
+                opts.dial_back_bind.clone()
+            },
             external_addrs: Vec::new(),
             ..opts.clone()
         };
@@ -396,6 +409,7 @@ impl IrohTransport {
             handshakes: std::sync::Arc::default(),
             opts: kept,
             trust_test_relay,
+            children: std::sync::Arc::default(),
         })
     }
 }
@@ -476,13 +490,26 @@ impl Transport for IrohTransport {
         }
     }
 
-    fn close(&self) -> impl Future<Output = ()> + Send {
-        self.ep.close()
+    async fn close(&self) {
+        let children = match self.children.lock() {
+            Ok(mut list) => std::mem::take(&mut *list),
+            Err(_) => Vec::new(),
+        };
+        for child in children {
+            child.close().await;
+        }
+        self.ep.close().await;
     }
 
-    fn ephemeral(&self) -> impl Future<Output = TransportResult<Self>> + Send {
+    async fn ephemeral(&self) -> TransportResult<Self> {
         // 새 소켓(임의 포트) · 일회용 신원. 릴레이 · 전송 조정은 이 끝점과 같다.
-        Self::bind_inner(generate_secret(), self.opts.clone(), self.trust_test_relay)
+        let eph =
+            Self::bind_inner(generate_secret(), self.opts.clone(), self.trust_test_relay).await?;
+        if let Ok(mut list) = self.children.lock() {
+            list.retain(|ep| !ep.is_closed());
+            list.push(eph.ep.clone());
+        }
+        Ok(eph)
     }
 }
 

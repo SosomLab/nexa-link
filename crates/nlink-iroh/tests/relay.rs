@@ -552,13 +552,19 @@ async fn an_ephemeral_endpoint_dials_through_the_relay_under_its_own_identity() 
         assert_eq!(&buf, b"still here");
         let _ = &mut r;
 
-        back.close("done");
-        got.close("done");
-        ca.close("done");
-        cb.close("done");
-        eph.close().await;
-        a.close().await;
+        // 원래 끝점을 닫으면 거기서 뽑은 일회용 끝점도 닫힌다 — 되건 세션을 맡은 쪽이 제 끝점을 닫지 못하고
+        // 멈춰도 상대가 곧바로 안다(유휴 시간 초과까지 기다리지 않는다).
         b.close().await;
+        timeout(Duration::from_secs(5), async {
+            let mut st = got.path_state();
+            while let Ok(next) = got.path_changed(st).await {
+                st = next;
+            }
+        })
+        .await
+        .expect("closing the endpoint must close its one-off endpoints too");
+        drop((back, eph, ca, cb));
+        a.close().await;
     })
     .await
     .expect("ephemeral endpoint test timed out");
@@ -725,13 +731,19 @@ fn two_real_programs_say_why_on_a_relay_only_network_and_work_when_a_direct_path
         assert!(out.status.success(), "id failed: {out:?}");
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     };
-    // 되걸기(초). 1~3은 끈다 — 일회용 끝점은 묶을 주소를 물려받지 않아 이 구성에서도 상대에 닿는다(4가 그것을 본다).
+    // 되걸기(초). 1~3은 끈다(켜도 일회용 끝점이 제공 측과 같은 IPv4 주소에 묶여 닿지 못하지만, 보는 것을 하나로 둔다).
+    // 4부터는 켜고 일회용 끝점을 접속 측과 같은 계열(IPv6)에 묶는다(`net.dial_back_bind`).
     let dial_back = std::cell::Cell::new(0u32);
     let settings = |home: &str, wait: u32| {
         // 다시 잇기를 끈다 — 첫 시도에서 까닭이 빠져도 다음 시도가 가려 주지 않게(시도는 한 번뿐).
         let text = format!(
-            "net.relay={url}\nnet.relay_quic_port=0\npath.direct_wait_secs={wait}\nconnect.reconnect_max_secs=0\npath.dial_back_secs={}\n",
-            dial_back.get()
+            "net.relay={url}\nnet.relay_quic_port=0\npath.direct_wait_secs={wait}\nconnect.reconnect_max_secs=0\npath.dial_back_secs={}\n{}",
+            dial_back.get(),
+            if dial_back.get() > 0 {
+                "net.dial_back_bind=[::1]:0\n"
+            } else {
+                ""
+            }
         );
         std::fs::write(std::path::Path::new(home).join("settings.conf"), text).unwrap();
     };
@@ -800,7 +812,7 @@ fn two_real_programs_say_why_on_a_relay_only_network_and_work_when_a_direct_path
         }
     });
     let allow = format!("{asking_id}={service}");
-    let through = |ask_bind: &str, dialed: bool| {
+    let through = |ask_bind: &str, dialed: bool, stop: bool| {
         settings(&serving, 8);
         settings(&asking, 8);
         let mut e = Program::spawn(
@@ -828,7 +840,7 @@ fn two_real_programs_say_why_on_a_relay_only_network_and_work_when_a_direct_path
                 ask_bind,
             ],
         );
-        {
+        let input = {
             use std::io::Write as _;
             let mut input = p.child.stdin.take().expect("stdin");
             input.write_all(b"ping through the tunnel\n").unwrap();
@@ -837,9 +849,22 @@ fn two_real_programs_say_why_on_a_relay_only_network_and_work_when_a_direct_path
                 p.wait_line("dial-back from", STEP);
             }
             p.wait_line("ping through the tunnel", Duration::from_secs(20));
-            // 입력을 닫으면(여기서 `input`이 버려진다) 깨끗이 끝난다.
+            input
+        };
+        if stop {
+            // 세션이 열린 채 제공 측을 멈춘다 — 접속 측이 곧바로 알아야 한다(아래 20초 안에 끝난다 ·
+            // 되건 세션의 끝점이 닫히지 않으면 유휴 시간 초과인 25초가 걸렸다).
+            let out = std::process::Command::new(&bin)
+                .args(["stop", "--home", &serving])
+                .env_remove("NLINK_HOME")
+                .output()
+                .expect("run stop");
+            assert!(out.status.success(), "stop failed: {out:?}");
+        } else {
+            // 입력을 닫으면 깨끗이 끝난다.
+            drop(input);
         }
-        let until = Instant::now() + Duration::from_secs(20);
+        let until = Instant::now() + Duration::from_secs(if stop { 10 } else { 20 });
         let status = loop {
             if let Some(status) = p.child.try_wait().unwrap() {
                 break status;
@@ -851,8 +876,9 @@ fn two_real_programs_say_why_on_a_relay_only_network_and_work_when_a_direct_path
             );
             std::thread::sleep(Duration::from_millis(50));
         };
-        assert!(
+        assert_eq!(
             status.success(),
+            !stop,
             "proxy ended with {status}; saw {:?}",
             p.seen
         );
@@ -866,13 +892,16 @@ fn two_real_programs_say_why_on_a_relay_only_network_and_work_when_a_direct_path
             p.seen
         );
     };
-    through("127.0.0.1:0", false);
+    through("127.0.0.1:0", false, false);
 
     // 4. 되걸기: 1 · 2와 같은 "릴레이만 되는" 구성(제공 측 IPv4 · 접속 측 IPv6)인데 되걸기를 켠다 —
     //    제공 측이 새 소켓의 일회용 끝점으로 접속 측에 걸어 직접 경로가 생기고, `proxy`가 서비스까지 닿는다.
     //    (실제 망에서 겨냥하는 것은 "받은 쪽이 먼저 보내야 열리는 NAT"다 · 여기서는 흐름이 실행 파일로 도는지를 본다.)
     dial_back.set(1);
-    through("[::1]:0", true);
+    through("[::1]:0", true, false);
+
+    // 5. 되건 세션이 열린 채 제공 측을 멈추면 접속 측도 곧 끝난다.
+    through("[::1]:0", true, true);
 
     rt.block_on(server.shutdown()).unwrap();
     let _ = std::fs::remove_dir_all(&root);

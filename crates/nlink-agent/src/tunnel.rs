@@ -793,6 +793,8 @@ async fn answer_dial_back<S: SendStream, R: RecvStream>(
         return refuse(send, recv, reply).await;
     }
     let id = match dial {
+        // 이 PC에서 되걸기를 껐다(`path.dial_back_secs=0`) — 청하지도 않고 받지도 않는다.
+        _ if cfg.tunnel.dial_back_after.is_zero() => None,
         Some(gate) if !gate.used.swap(true, Ordering::Relaxed) => {
             let (answer, answered) = oneshot::channel();
             match gate.tx.try_send(DialAsk { peer, answer }) {
@@ -1018,7 +1020,13 @@ pub async fn dial<T: Transport>(
         match timeout(cfg.dial_back_after, wait_direct(&conn)).await {
             // 직접 경로가 열렸거나 연결이 닫혔다 — 청할 일이 없다(닫힘은 부른 쪽이 곧 본다).
             Ok(_) => None,
-            Err(_) => take_dial_back(transport, &conn, cfg).await,
+            // 기다리는 동안 처음 연결에 직접 경로가 열리면(또는 그 연결이 닫히면) 그만 기다린다 — 일회용 ID를
+            // 받지 않는 릴레이에서는 되건 연결이 끝내 오지 않는다.
+            Err(_) => tokio::select! {
+                biased;
+                _ = wait_direct(&conn) => None,
+                back = take_dial_back(transport, &conn, cfg) => back,
+            },
         }
     };
     Ok(match back {
@@ -1465,6 +1473,15 @@ mod tests {
         acl: AccessList,
         back: PathState,
     ) -> (crate::mem::MemTransport, PeerId, Arc<Log>) {
+        dial_rig_with(acl, back, TunnelConfig::default()).await
+    }
+
+    /// 위와 같되 제공 측의 터널 설정을 고른다.
+    async fn dial_rig_with(
+        acl: AccessList,
+        back: PathState,
+        tunnel: TunnelConfig,
+    ) -> (crate::mem::MemTransport, PeerId, Arc<Log>) {
         let hub = MemHub::with_path(PathState::RelayOnly).dial_back_path(back);
         let a = hub.endpoint(PeerId::from_bytes(A));
         let b = Arc::new(hub.endpoint(PeerId::from_bytes(B)));
@@ -1472,7 +1489,7 @@ mod tests {
         let scfg = Arc::new(ServeConfig {
             acl: Arc::new(acl),
             sessions: Arc::default(),
-            tunnel: TunnelConfig::default(),
+            tunnel,
             audit: log.clone(),
         });
         tokio::spawn(serve(Arc::clone(&b), scfg));
@@ -1576,6 +1593,46 @@ mod tests {
         let first = ask_dial_back(&conn).await.expect("first ask");
         assert_ne!(first, b_id);
         assert_eq!(ask_dial_back(&conn).await, None);
+    }
+
+    /// 제공 측에서 되걸기를 껐으면(`path.dial_back_secs=0`) 허용된 기기의 청도 들어주지 않는다.
+    #[tokio::test]
+    async fn dial_back_is_not_given_when_the_serving_side_has_it_off() {
+        let off = TunnelConfig {
+            dial_back_after: Duration::ZERO,
+            ..TunnelConfig::default()
+        };
+        let (a, b_id, _log) = dial_rig_with(allow(Service::Port(9)), PathState::Direct, off).await;
+        let conn = a.connect(&PeerAddr::new(b_id)).await.expect("connect");
+        assert_eq!(ask_dial_back(&conn).await, None);
+    }
+
+    /// 되걸기를 기다리는 동안 처음 연결에 직접 경로가 열리면 그 연결을 그대로 쓴다 — 답이 오지 않는 상대
+    /// (되건 연결이 릴레이에서 막힌 경우와 같다)를 끝까지 기다리지 않는다.
+    #[tokio::test]
+    async fn dial_stops_waiting_for_the_dial_back_when_the_first_connection_goes_direct() {
+        let hub = MemHub::with_path(PathState::RelayOnly);
+        let a = hub.endpoint(PeerId::from_bytes(A));
+        let b = hub.endpoint(PeerId::from_bytes(B));
+        let cfg = TunnelConfig {
+            // 답도 되건 연결도 오지 않는다 — 기다림이 끝나서 통과하는 일이 없게 길게 둔다.
+            header_timeout: Duration::from_secs(600),
+            ..quick_dial()
+        };
+        let target = PeerAddr::new(b.local_id());
+        let started = std::time::Instant::now();
+        let (conn, far) = tokio::join!(dial(&a, &target, &cfg, &NoAudit), async {
+            let far = b.accept().await.expect("accept");
+            // 청이 나간 뒤(30ms)에 경로가 열린다.
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            far.set_path(PathState::Direct);
+            far
+        });
+        let conn = conn.expect("dial");
+        assert!(!conn.dialed_back());
+        assert_eq!(conn.path_state(), PathState::Direct);
+        assert!(started.elapsed() < Duration::from_secs(30));
+        drop(far);
     }
 
     #[tokio::test]

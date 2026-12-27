@@ -70,6 +70,7 @@ pub const KEY_AUDIT_MAX: &str = "audit.max_bytes";
 pub const KEY_RECONNECT: &str = "connect.reconnect_max_secs";
 /// 터널 끝점을 묶을 로컬 UDP 주소 목록.
 pub const KEY_NET_BIND: &str = "net.bind";
+pub const KEY_NET_DIAL_BACK_BIND: &str = "net.dial_back_bind";
 /// 밖에서 이 기기에 닿는 주소 목록(공인 주소 · 손으로 넘긴 포트).
 pub const KEY_NET_EXTERNAL: &str = "net.external_addr";
 /// 랑데부 릴레이 URL 목록.
@@ -115,7 +116,7 @@ pub const KEYS: &[KeyInfo] = &[
     KeyInfo {
         key: KEY_DIAL_BACK,
         accepts: "0..=60",
-        about: "when connecting: seconds without a direct path before asking the peer to dial back from a fresh port (some NATs only open when their side sends first); 0 = never ask",
+        about: "when connecting: seconds without a direct path before asking the peer to dial back from a fresh port (some NATs only open when their side sends first); 0 = never ask, and never dial back when asked",
     },
     KeyInfo { key: KEY_RELAY_BUF, accepts: "1024..=1048576", about: "bytes buffered per direction per stream" },
     KeyInfo {
@@ -214,6 +215,11 @@ pub const KEYS: &[KeyInfo] = &[
         key: KEY_NET_BIND,
         accepts: "comma-separated ip:port list (empty = any address, any port)",
         about: "local UDP addresses of the tunnel endpoint",
+    },
+    KeyInfo {
+        key: KEY_NET_DIAL_BACK_BIND,
+        accepts: "comma-separated ip:port list (empty = the addresses of net.bind with any port)",
+        about: "local UDP addresses of the one-off endpoint that dials back to a device that asked (use port 0: it must be a port the other device has not been sent from)",
     },
     KeyInfo {
         key: KEY_NET_EXTERNAL,
@@ -345,6 +351,8 @@ pub struct Settings {
     pub reconnect_max_secs: u64,
     /// 끝점 로컬 주소.
     pub bind: Vec<SocketAddr>,
+    /// 되걸기용 일회용 끝점의 로컬 주소(비면 `bind`의 주소에 임의 포트).
+    pub dial_back_bind: Vec<SocketAddr>,
     /// 밖에서 닿는 주소(상대에게 직접 경로 후보로 알린다).
     pub external_addr: Vec<SocketAddr>,
     /// 릴레이의 주소 발견 UDP 포트(0 = 묻지 않는다).
@@ -400,6 +408,7 @@ impl Default for Settings {
             port_tries: 10,
             reconnect_max_secs: 30,
             bind: Vec::new(),
+            dial_back_bind: Vec::new(),
             external_addr: Vec::new(),
             relay_quic_port: 7842,
             relay: Vec::new(),
@@ -537,6 +546,10 @@ impl Settings {
                 .map(|a| a.parse().ok())
                 .collect::<Option<Vec<_>>>()
                 .map(|v| self.bind = v),
+            KEY_NET_DIAL_BACK_BIND => list(value)
+                .map(|a| a.parse().ok())
+                .collect::<Option<Vec<_>>>()
+                .map(|v| self.dial_back_bind = v),
             KEY_NET_PUBLIC_RELAY => match value {
                 "off" => Some(false),
                 "on" => Some(true),
@@ -650,6 +663,12 @@ impl Settings {
             .to_owned(),
             KEY_NET_BIND => self
                 .bind
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+            KEY_NET_DIAL_BACK_BIND => self
+                .dial_back_bind
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
@@ -901,6 +920,7 @@ mod tests {
                 "127.0.0.1:0".parse().expect("addr"),
                 "[::1]:7000".parse().expect("addr"),
             ],
+            dial_back_bind: vec!["127.0.0.1:0".parse().expect("addr")],
             relay_quic_port: 3478,
             public_relay: true,
             external_addr: vec![
