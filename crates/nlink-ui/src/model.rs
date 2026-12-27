@@ -425,6 +425,16 @@ impl Model {
                             link.peer
                         ),
                     ));
+                    // 그 주소를 여는 명령(명령줄의 `hint:` 줄과 같은 글 · 창이 띄워 주지는 않는다).
+                    let local =
+                        std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, link.port));
+                    if let Some(hint) = nlink_plat::open::connect_hint(
+                        link.service,
+                        local,
+                        nlink_plat::platform::OS_KIND,
+                    ) {
+                        out.push((Tone::Dim, hint));
+                    }
                 }
                 match rules {
                     Err(why) => {
@@ -683,6 +693,16 @@ mod tests {
             dump.contains(&format!(
                 "# Outgoing connections (1)\n+ rdp  127.0.0.1:13389  direct  {peer}  [2 Disconnect]\n"
             )),
+            "{dump}"
+        );
+        // 그 아래에 그 주소를 여는 명령이 붙는다(OS마다 다른 글 — 주소가 들어 있는지만 본다).
+        let hint = dump
+            .lines()
+            .skip_while(|l| !l.contains("[2 Disconnect]"))
+            .nth(1)
+            .unwrap_or_default();
+        assert!(
+            hint.starts_with(". ") && hint.contains("127.0.0.1:13389"),
             "{dump}"
         );
         // rdp는 이미 맡겼으므로 빠진다.

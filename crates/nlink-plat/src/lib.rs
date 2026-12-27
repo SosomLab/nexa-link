@@ -9,6 +9,7 @@ pub mod autostart;
 pub mod home;
 pub mod login;
 pub mod memory;
+pub mod open;
 pub mod platform;
 #[cfg(windows)]
 mod winpipe;
