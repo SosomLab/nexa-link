@@ -1,21 +1,21 @@
-# Nexa Link 0.2.0
+# Nexa Link 0.2.1
 
 Peer-to-peer tunnel for RDP, Screen Sharing, SSH, and PowerShell. No port forwarding or VPN required.
 
-## New in 0.2.0
+## New in 0.2.1
 
-- **Public relay switch.** `nexa-link config --set net.public_relay=on` on both PCs lets them find each other through the relay run by SosomLab, with no relay of your own. Both PCs need 0.2.0 or later. It is off by default, and relays you name in `net.relay` (or with `--relay`) take its place. What the relay sees is listed in `PRIVACY.md`.
-- **`config --set <key>=<value>`** changes one setting in `settings.conf` and leaves the other lines as they are.
-- **`autostart --enable` / `--disable` / `--state`** registers `expose` as a login item of the current user (no administrator needed).
-- **Run your own relay**: [`packaging/relay`](https://github.com/SosomLab/nexa-link/tree/main/packaging/relay) has a configuration example, a systemd unit and a check script.
-- **Package managers**: Homebrew, apt, Chocolatey and winget (below).
-- When the settings folder path is too long for the control channel, the error now says what to do.
+- **Dial-back.** Some NATs open a direct path only when their own side sends first. When `connect` or `proxy` has met the other PC through a relay and no direct path opens within 3 seconds (`path.dial_back_secs`), it now asks the other PC to dial back: `expose` connects to you from a new port and the session uses that connection. In the one pairing tried on real networks (a home router and an office network), the direction that always failed with 0.2.0 opened every time, in 4 to 5 seconds. **Both PCs need 0.2.1.** `expose` prints `dial-back to <device>`, the connecting side `dial-back from <device>`. Set `path.dial_back_secs=0` to switch it off; `net.dial_back_bind` chooses the local address of the new port.
+- **Fedora, RHEL family**: an `.rpm` package and a dnf repository (below). It installs the system service, like the `.deb`.
+- Fixed: a device allowed only with `expose --allow` was counted as an unknown device when it asked for another service, so its connections ran into the limit for unknown devices (`too many connections`).
+- Fixed: when `expose` was stopped while a session was open, the end of that session was missing from the log and from the access record file (`audit.file`).
+- Fixed (Linux package): after `apt remove nexa-link`, installing it again left the service switched off.
 
 ## Package managers
 
 ```bash
 brew install kiros33/tap/nexa-link     # macOS, Linux: the command-line program (no service)
 sudo apt install nexa-link             # Debian, Ubuntu: installs the system service (pkg.sosomlab.com, see below)
+sudo dnf install nexa-link             # Fedora, RHEL family: the same (pkg.sosomlab.com, see below)
 ```
 
 ```powershell
@@ -29,6 +29,12 @@ The winget and Chocolatey packages are submitted with each release and work once
 sudo curl -fsSLo /usr/share/keyrings/sosomlab-archive-keyring.gpg https://pkg.sosomlab.com/sosomlab-archive-keyring.gpg
 sudo curl -fsSLo /etc/apt/sources.list.d/sosomlab.sources https://pkg.sosomlab.com/apt/sosomlab.sources
 sudo apt update
+```
+
+For dnf, add it once like this (a downloaded file is installed with `sudo dnf install ./<file>.rpm`; the package is not signed, so `rpm -i` may refuse it):
+
+```bash
+sudo curl -fsSLo /etc/yum.repos.d/sosomlab.repo https://pkg.sosomlab.com/rpm/sosomlab.repo
 ```
 
 ## Unsigned release
@@ -101,7 +107,7 @@ Then open your remote desktop program on the address `connect` prints (for examp
 
 Two PCs behind different routers need a relay to find each other. Both sides must name the same relay. The relay is only where they meet and agree on a direct path: session data goes directly between the two PCs (one narrow exception for UDP is described in `PRIVACY.md`). If no direct path can be opened, the connection is refused instead of being carried by the relay.
 
-- **Public relay (new)**: run `nexa-link config --set net.public_relay=on` on both PCs (with the `--system` prefix above for an installed service, then restart the service). Nothing else is needed.
+- **Public relay**: run `nexa-link config --set net.public_relay=on` on both PCs (with the `--system` prefix above for an installed service, then restart the service). Nothing else is needed.
 - **Your own relay, portable / command line**: add `--relay https://<your relay>` to `expose` and to `connect`.
 - **Your own relay, installed service**: put the relay into the service's settings file and restart the service.
 
@@ -117,14 +123,16 @@ Both sides print `relay ready <url>` once they reach the relay and `path direct 
 
 ## What has been checked
 
-Every package was installed on a CI machine of its OS before it was attached here (service registered, a tunnel round trip, removal). The Linux files were also tried in containers: the portable bundle on Debian 12, Ubuntu 22.04 and 24.04, Fedora and Rocky Linux 9 (glibc 2.34 or newer is needed; Debian 11 and Alpine do not run it), and `apt install nexa-link` from pkg.sosomlab.com on Debian 12. Installing through Homebrew, Chocolatey or winget has not been tried on a real PC yet. Two PCs on different networks have not been tried yet, and Apple Silicon has only been run on CI machines. The public relay switch was tried with two programs on one PC (they met through the relay and moved to the direct path); crossing two different routers has not been tried. A login item made by `autostart --enable` has not been watched through a real login yet. Changing a setting of an installed service with `<prefix> config --set` has not been tried yet. `apt upgrade` restarts a running service, which cuts open sessions (including an SSH session that goes through this tunnel). Upgrading from 0.1.0 has not been tried yet (CI installs each package on a clean machine); with the portable bundle, move your `nexa-link-data` folder into the new bundle to stay the same device. Restarting the macOS service with the command above, and an installed service reaching a real relay through `net.relay`, have not been tried yet either.
+Every package was installed on a CI machine of its OS before it was attached here (service registered, a tunnel round trip, removal). The Linux files were also tried in containers: the portable bundle on Debian 12, Ubuntu 22.04 and 24.04, Fedora and Rocky Linux 9 (glibc 2.34 or newer is needed; Debian 11 and Alpine do not run it), and `apt install nexa-link` from pkg.sosomlab.com on Debian 12. The `.rpm` was installed in Fedora and Rocky Linux 9 containers with systemd (the service came up and answered); a real Fedora PC with SELinux and firewalld has not been tried, and the dnf repository is filled only after this release is out. The Homebrew package (0.2.0) was used on one Intel Mac; installing through Chocolatey or winget has not been tried on a real PC yet. Apple Silicon has only been run on CI machines. Two PCs on different networks were tried in one pairing, a Mac behind a home router and a Windows PC on an office network, through the public relay: with dial-back the path opened directly in both directions (9 of 9 and 5 of 5 attempts), and a plain TCP port, the first handshake of Remote Desktop (TLS included) and the first greeting of Screen Sharing went through. A whole Remote Desktop or Screen Sharing session has still not been tried, and neither have other kinds of network. A login item made by `autostart --enable` has not been watched through a real login yet. Changing a setting of an installed service with `<prefix> config --set` has not been tried yet. `apt upgrade` restarts a running service, which cuts open sessions (including an SSH session that goes through this tunnel). Upgrading from 0.1.0 has not been tried yet (CI installs each package on a clean machine); with the portable bundle, move your `nexa-link-data` folder into the new bundle to stay the same device. Restarting the macOS service with the command above, and an installed service reaching a real relay through `net.relay`, have not been tried yet either.
 
 ## Known issue
 
-Linux package: after `apt remove nexa-link` (not `purge`), installing it again leaves the service switched off. Turn it on with `sudo systemctl enable --now nexa-link`. This is fixed in the next release, but a 0.2.0 package that was removed still needs that command once after the next version is installed.
+Linux package: if you removed the 0.2.0 package with `apt remove nexa-link` (not `purge`) and install this version afterwards, the service is still switched off once. Turn it on with `sudo systemctl enable --now nexa-link`. Removing and installing 0.2.1 or later does not need this.
+
+Dial-back needs 0.2.1 on both PCs. With an older `expose` on the other side the result is as with 0.2.0, only the failure takes up to 10 seconds longer to show. A relay that admits only listed device IDs cannot be used for dial-back.
 
 ## Not in this release
 
-Code signing and notarization, a window program (it exists in the source tree but is not packaged yet), a real Windows service (a boot task is used), rpm packages, and Windows on ARM.
+Code signing and notarization, a window program (it exists in the source tree but is not packaged yet), a real Windows service (a boot task is used), and Windows on ARM.
 
 License: PolyForm Noncommercial 1.0.0 (free for personal and noncommercial use). `THIRD-PARTY.txt` in each package lists the open-source crates it is built with and their license notices.

@@ -20,13 +20,13 @@ Nexa Link는 접속하는 PC와 접속받는 PC 양쪽에 작은 에이전트를
 아직 없는 것:
 
 - 창은 첫 미리보기뿐이고, 트레이 아이콘(Windows · macOS만)은 아직 손으로 써 보지 않았습니다([창](#창-미리보기) 참고): 상태를 보여 주고 버튼이 둘 있습니다. 그 밖의 일은 터미널에서 합니다.
-- 릴레이는 쓰겠다고 해야 씁니다. 같은 LAN이거나 닿는 주소가 있으면 `--addr`로 연결합니다. 릴레이로 만나려면 양쪽 기기에서 SosomLab이 운영하는 공용 릴레이를 켜거나(`settings.conf`에 `net.public_relay=on` · 기본 꺼짐 · 켜면 릴레이가 보는 것은 [PRIVACY.ko.md](PRIVACY.ko.md)), `--relay <url>` / `net.relay`로 직접 정한 릴레이를 줍니다. 릴레이를 직접 운영하려면 [packaging/relay](packaging/relay/README.md)(설정 본보기 · systemd 서비스 · 점검 스크립트 · 영어)를 보세요. 그렇게 띄운 릴레이 하나로 한 PC의 두 프로그램이 만나는 것까지 확인했고, 서로 다른 NAT 뒤 PC 2대의 실측은 아직입니다.
+- 릴레이는 쓰겠다고 해야 씁니다. 같은 LAN이거나 닿는 주소가 있으면 `--addr`로 연결합니다. 릴레이로 만나려면 양쪽 기기에서 SosomLab이 운영하는 공용 릴레이를 켜거나(`settings.conf`에 `net.public_relay=on` · 기본 꺼짐 · 켜면 릴레이가 보는 것은 [PRIVACY.ko.md](PRIVACY.ko.md)), `--relay <url>` / `net.relay`로 직접 정한 릴레이를 줍니다. 릴레이를 직접 운영하려면 [packaging/relay](packaging/relay/README.md)(설정 본보기 · systemd 서비스 · 점검 스크립트 · 영어)를 보세요. 서로 다른 망의 PC 2대는 한 조합(가정 공유기와 회사망 · 공용 릴레이 경유)에서 시험했습니다. 양쪽 방향 모두 직접 경로가 열렸고, 한 방향은 되걸기(아래)로만 열렸습니다. 다른 종류의 망은 시험하지 않았습니다.
 - 실제 원격 데스크톱 · 화면 공유 프로그램으로는 아직 확인하지 않았습니다. SSH는 확인했습니다.
 - 릴레이를 설정한 구성에서는 직접 경로가 선택돼 있는 동안에만 UDP를 보냅니다(`udp.direct_guard=selected`). 직접 경로가 죽는 순간에는 송신 대기열 하나만큼의 데이터그램(`udp.send_buffer_bytes` · 기본 64 KiB · 종단 간 암호화됨)이 릴레이로 나갈 수 있습니다. 이것을 막으려면 `udp.direct_guard=strict`로 두십시오. 그러면 릴레이 경로가 열려 있는 동안 UDP가 꺼지고 RDP · 화면 공유는 TCP로 동작합니다. 데이터그램이 나가기 시작하면 양쪽에 `udp sending <서비스> <기기>`가, `udp.direct_guard`가 막아 버려지기 시작하면 `udp held <서비스> ...`가 찍힙니다. UDP 세션에는 이쪽에서 마지막으로 보낸 결과도 `nexa-link status`와 창에 보입니다. 나가고 있으면 `sending`, 버려지고 있으면 `held (udp.direct_guard)`입니다. 이쪽에서 보낼 것이 생기기 전에는 아무것도 보이지 않습니다. 막힌 쪽이 접속하는 PC라면 그쪽 화면의 `udp held` 줄로만 알 수 있습니다. 직접 경로가 죽은 뒤에는 `sending`이 몇 초 남을 수 있습니다.
 - 자기 쪽이 먼저 보내야만 직접 경로가 열리는 NAT가 있습니다. 그래서 `connect`나 `proxy`가 릴레이로 상대를 만났는데 `path.dial_back_secs`(기본 3초)가 지나도 직접 경로가 열리지 않으면 상대에게 되걸어 달라고 청합니다. `expose` 쪽이 그 연결 한 번만을 위한 일회용 기기 ID로 새 포트에서 이쪽으로 접속하고, 세션은 그 연결을 씁니다. `expose`에는 `dial-back to <기기>`, 접속하는 쪽에는 `dial-back from <기기>`가 찍힙니다. 허용 목록에 있는 기기에게만, 연결마다 한 번만 답합니다. 양쪽 모두 이 판 이상이어야 합니다. `expose`가 옛 판이면 결과는 전과 같고, 실패를 알기까지 `tunnel.header_timeout_secs`(기본 10초)만큼 더 걸립니다. 새 포트는 `net.bind`의 주소에(비어 있으면 모든 주소에), 또는 `net.dial_back_bind`에 적은 주소에 엽니다. `path.dial_back_secs=0`이면 그 기기는 두 역할 모두에서 끕니다. 청하지도 않고 되걸지도 않습니다. 되건 연결은 그 기기의 연결 하나로 더 세므로 `quic.max_conns_per_peer=1`이면 늘 거절됩니다. 등록한 기기 ID만 받는 릴레이는 일회용 ID를 거절하므로 그런 릴레이로는 되걸기가 되지 않습니다.
 - 릴레이를 설정한 구성에서는 같은 기기의 둘째 접속(한 PC에서 `connect`를 둘 띄웠거나, 닫지 못하고 죽은 뒤 다시 접속했을 때)의 UDP가 처음에 막힙니다. 시험에서는 약 30초 안에 나가기 시작했습니다. 그때까지 RDP · 화면 공유는 TCP로 동작합니다. 릴레이가 없으면 생기지 않습니다. 접속을 받는 PC가 이 판 이상이어야 합니다. 그쪽이 옛 판이면 약 45초 뒤 터널이 스스로 다시 연결하면서 조용하던 세션이 끊길 수 있습니다.
 - 릴레이는 기기 ID 하나에 자리 하나만 줍니다. 릴레이를 설정한 채 `expose`가 떠 있는 설정 폴더로 `connect`나 `proxy`를 켜면, 끌 때까지 다른 기기가 릴레이로 그 `expose`를 찾지 못할 수 있습니다(경고가 나옵니다). 나가는 접속에는 다른 `--home`을 쓰세요 — 기기 ID가 따로이므로 상대가 그 ID를 허용해야 합니다.
-- 실측은 지금까지 한 PC(loopback · 망 흉내)에서만 했습니다. 실제 망 실측은 아직입니다.
+- 아래 실측은 한 PC(loopback · 망 흉내)에서 한 것입니다. 실제 망에서는 접속이 되는지만 봤고(위 참고) 속도는 재지 않았습니다.
 
 대상 OS는 Windows · macOS · Linux입니다. 개발과 실측은 macOS에서 하고, CI가 Windows · Linux에서도 빌드 · 시험합니다.
 
@@ -48,6 +48,13 @@ winget과 Chocolatey 패키지는 그 저장소들의 검수를 지난 뒤부터
 sudo curl -fsSLo /usr/share/keyrings/sosomlab-archive-keyring.gpg https://pkg.sosomlab.com/sosomlab-archive-keyring.gpg
 sudo curl -fsSLo /etc/apt/sources.list.d/sosomlab.sources https://pkg.sosomlab.com/apt/sosomlab.sources
 sudo apt update
+```
+
+dnf(Fedora · RHEL 계열)는 저장소를 한 번 등록한 뒤 설치합니다:
+
+```bash
+sudo curl -fsSLo /etc/yum.repos.d/sosomlab.repo https://pkg.sosomlab.com/rpm/sosomlab.repo
+sudo dnf install nexa-link             # apt 패키지처럼 시스템 서비스를 설치
 ```
 
 Windows · macOS에서 시스템 서비스를 등록하는 설치본과 세 OS의 포터블 묶음은 [릴리스 페이지](https://github.com/SosomLab/nexa-link/releases)에 있습니다. 아직 코드 서명은 없습니다.
