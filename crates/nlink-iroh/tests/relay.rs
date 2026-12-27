@@ -511,6 +511,59 @@ async fn a_relay_only_network_stays_on_the_relay_and_is_diagnosed_as_punch_failu
     .expect("relay-only test timed out");
 }
 
+/// 되걸기의 전송 조각: 끝점에서 뽑은 일회용 끝점은 **다른 신원 · 새 소켓**으로 같은 릴레이에 붙고,
+/// 원래 끝점의 릴레이 자리를 빼앗지 않은 채 상대를 ID와 릴레이 주소만으로 찾아 직접 경로까지 간다.
+/// 받는 쪽에서는 그 연결의 상대가 일회용 ID로 보인다(누구의 것인지는 먼저 받은 답으로만 안다).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ephemeral_endpoint_dials_through_the_relay_under_its_own_identity() {
+    timeout(LIMIT, async {
+        let (_map, url, _server) = iroh::test_utils::run_relay_server().await.unwrap();
+        let url = url.to_string();
+        let (a, b, ca, cb) = meet_via_relay(&url, DatagramGuard::default()).await;
+
+        let eph = b.ephemeral().await.unwrap();
+        assert_ne!(eph.local_id(), b.local_id(), "a fresh identity");
+        assert_ne!(
+            eph.local_addr().direct,
+            b.local_addr().direct,
+            "a fresh socket"
+        );
+
+        let mut hint = PeerAddr::new(a.local_id());
+        hint.relay = Some(url.clone());
+        let (back, got) = tokio::join!(eph.connect(&hint), a.accept());
+        let (back, got) = (back.unwrap(), got.unwrap());
+        assert_eq!(got.peer(), eph.local_id());
+        assert_eq!(back.peer(), a.local_id());
+        timeout(Duration::from_secs(15), async {
+            wait_direct(&back).await;
+            wait_direct(&got).await;
+        })
+        .await
+        .expect("the dialed-back connection must reach a direct path");
+
+        // 원래 연결과 원래 끝점의 릴레이 자리는 그대로다.
+        assert!(b.local_addr().relay.is_some());
+        let (mut s, mut r) = ca.open_stream().await.unwrap();
+        s.write_all(b"still here").await.unwrap();
+        let (_s2, mut r2) = cb.accept_stream().await.unwrap();
+        let mut buf = [0u8; 10];
+        read_exact(&mut r2, &mut buf).await;
+        assert_eq!(&buf, b"still here");
+        let _ = &mut r;
+
+        back.close("done");
+        got.close("done");
+        ca.close("done");
+        cb.close("done");
+        eph.close().await;
+        a.close().await;
+        b.close().await;
+    })
+    .await
+    .expect("ephemeral endpoint test timed out");
+}
+
 /// 릴레이의 주소 발견 포트를 맞추면(또는 묻지 않으면) 릴레이에 곧바로 붙는다 — 기본 포트(7842)로 묻는데
 /// 답이 없으면 약 3초를 기다린 뒤에야 붙는다(`net.relay_quic_port`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -616,6 +669,11 @@ impl Drop for Program {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // 실패하면 이 프로그램이 낸 줄을 모두 보인다 — 기다리던 쪽이 아닌 상대의 출력에 까닭이 있을 때가 많다.
+        if std::thread::panicking() {
+            self.seen.extend(self.lines.try_iter());
+            eprintln!("program output: {:#?}", self.seen);
+        }
     }
 }
 
@@ -667,10 +725,13 @@ fn two_real_programs_say_why_on_a_relay_only_network_and_work_when_a_direct_path
         assert!(out.status.success(), "id failed: {out:?}");
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     };
+    // 되걸기(초). 1~3은 끈다 — 일회용 끝점은 묶을 주소를 물려받지 않아 이 구성에서도 상대에 닿는다(4가 그것을 본다).
+    let dial_back = std::cell::Cell::new(0u32);
     let settings = |home: &str, wait: u32| {
         // 다시 잇기를 끈다 — 첫 시도에서 까닭이 빠져도 다음 시도가 가려 주지 않게(시도는 한 번뿐).
         let text = format!(
-            "net.relay={url}\nnet.relay_quic_port=0\npath.direct_wait_secs={wait}\nconnect.reconnect_max_secs=0\n"
+            "net.relay={url}\nnet.relay_quic_port=0\npath.direct_wait_secs={wait}\nconnect.reconnect_max_secs=0\npath.dial_back_secs={}\n",
+            dial_back.get()
         );
         std::fs::write(std::path::Path::new(home).join("settings.conf"), text).unwrap();
     };
@@ -738,60 +799,80 @@ fn two_real_programs_say_why_on_a_relay_only_network_and_work_when_a_direct_path
             });
         }
     });
-    settings(&serving, 8);
-    settings(&asking, 8);
     let allow = format!("{asking_id}={service}");
-    let mut e = Program::spawn(
-        &bin,
-        &[
-            "expose",
-            "--allow",
-            &allow,
-            "--home",
-            &serving,
-            "--bind",
-            "127.0.0.1:0",
-        ],
-    );
-    e.wait_line("relay ready", STEP);
-    let mut p = Program::spawn(
-        &bin,
-        &[
-            "proxy",
-            serving_id.as_str(),
-            &service,
-            "--home",
-            &asking,
-            "--bind",
-            "127.0.0.1:0",
-        ],
-    );
-    {
-        use std::io::Write as _;
-        let mut input = p.child.stdin.take().expect("stdin");
-        input.write_all(b"ping through the tunnel\n").unwrap();
-        input.flush().unwrap();
-        p.wait_line("ping through the tunnel", Duration::from_secs(20));
-        // 입력을 닫으면(여기서 `input`이 버려진다) 깨끗이 끝난다.
-    }
-    let until = Instant::now() + Duration::from_secs(20);
-    let status = loop {
-        if let Some(status) = p.child.try_wait().unwrap() {
-            break status;
+    let through = |ask_bind: &str, dialed: bool| {
+        settings(&serving, 8);
+        settings(&asking, 8);
+        let mut e = Program::spawn(
+            &bin,
+            &[
+                "expose",
+                "--allow",
+                &allow,
+                "--home",
+                &serving,
+                "--bind",
+                "127.0.0.1:0",
+            ],
+        );
+        e.wait_line("relay ready", STEP);
+        let mut p = Program::spawn(
+            &bin,
+            &[
+                "proxy",
+                serving_id.as_str(),
+                &service,
+                "--home",
+                &asking,
+                "--bind",
+                ask_bind,
+            ],
+        );
+        {
+            use std::io::Write as _;
+            let mut input = p.child.stdin.take().expect("stdin");
+            input.write_all(b"ping through the tunnel\n").unwrap();
+            input.flush().unwrap();
+            if dialed {
+                p.wait_line("dial-back from", STEP);
+            }
+            p.wait_line("ping through the tunnel", Duration::from_secs(20));
+            // 입력을 닫으면(여기서 `input`이 버려진다) 깨끗이 끝난다.
         }
+        let until = Instant::now() + Duration::from_secs(20);
+        let status = loop {
+            if let Some(status) = p.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                Instant::now() < until,
+                "proxy did not end; saw {:?}",
+                p.seen
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
         assert!(
-            Instant::now() < until,
-            "proxy did not end; saw {:?}",
+            status.success(),
+            "proxy ended with {status}; saw {:?}",
             p.seen
         );
-        std::thread::sleep(Duration::from_millis(50));
+        if dialed {
+            e.wait_line("dial-back to", STEP);
+        }
+        assert_eq!(
+            p.seen.iter().any(|l| l.contains("dial-back")),
+            dialed,
+            "saw {:?}",
+            p.seen
+        );
     };
-    assert!(
-        status.success(),
-        "proxy ended with {status}; saw {:?}",
-        p.seen
-    );
-    drop((p, e));
+    through("127.0.0.1:0", false);
+
+    // 4. 되걸기: 1 · 2와 같은 "릴레이만 되는" 구성(제공 측 IPv4 · 접속 측 IPv6)인데 되걸기를 켠다 —
+    //    제공 측이 새 소켓의 일회용 끝점으로 접속 측에 걸어 직접 경로가 생기고, `proxy`가 서비스까지 닿는다.
+    //    (실제 망에서 겨냥하는 것은 "받은 쪽이 먼저 보내야 열리는 NAT"다 · 여기서는 흐름이 실행 파일로 도는지를 본다.)
+    dial_back.set(1);
+    through("[::1]:0", true);
 
     rt.block_on(server.shutdown()).unwrap();
     let _ = std::fs::remove_dir_all(&root);

@@ -21,6 +21,7 @@ const REVIEWED_KEYS: &[&str] = &[
     "path.policy",
     "path.direct_wait_secs",
     "path.repunch_grace_secs",
+    "path.dial_back_secs",
     "relay.buf_bytes",
     "relay.bulk_bytes_per_sec",
     "tunnel.header_timeout_secs",

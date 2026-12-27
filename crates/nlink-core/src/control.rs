@@ -277,6 +277,8 @@ fn kind_word(kind: Kind) -> &'static str {
     match kind {
         Kind::Stream => "tcp",
         Kind::Datagram => "udp",
+        // 되걸기 청은 세션이 아니다 — 등록부에 오르지 않는다(읽는 쪽은 모르는 낱말로 거른다).
+        Kind::DialBack => "dial",
     }
 }
 

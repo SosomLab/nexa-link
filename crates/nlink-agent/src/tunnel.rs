@@ -19,12 +19,16 @@ use nlink_core::acl::{Access, Decision};
 use nlink_core::id::PeerId;
 use nlink_core::policy::{decide, Action, EndReason, PathPolicy, PathTimers, Phase, Route};
 use nlink_core::service::Service;
-use nlink_core::transport::{Connection, RecvStream, SendStream, Transport, TransportError};
+use nlink_core::transport::{
+    Connection, DatagramError, PeerAddr, RecvStream, SendStream, Transport, TransportError,
+    TransportResult,
+};
 use nlink_core::wire::{
-    Kind, Reply, Request, WireError, FLOW_ID_LEN, MAX_REQUEST_LEN, RESPONSE_LEN,
+    Kind, Reply, Request, WireError, DIAL_BACK_ID_LEN, FLOW_ID_LEN, MAX_REQUEST_LEN, RESPONSE_LEN,
 };
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout, Instant};
 
@@ -64,6 +68,9 @@ pub struct TunnelConfig {
     /// 허용 목록에 없는 기기들이 함께 맺어 둘 수 있는 연결 수 — 기기 ID는 얼마든지 새로 만들 수 있으므로
     /// 기기별 상한만으로는 모르는 기기의 연결을 묶지 못한다. 허용된 기기는 이 수에 들지 않는다.
     pub max_unknown_conns: u32,
+    /// 접속 측: 붙은 뒤 이만큼 기다려도 직접 경로가 없으면 제공 측에 되걸기를 청한다(0 = 청하지 않는다).
+    /// 제공 측은 이 값과 상관없이 허용된 기기의 청을 들어준다.
+    pub dial_back_after: Duration,
 }
 
 impl Default for TunnelConfig {
@@ -80,6 +87,7 @@ impl Default for TunnelConfig {
             silent_deny: false,
             max_conns_per_peer: 16,
             max_unknown_conns: 4,
+            dial_back_after: Duration::from_secs(3),
         }
     }
 }
@@ -112,6 +120,9 @@ pub trait Audit: fmt::Debug + Send + Sync {
     /// UDP 데이터그램이 나가기 시작했거나(`open`) 직접 경로 보호(`udp.direct_guard`)에 막혀 버려지기
     /// 시작했다. 바뀔 때만 불린다 — 사용자가 "지금 UDP가 도는가"를 바로 볼 수 있게 하는 자리다.
     fn datagram_gate(&self, _peer: PeerId, _service: Service, _open: bool) {}
+    /// 되걸기: 제공 측이 허용된 기기의 청을 받아 그 기기에 연결을 걸기 시작했다(`asked` = 청을 받은 쪽),
+    /// 또는 접속 측이 되걸려 온 연결로 옮겨 탔다(`asked` 아님).
+    fn dialed_back(&self, _peer: PeerId, _asked: bool) {}
 }
 
 /// 아무것도 기록하지 않는 [`Audit`].
@@ -314,16 +325,34 @@ where
     }
     let mut conns = JoinSet::new();
     let table = Arc::new(Mutex::new(ConnTable::default()));
+    // 되걸기 청은 스트림에서 오지만 끝점을 쥔 것은 이 고리다 — 통로로 넘겨받는다.
+    let (dial_tx, mut dial_rx) = mpsc::channel::<DialAsk>(DIAL_QUEUE);
     loop {
         while conns.try_join_next().is_some() {}
-        match transport.accept().await {
+        let accepted = tokio::select! {
+            accepted = transport.accept() => accepted,
+            Some(ask) = dial_rx.recv() => {
+                conns.spawn(dial_back(
+                    Arc::clone(&transport),
+                    ask,
+                    Arc::clone(&table),
+                    Arc::clone(&cfg),
+                ));
+                continue;
+            }
+        };
+        match accepted {
             Ok(conn) => {
                 let peer = conn.peer();
                 match reserve(&table, peer, is_known(cfg.acl.as_ref(), &peer), &cfg.tunnel) {
                     Some(slot) => {
                         let cfg = Arc::clone(&cfg);
+                        let gate = Arc::new(DialGate {
+                            tx: dial_tx.clone(),
+                            used: AtomicBool::new(false),
+                        });
                         conns.spawn(async move {
-                            serve_conn(conn, cfg).await;
+                            serve_conn(conn, cfg, Some(gate)).await;
                             drop(slot);
                         });
                     }
@@ -339,6 +368,63 @@ where
             Err(_) => tokio::time::sleep(ACCEPT_BACKOFF).await,
         }
     }
+}
+
+/// 함께 기다릴 수 있는 되걸기 청의 수(넘치면 그 청은 거절된다).
+const DIAL_QUEUE: usize = 8;
+
+/// 되걸기 청 하나 — 스트림이 끝점을 쥔 고리([`serve`])에게 넘긴다.
+struct DialAsk {
+    /// 청한 기기(상호 인증된 연결의 상대).
+    peer: PeerId,
+    /// 되거는 끝점의 일회용 기기 ID를 돌려받는 자리. 들어주지 못하면 `None`.
+    answer: oneshot::Sender<Option<PeerId>>,
+}
+
+/// 연결 하나가 되걸기를 청할 수 있는 자리 — 연결마다 한 번만 쓴다(허용된 기기라도 끝점을 줄줄이
+/// 만들게 둘 수는 없다).
+struct DialGate {
+    tx: mpsc::Sender<DialAsk>,
+    used: AtomicBool,
+}
+
+/// 허용된 기기의 청을 받아 그 기기에 연결을 건다 — 일회용 신원 · 새 소켓의 끝점으로([`Transport::ephemeral`]).
+/// 걸린 연결은 들어온 연결과 똑같이 서비스한다(허용 목록 판정은 상대의 진짜 ID로 한다 — 거는 쪽이 이쪽이어도
+/// 상대 신원은 전송이 확인한다). 연결이 끝나면 끝점도 닫는다.
+async fn dial_back<T>(
+    transport: Arc<T>,
+    ask: DialAsk,
+    table: Arc<Mutex<ConnTable>>,
+    cfg: Arc<ServeConfig>,
+) where
+    T: Transport + 'static,
+    T::Conn: 'static,
+    <T::Conn as Connection>::Send: 'static,
+    <T::Conn as Connection>::Recv: 'static,
+{
+    // 되건 연결도 그 기기의 연결 수에 든다.
+    let Some(slot) = reserve(&table, ask.peer, true, &cfg.tunnel) else {
+        let _ = ask.answer.send(None);
+        return;
+    };
+    let Ok(eph) = transport.ephemeral().await else {
+        let _ = ask.answer.send(None);
+        return;
+    };
+    if ask.answer.send(Some(eph.local_id())).is_ok() {
+        cfg.audit.dialed_back(ask.peer, true);
+        let target = PeerAddr {
+            id: ask.peer,
+            relay: transport.local_addr().relay,
+            direct: Vec::new(),
+        };
+        if let Ok(Ok(conn)) = timeout(cfg.tunnel.timers.direct_wait, eph.connect(&target)).await {
+            // 되건 연결에서는 다시 되걸기를 받지 않는다.
+            serve_conn(conn, Arc::clone(&cfg), None).await;
+        }
+    }
+    eph.close().await;
+    drop(slot);
 }
 
 /// 허용 목록에 살아 있는 허용이 하나라도 있는 기기인가(서비스는 무엇이든 — 모르는 기기는 어느 서비스를
@@ -425,7 +511,7 @@ fn reserve(
     })
 }
 
-async fn serve_conn<C>(conn: C, cfg: Arc<ServeConfig>)
+async fn serve_conn<C>(conn: C, cfg: Arc<ServeConfig>, dial: Option<Arc<DialGate>>)
 where
     C: Connection + 'static,
     C::Send: 'static,
@@ -441,7 +527,7 @@ where
         tokio::select! {
             accepted = conn.accept_stream() => match accepted {
                 Ok((send, recv)) => {
-                    streams.spawn(serve_stream(peer, Arc::clone(&conn), Arc::clone(&flows), send, recv, Arc::clone(&cfg)));
+                    streams.spawn(serve_stream(peer, Arc::clone(&conn), Arc::clone(&flows), send, recv, Arc::clone(&cfg), dial.clone()));
                 }
                 Err(e) => {
                     note_peer_gave_up(&e, peer, cfg.audit.as_ref());
@@ -533,6 +619,7 @@ async fn serve_stream<C: Connection>(
     mut send: C::Send,
     mut recv: C::Recv,
     cfg: Arc<ServeConfig>,
+    dial: Option<Arc<DialGate>>,
 ) {
     let mut report = StreamReport {
         peer,
@@ -542,15 +629,20 @@ async fn serve_stream<C: Connection>(
         datagrams: None,
         revoked: false,
     };
-    // direct-only: 응답까지 포함해 이 스트림의 모든 바이트를 직접 경로에 묶는다.
-    let pinned = send.restrict_to_direct().is_ok();
-
     let mut buf = [0u8; REQUEST_BUF];
     let parsed = match timeout(cfg.tunnel.header_timeout, read_request(&mut recv, &mut buf)).await {
         Ok(Ok(parsed)) => Ok(parsed),
         Ok(Err(reply)) => Err(reply),
         Err(_) => Err(None),
     };
+    // 되걸기 청은 서비스 요청이 아니다 — 직접 경로가 없어서 오는 것이라 답도 직접 경로에 묶지 않는다
+    // (오가는 것은 이 머리말과 일회용 기기 ID뿐 · 세션 데이터는 없다).
+    if matches!(&parsed, Ok(p) if p.req.kind == Kind::DialBack) {
+        answer_dial_back(peer, &mut send, &mut recv, &cfg, dial.as_deref()).await;
+        return;
+    }
+    // direct-only: 응답까지 포함해 이 스트림의 모든 바이트를 직접 경로에 묶는다(아직 아무것도 쓰지 않았다).
+    let pinned = send.restrict_to_direct().is_ok();
     // 판정 순서: 전송 보장 → 허용 목록 → 이 서비스가 그 종류로 열리는가.
     // 허용되지 않은 상대에게는 "그 서비스가 그 종류를 지원하는지"조차 알려 주지 않는다.
     // 무응답 옵션에서 응답을 받을 자격 = 읽을 수 있는 요청이고 그 서비스에 허용된 상대일 때뿐이다.
@@ -686,6 +778,48 @@ async fn serve_stream<C: Connection>(
     cfg.audit.stream_closed(&report);
 }
 
+/// 되걸기 청에 답한다. 들어주는 조건 = 허용 목록에 있는 기기 · 이 연결에서 처음 · 끝점을 쥔 고리가 받아 줌.
+/// 들어주면 `Ok` 뒤에 되거는 끝점의 일회용 기기 ID를 붙인다.
+async fn answer_dial_back<S: SendStream, R: RecvStream>(
+    peer: PeerId,
+    send: &mut S,
+    recv: &mut R,
+    cfg: &ServeConfig,
+    dial: Option<&DialGate>,
+) {
+    if !is_known(cfg.acl.as_ref(), &peer) {
+        // 모르는 기기에게는 서비스 요청의 거절과 같은 답(무응답 옵션이면 답하지 않는다).
+        let reply = (!cfg.tunnel.silent_deny).then_some(Reply::Denied);
+        return refuse(send, recv, reply).await;
+    }
+    let id = match dial {
+        Some(gate) if !gate.used.swap(true, Ordering::Relaxed) => {
+            let (answer, answered) = oneshot::channel();
+            match gate.tx.try_send(DialAsk { peer, answer }) {
+                Ok(()) => timeout(cfg.tunnel.header_timeout, answered)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten(),
+                Err(_) => None,
+            }
+        }
+        _ => None,
+    };
+    match id {
+        Some(id) => {
+            let mut out = Vec::with_capacity(RESPONSE_LEN + DIAL_BACK_ID_LEN);
+            out.extend_from_slice(&Reply::Ok.encode());
+            out.extend_from_slice(id.as_bytes());
+            if send.write_all(&out).await.is_ok() {
+                let _ = send.finish().await;
+            }
+            recv.stop();
+        }
+        None => refuse(send, recv, Some(Reply::Unavailable)).await,
+    }
+}
+
 /// 열린 세션의 허용이 회수될 때까지 기다린다 — `acl_recheck`마다 다시 묻는다.
 ///
 /// 허용 목록에서 뺐는데 이미 열린 원격 세션이 계속 살아 있으면 회수가 아니다. 판정은 요청 때와
@@ -787,6 +921,183 @@ where
     // 닫는 사유는 먼저 부른 것만 상대에게 간다 — 까닭을 담은 사유로 닫는다(부른 쪽이 다시 닫아도 바뀌지 않는다).
     conn.close(path_close_reason(&end).unwrap_or("forward ended"));
     end
+}
+
+/// [`dial`]이 돌려주는 연결 — 그대로 붙은 연결이거나, 되걸려 온 연결이다.
+///
+/// 되걸려 온 연결의 전송상 상대는 제공 측의 **일회용 신원**이다. 그 신원이 누구 것인지는 원래 연결
+/// (상호 인증된 통로)에서 받았으므로, [`Connection::peer`]는 원래 붙으려던 기기의 ID를 돌려준다.
+#[derive(Debug)]
+pub struct Dialed<C> {
+    conn: C,
+    peer: PeerId,
+    back: bool,
+}
+
+impl<C> Dialed<C> {
+    /// 되걸려 온 연결인가.
+    pub const fn dialed_back(&self) -> bool {
+        self.back
+    }
+
+    /// 전송의 연결.
+    pub const fn inner(&self) -> &C {
+        &self.conn
+    }
+}
+
+impl<C: Connection> Connection for Dialed<C> {
+    type Send = C::Send;
+    type Recv = C::Recv;
+
+    fn peer(&self) -> PeerId {
+        self.peer
+    }
+
+    fn path_state(&self) -> nlink_core::policy::PathState {
+        self.conn.path_state()
+    }
+
+    fn path_changed(
+        &self,
+        seen: nlink_core::policy::PathState,
+    ) -> impl std::future::Future<Output = TransportResult<nlink_core::policy::PathState>> + Send
+    {
+        self.conn.path_changed(seen)
+    }
+
+    fn open_stream(
+        &self,
+    ) -> impl std::future::Future<Output = TransportResult<(Self::Send, Self::Recv)>> + Send {
+        self.conn.open_stream()
+    }
+
+    fn accept_stream(
+        &self,
+    ) -> impl std::future::Future<Output = TransportResult<(Self::Send, Self::Recv)>> + Send {
+        self.conn.accept_stream()
+    }
+
+    fn max_datagram_size(&self) -> Option<usize> {
+        self.conn.max_datagram_size()
+    }
+
+    fn send_datagram(&self, data: &[u8], direct_only: bool) -> Result<(), DatagramError> {
+        self.conn.send_datagram(data, direct_only)
+    }
+
+    fn recv_datagram(&self) -> impl std::future::Future<Output = TransportResult<Vec<u8>>> + Send {
+        self.conn.recv_datagram()
+    }
+
+    fn close(&self, reason: &str) {
+        self.conn.close(reason);
+    }
+}
+
+/// 접속 측이 상대에 붙는다. 붙은 뒤 [`TunnelConfig::dial_back_after`]가 지나도록 직접 경로가 없으면
+/// 제공 측에 되걸기를 청하고, 되걸려 온 연결이 오면 그것으로 옮겨 탄다.
+///
+/// 왜: 직접 경로를 열 때 전송은 거는 쪽이 먼저 상대 주소로 보낸다. 바깥에서 먼저 들어온 패킷이 닿은
+/// 포트로는 그 상대에게 나가지 못하는 NAT(회사망에서 실측) 뒤의 제공 측에는 이 순서로는 영영 열리지 않고,
+/// 그쪽이 새 포트로 먼저 걸면 열린다.
+///
+/// 되걸기가 안 되면(옛 판의 상대 · 거절 · 시간 안에 오지 않음) 처음 연결을 그대로 돌려준다 — 그 뒤는
+/// 전과 같다(경로 정책이 직접 경로를 기다리다 끝낸다).
+pub async fn dial<T: Transport>(
+    transport: &T,
+    target: &PeerAddr,
+    cfg: &TunnelConfig,
+    audit: &dyn Audit,
+) -> TransportResult<Dialed<T::Conn>> {
+    let conn = transport.connect(target).await?;
+    let peer = conn.peer();
+    let back = if cfg.dial_back_after.is_zero() || cfg.policy != PathPolicy::DirectOnly {
+        None
+    } else {
+        match timeout(cfg.dial_back_after, wait_direct(&conn)).await {
+            // 직접 경로가 열렸거나 연결이 닫혔다 — 청할 일이 없다(닫힘은 부른 쪽이 곧 본다).
+            Ok(_) => None,
+            Err(_) => take_dial_back(transport, &conn, cfg).await,
+        }
+    };
+    Ok(match back {
+        Some(back) => {
+            conn.close("dial back");
+            audit.dialed_back(peer, false);
+            Dialed {
+                conn: back,
+                peer,
+                back: true,
+            }
+        }
+        None => Dialed {
+            conn,
+            peer,
+            back: false,
+        },
+    })
+}
+
+/// 직접 경로가 될 때까지 기다린다. 연결이 닫히면 `false`.
+async fn wait_direct<C: Connection>(conn: &C) -> bool {
+    let mut seen = conn.path_state();
+    loop {
+        if seen == nlink_core::policy::PathState::Direct {
+            return true;
+        }
+        match conn.path_changed(seen).await {
+            Ok(next) => seen = next,
+            Err(_) => return false,
+        }
+    }
+}
+
+/// 되걸기를 청하고 되걸려 온 연결을 받는다. 어느 단계든 안 되면 `None`.
+async fn take_dial_back<T: Transport>(
+    transport: &T,
+    conn: &T::Conn,
+    cfg: &TunnelConfig,
+) -> Option<T::Conn> {
+    let id = timeout(cfg.header_timeout, ask_dial_back(conn))
+        .await
+        .ok()
+        .flatten()?;
+    // 그 일회용 ID로 걸려 오는 연결만 받는다 — 그 밖의 것은 닫는다(접속 측은 받는 쪽이 아니다).
+    timeout(cfg.timers.direct_wait, async {
+        loop {
+            match transport.accept().await {
+                Ok(back) if back.peer() == id => return Some(back),
+                Ok(other) => other.close("not expected"),
+                Err(_) => return None,
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// 되걸기 청을 보내고 답(되거는 끝점의 일회용 기기 ID)을 읽는다. 이 스트림은 직접 경로에 묶지 않는다 —
+/// 직접 경로가 없어서 청하는 것이다. 오가는 것은 머리말과 ID뿐이다.
+async fn ask_dial_back<C: Connection>(conn: &C) -> Option<PeerId> {
+    let (mut send, mut recv) = conn.open_stream().await.ok()?;
+    send.write_all(&Request::dial_back().encode()).await.ok()?;
+    let mut buf = [0u8; RESPONSE_LEN + DIAL_BACK_ID_LEN];
+    let mut filled = 0;
+    while filled < buf.len() {
+        match recv.read(&mut buf[filled..]).await {
+            // 거절 답은 머리말뿐이다 — 거기서 끝난다.
+            Ok(0) | Err(_) => break,
+            Ok(n) => filled += n,
+        }
+    }
+    let _ = send.finish().await;
+    if filled < buf.len() || Reply::decode(&buf[..RESPONSE_LEN]) != Ok(Some(Reply::Ok)) {
+        return None;
+    }
+    let id: [u8; DIAL_BACK_ID_LEN] = buf[RESPONSE_LEN..].try_into().ok()?;
+    Some(PeerId::from_bytes(id))
 }
 
 /// TCP 리스너가 있으면 연결을 받고, 없으면 영원히 기다린다(UDP만 받는 서비스).
@@ -1146,6 +1457,141 @@ mod tests {
         assert_eq!(served.reply, Some(Reply::Ok));
         assert!(served.revoked, "{served:?}");
         assert!(served.outcome.is_none());
+    }
+
+    /// 되걸기 시험의 한 쌍: 처음 연결은 릴레이뿐이고, 제공 측이 되건 연결은 `back` 경로로 시작한다.
+    /// 돌려주는 것 = (접속 측 끝점 A · 제공 측 ID · 제공 측 기록).
+    async fn dial_rig(
+        acl: AccessList,
+        back: PathState,
+    ) -> (crate::mem::MemTransport, PeerId, Arc<Log>) {
+        let hub = MemHub::with_path(PathState::RelayOnly).dial_back_path(back);
+        let a = hub.endpoint(PeerId::from_bytes(A));
+        let b = Arc::new(hub.endpoint(PeerId::from_bytes(B)));
+        let log = Arc::new(Log::default());
+        let scfg = Arc::new(ServeConfig {
+            acl: Arc::new(acl),
+            sessions: Arc::default(),
+            tunnel: TunnelConfig::default(),
+            audit: log.clone(),
+        });
+        tokio::spawn(serve(Arc::clone(&b), scfg));
+        (a, b.local_id(), log)
+    }
+
+    fn quick_dial() -> TunnelConfig {
+        TunnelConfig {
+            dial_back_after: Duration::from_millis(30),
+            ..TunnelConfig::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn dial_back_opens_the_tunnel_when_the_first_connection_gets_no_direct_path() {
+        let svc = Service::Port(echo_service().await);
+        let (a, b_id, serve_log) = dial_rig(allow(svc), PathState::Direct).await;
+        let fwd_log = Arc::new(Log::default());
+        let conn = dial(&a, &PeerAddr::new(b_id), &quick_dial(), fwd_log.as_ref())
+            .await
+            .expect("dial");
+        // 되걸려 온 연결로 옮겨 탔다: 전송상의 상대는 일회용 신원이지만 이름은 붙으려던 기기다.
+        assert!(conn.dialed_back());
+        assert_eq!(conn.peer(), b_id);
+        assert_ne!(conn.inner().peer(), b_id);
+        assert_eq!(conn.path_state(), PathState::Direct);
+
+        let listener = bind_loopback(0).await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let fcfg = Arc::new(ForwardConfig {
+            service: svc,
+            tunnel: TunnelConfig::default(),
+            audit: fwd_log.clone(),
+        });
+        let listeners = Listeners {
+            tcp: Some(listener),
+            udp: None,
+        };
+        let conn = Arc::new(conn);
+        tokio::spawn(forward(Arc::clone(&conn), Arc::new(listeners), fcfg));
+        let mut app = local(port).await;
+        app.write_all(b"over the dialed-back path")
+            .await
+            .expect("write");
+        app.shutdown().await.expect("shutdown");
+        let mut back = Vec::new();
+        app.read_to_end(&mut back).await.expect("read");
+        assert_eq!(back, b"over the dialed-back path");
+        // 제공 측의 허용 판정과 기록은 상대의 진짜 ID로 한다(거는 쪽이 제공 측이어도).
+        let served = serve_log.wait_reports(1).await[0];
+        assert_eq!(served.peer, PeerId::from_bytes(A));
+        assert_eq!((served.service, served.reply), (Some(svc), Some(Reply::Ok)));
+        // 세션 데이터는 되건 연결의 직접 경로로만 갔다.
+        assert_eq!(conn.inner().off_direct_bytes(), 0);
+    }
+
+    #[tokio::test]
+    async fn dial_back_is_not_asked_when_off_or_when_the_direct_path_is_there() {
+        let svc = Service::Port(9);
+        // 꺼 두면 청하지 않는다 — 처음 연결(릴레이뿐)을 그대로 돌려준다.
+        let (a, b_id, _log) = dial_rig(allow(svc), PathState::Direct).await;
+        let off = TunnelConfig {
+            dial_back_after: Duration::ZERO,
+            ..TunnelConfig::default()
+        };
+        let conn = dial(&a, &PeerAddr::new(b_id), &off, &NoAudit)
+            .await
+            .expect("dial");
+        assert!(!conn.dialed_back());
+        assert_eq!(conn.path_state(), PathState::RelayOnly);
+        // 직접 경로가 이미 있으면 기다리지도 청하지도 않는다.
+        let hub = MemHub::with_path(PathState::Direct);
+        let a = hub.endpoint(PeerId::from_bytes(A));
+        let _b = hub.endpoint(PeerId::from_bytes(B));
+        let conn = dial(
+            &a,
+            &PeerAddr::new(PeerId::from_bytes(B)),
+            &quick_dial(),
+            &NoAudit,
+        )
+        .await
+        .expect("dial");
+        assert!(!conn.dialed_back());
+        assert_eq!(conn.path_state(), PathState::Direct);
+    }
+
+    #[tokio::test]
+    async fn dial_back_is_refused_to_strangers_and_given_once_per_connection() {
+        let svc = Service::Port(9);
+        // 허용 목록에 없는 기기: 거절 — 처음 연결을 그대로 쓴다.
+        let (a, b_id, _log) = dial_rig(AccessList::default(), PathState::Direct).await;
+        let conn = a.connect(&PeerAddr::new(b_id)).await.expect("connect");
+        assert_eq!(ask_dial_back(&conn).await, None);
+        let conn = dial(&a, &PeerAddr::new(b_id), &quick_dial(), &NoAudit)
+            .await
+            .expect("dial");
+        assert!(!conn.dialed_back());
+        // 허용된 기기: 한 연결에서 한 번만 들어준다.
+        let (a, b_id, _log) = dial_rig(allow(svc), PathState::Direct).await;
+        let conn = a.connect(&PeerAddr::new(b_id)).await.expect("connect");
+        let first = ask_dial_back(&conn).await.expect("first ask");
+        assert_ne!(first, b_id);
+        assert_eq!(ask_dial_back(&conn).await, None);
+    }
+
+    #[tokio::test]
+    async fn dial_back_that_brings_no_direct_path_falls_back_to_the_first_connection() {
+        // 되건 연결도 릴레이뿐이어도 접속 측은 그것을 받아 쓴다 — 그 뒤는 경로 정책이 끝낸다(전과 같다).
+        // 옛 판의 상대(되걸기를 모름)는 "요청을 읽지 못했다"로 답한다 — 그것도 "되걸기 없음"이다.
+        assert_eq!(
+            Request::decode(&Request::dial_back().encode()[..4]),
+            Ok(None)
+        );
+        let (a, b_id, _log) = dial_rig(allow(Service::Port(9)), PathState::RelayOnly).await;
+        let conn = dial(&a, &PeerAddr::new(b_id), &quick_dial(), &NoAudit)
+            .await
+            .expect("dial");
+        assert_eq!(conn.peer(), b_id);
+        assert_eq!(conn.path_state(), PathState::RelayOnly);
     }
 
     #[tokio::test]

@@ -143,6 +143,10 @@ pub struct IrohTransport {
     handshakes: std::sync::Arc<
         tokio::sync::Mutex<tokio::task::JoinSet<Option<iroh::endpoint::Connection>>>,
     >,
+    /// 이 끝점을 묶은 선택 — 되걸기용 일회용 끝점([`Transport::ephemeral`])이 물려받는다
+    /// (묶을 주소 · 바깥 주소는 비운 채).
+    opts: BindOptions,
+    trust_test_relay: bool,
 }
 
 // 디버그 출력에 릴레이 토큰이 나오지 않게 한다(있다 · 없다만).
@@ -265,6 +269,11 @@ impl IrohTransport {
         opts: BindOptions,
         trust_test_relay: bool,
     ) -> TransportResult<Self> {
+        let kept = BindOptions {
+            bind_addrs: Vec::new(),
+            external_addrs: Vec::new(),
+            ..opts.clone()
+        };
         let relay_mode = if opts.relay_urls.is_empty() {
             RelayMode::Disabled
         } else {
@@ -385,6 +394,8 @@ impl IrohTransport {
             datagram_send_buffer: opts.datagram_send_buffer,
             datagram_guard: opts.datagram_guard,
             handshakes: std::sync::Arc::default(),
+            opts: kept,
+            trust_test_relay,
         })
     }
 }
@@ -467,6 +478,11 @@ impl Transport for IrohTransport {
 
     fn close(&self) -> impl Future<Output = ()> + Send {
         self.ep.close()
+    }
+
+    fn ephemeral(&self) -> impl Future<Output = TransportResult<Self>> + Send {
+        // 새 소켓(임의 포트) · 일회용 신원. 릴레이 · 전송 조정은 이 끝점과 같다.
+        Self::bind_inner(generate_secret(), self.opts.clone(), self.trust_test_relay)
     }
 }
 

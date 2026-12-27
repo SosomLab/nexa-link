@@ -114,6 +114,10 @@ type Peers = HashMap<PeerId, mpsc::Sender<MemConn>>;
 pub struct MemHub {
     peers: Arc<Mutex<Peers>>,
     initial: PathState,
+    /// 일회용 끝점([`Transport::ephemeral`])이 거는 연결의 처음 경로 상태 — 되걸기가 여는 길을 흉내 낸다.
+    dial_back: PathState,
+    /// 일회용 끝점의 ID를 만드는 번호.
+    ephemeral_seq: Arc<AtomicU64>,
 }
 
 impl Default for MemHub {
@@ -133,7 +137,16 @@ impl MemHub {
         Self {
             peers: Arc::new(Mutex::new(HashMap::new())),
             initial,
+            dial_back: initial,
+            ephemeral_seq: Arc::default(),
         }
+    }
+
+    /// 일회용 끝점이 거는 연결(되걸기)은 `state` 경로로 시작하게 한다 — "거는 방향을 뒤집으면 직접 경로가
+    /// 열리는 망"을 흉내 낸다.
+    pub fn dial_back_path(mut self, state: PathState) -> Self {
+        self.dial_back = state;
+        self
     }
 
     /// 이 허브에 끝점을 하나 만든다. 같은 ID로 다시 만들면 앞의 것은 더 받지 못한다.
@@ -144,6 +157,7 @@ impl MemHub {
             id,
             hub: self.clone(),
             incoming: tokio::sync::Mutex::new(rx),
+            initial: self.initial,
         }
     }
 
@@ -158,6 +172,8 @@ pub struct MemTransport {
     id: PeerId,
     hub: MemHub,
     incoming: tokio::sync::Mutex<mpsc::Receiver<MemConn>>,
+    /// 이 끝점이 거는 연결의 처음 경로 상태.
+    initial: PathState,
 }
 
 impl Transport for MemTransport {
@@ -175,7 +191,7 @@ impl Transport for MemTransport {
         let tx = self.hub.lock().get(&peer.id).cloned();
         let tx = tx.ok_or_else(|| err(TransportErrorKind::Unreachable, "no such peer"))?;
         let link = Arc::new(Link {
-            path: watch::channel(self.hub.initial).0,
+            path: watch::channel(self.initial).0,
             closed: watch::channel(false).0,
             no_direct: AtomicBool::new(false),
             off_direct: AtomicU64::new(0),
@@ -213,6 +229,16 @@ impl Transport for MemTransport {
     async fn close(&self) {
         self.hub.lock().remove(&self.id);
         self.incoming.lock().await.close();
+    }
+
+    async fn ephemeral(&self) -> TransportResult<Self> {
+        // 시험용 일회용 ID: 0xEE로 시작하고 뒤에 번호를 싣는다(실제 키와 겹치지 않으면 된다).
+        let n = self.hub.ephemeral_seq.fetch_add(1, Ordering::Relaxed);
+        let mut id = [0xEE; 32];
+        id[24..].copy_from_slice(&n.to_be_bytes());
+        let mut made = self.hub.endpoint(PeerId::from_bytes(id));
+        made.initial = self.hub.dial_back;
+        Ok(made)
     }
 }
 

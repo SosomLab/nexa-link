@@ -28,7 +28,14 @@ pub enum Kind {
     Stream,
     /// UDP 흐름(데이터그램 · 밀리면 최신 우선).
     Datagram,
+    /// 되걸기 청 — 서비스를 여는 요청이 아니다. 접속 측이 "직접 경로가 열리지 않으니 그쪽에서 내게
+    /// 걸어 달라"고 청한다([`Request::dial_back`]). 받은 쪽이 들어주면 응답 `Ok` 뒤에 [`DIAL_BACK_ID_LEN`]
+    /// 바이트(되거는 끝점의 일회용 기기 ID)를 붙여 보내고, 그 ID로 접속 측에 연결을 건다.
+    DialBack,
 }
+
+/// 되걸기 응답 `Ok` 뒤에 붙는 일회용 기기 ID의 길이.
+pub const DIAL_BACK_ID_LEN: usize = 32;
 
 /// 데이터그램 흐름 번호의 길이(바이트 · 큰 끝 먼저).
 ///
@@ -106,6 +113,15 @@ impl fmt::Display for WireError {
 impl std::error::Error for WireError {}
 
 impl Request {
+    /// 되걸기 청. 요청 형식에 서비스 이름 자리가 있어 `ssh`를 채워 보낸다 — 받는 쪽은 그 값을 쓰지 않는다
+    /// (자리만 채운다 · 옛 판은 종류 3을 몰라 "요청을 읽지 못했다"로 답하고, 접속 측은 그것을 "되걸기 없음"으로 읽는다).
+    pub const fn dial_back() -> Self {
+        Self {
+            kind: Kind::DialBack,
+            service: Service::Ssh,
+        }
+    }
+
     /// 바이트로 쓴다.
     pub fn encode(&self) -> Vec<u8> {
         let name = self.service.to_string();
@@ -115,6 +131,7 @@ impl Request {
         out.push(match self.kind {
             Kind::Stream => 1,
             Kind::Datagram => 2,
+            Kind::DialBack => 3,
         });
         // 서비스 이름은 MAX_SERVICE_NAME(32) 이하다(service 시험이 고정).
         out.push(name.len() as u8);
@@ -132,6 +149,7 @@ impl Request {
         let kind = match buf[3] {
             1 => Kind::Stream,
             2 => Kind::Datagram,
+            3 => Kind::DialBack,
             other => return Err(WireError::BadCode(other)),
         };
         let len = usize::from(buf[4]);
@@ -210,6 +228,11 @@ mod tests {
             service: Service::Port(3389),
         };
         assert_eq!(req.encode(), b"NL\x01\x02\x08tcp:3389");
+        assert_eq!(Request::dial_back().encode(), b"NL\x01\x03\x03ssh");
+        assert_eq!(
+            Request::decode(b"NL\x01\x03\x03ssh"),
+            Ok(Some((Request::dial_back(), 8)))
+        );
         assert_eq!(Reply::Ok.encode(), *b"NL\x01\x00");
         assert_eq!(Reply::Denied.encode(), *b"NL\x01\x01");
         assert_eq!(ALPN, b"nexa-link/1");

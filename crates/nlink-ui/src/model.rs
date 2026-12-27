@@ -336,6 +336,7 @@ impl Model {
                     let kind = match s.kind {
                         Kind::Stream => "tcp",
                         Kind::Datagram => "udp",
+                        Kind::DialBack => "dial",
                     };
                     // UDP 세션은 마지막으로 보낸 결과를 덧붙인다 — 막힌 것은 눈에 띄게.
                     let (tone, udp) = match s.udp_sending {

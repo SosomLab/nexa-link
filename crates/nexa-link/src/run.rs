@@ -105,6 +105,20 @@ impl Audit for ConsoleAudit {
         }
     }
 
+    fn dialed_back(&self, peer: PeerId, asked: bool) {
+        // 제공 측: 청을 받아 되걸기 시작 · 접속 측: 되걸려 온 연결로 옮겨 탐.
+        let line = if asked {
+            "dial-back to"
+        } else {
+            "dial-back from"
+        };
+        if self.stdout_is_data {
+            eprintln!("{line} {}", peer.short());
+        } else {
+            println!("{line} {}", peer.short());
+        }
+    }
+
     fn datagram_gate(&self, peer: PeerId, service: Service, open: bool) {
         let line = udp_gate_line(&service.to_string(), open);
         if self.admit(|l| &l.paths) {
@@ -926,10 +940,11 @@ impl nlink_core::acl::Access for LiveAcl {
         {
             return Decision::DenyOutsideHours;
         }
-        if self.extra.decide(peer, service) == Decision::Allow {
+        let extra = self.extra.decide(peer, service);
+        if extra == Decision::Allow {
             return Decision::Allow;
         }
-        match home::load_acl(&self.home_dir) {
+        let file = match home::load_acl(&self.home_dir) {
             Ok(file) => {
                 self.broken.store(false, Ordering::Relaxed);
                 file.decide(peer, service)
@@ -1254,7 +1269,8 @@ pub(crate) fn connect(
             relay: settings.relay.first().cloned(),
             direct: addrs,
         };
-        let conn = match transport.connect(&target).await {
+        let tunnel = settings.tunnel();
+        let conn = match nlink_agent::tunnel::dial(&transport, &target, &tunnel, &CONSOLE).await {
             Ok(conn) => conn,
             Err(e) => {
                 explain_no_path(&transport, &settings, &target, PathState::None);
@@ -1331,7 +1347,7 @@ pub(crate) fn connect(
                 let mut wait = 1;
                 conn = loop {
                     tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
-                    match transport.connect(&target).await {
+                    match nlink_agent::tunnel::dial(&transport, &target, &tunnel, &CONSOLE).await {
                         Ok(conn) => break Arc::new(conn),
                         Err(e) => {
                             eprintln!(
@@ -1372,21 +1388,23 @@ pub(crate) fn proxy(
             direct: addrs,
         };
         // 까닭은 표준 오류로만 낸다 — 표준 출력은 서비스의 바이트가 지나는 통로다(ssh가 읽는다).
-        let conn = match transport.connect(&target).await {
+        let audit = Arc::new(ConsoleAudit {
+            stdout_is_data: true,
+            file: None,
+            limits: None,
+        });
+        let tunnel = settings.tunnel();
+        let dialed = nlink_agent::tunnel::dial(&transport, &target, &tunnel, audit.as_ref());
+        let conn = match dialed.await {
             Ok(conn) => conn,
             Err(e) => {
                 explain_no_path(&transport, &settings, &target, PathState::None);
                 return Err(e.to_string());
             }
         };
-        let audit = Arc::new(ConsoleAudit {
-            stdout_is_data: true,
-            file: None,
-            limits: None,
-        });
         let cfg = ForwardConfig {
             service,
-            tunnel: settings.tunnel(),
+            tunnel,
             audit,
         };
         let conn = Arc::new(conn);

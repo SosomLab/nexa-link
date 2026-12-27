@@ -189,6 +189,8 @@ pub(crate) fn status_text(status: &nlink_core::control::Status) -> String {
         let kind = match s.kind {
             Kind::Stream => "tcp",
             Kind::Datagram => "udp",
+            // 되걸기 청은 세션이 아니다 — 등록부에 오르지 않는다.
+            Kind::DialBack => "dial",
         };
         // UDP 세션은 마지막으로 보낸 결과를 덧붙인다(막혔으면 까닭이 되는 설정 키도).
         let udp = match s.udp_sending {

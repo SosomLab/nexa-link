@@ -32,6 +32,8 @@ pub const KEY_PATH_POLICY: &str = "path.policy";
 pub const KEY_DIRECT_WAIT: &str = "path.direct_wait_secs";
 /// 직접 경로를 잃은 뒤 기다리는 초.
 pub const KEY_REPUNCH_GRACE: &str = "path.repunch_grace_secs";
+/// 접속 측이 되걸기를 청하기까지 기다리는 시간(초 · 0 = 청하지 않는다).
+pub const KEY_DIAL_BACK: &str = "path.dial_back_secs";
 /// 중계 버퍼 바이트.
 pub const KEY_RELAY_BUF: &str = "relay.buf_bytes";
 /// 이 속도(바이트/초)를 넘게 보내는 스트림을 뒤로 돌린다(0 = 끔).
@@ -109,6 +111,11 @@ pub const KEYS: &[KeyInfo] = &[
         key: KEY_REPUNCH_GRACE,
         accepts: "0..=3600",
         about: "seconds to keep local connections open after the direct path is lost",
+    },
+    KeyInfo {
+        key: KEY_DIAL_BACK,
+        accepts: "0..=60",
+        about: "when connecting: seconds without a direct path before asking the peer to dial back from a fresh port (some NATs only open when their side sends first); 0 = never ask",
     },
     KeyInfo { key: KEY_RELAY_BUF, accepts: "1024..=1048576", about: "bytes buffered per direction per stream" },
     KeyInfo {
@@ -292,6 +299,8 @@ pub struct Settings {
     pub direct_wait_secs: u64,
     /// 직접 경로 상실 유예(초).
     pub repunch_grace_secs: u64,
+    /// 되걸기를 청하기까지(초 · 0 = 끔).
+    pub dial_back_secs: u64,
     /// 중계 버퍼(바이트).
     pub relay_buf_bytes: usize,
     /// 머리말 대기(초).
@@ -361,6 +370,7 @@ impl Default for Settings {
             policy: tunnel.policy,
             direct_wait_secs: tunnel.timers.direct_wait.as_secs(),
             repunch_grace_secs: tunnel.timers.repunch_grace.as_secs(),
+            dial_back_secs: tunnel.dial_back_after.as_secs(),
             relay_buf_bytes: tunnel.relay.buf_size,
             relay_bulk_bytes_per_sec: tunnel.relay.bulk_bytes_per_sec,
             header_timeout_secs: tunnel.header_timeout.as_secs(),
@@ -464,6 +474,7 @@ impl Settings {
             .map(|v| self.policy = v),
             KEY_DIRECT_WAIT => number(value, 1, 300).map(|v| self.direct_wait_secs = v),
             KEY_REPUNCH_GRACE => number(value, 0, 3600).map(|v| self.repunch_grace_secs = v),
+            KEY_DIAL_BACK => number(value, 0, 60).map(|v| self.dial_back_secs = v),
             KEY_RELAY_BUF => number(value, 1024, 1_048_576).map(|v| self.relay_buf_bytes = v),
             KEY_RELAY_BULK => {
                 number(value, 0, 1_073_741_824_u64).map(|v| self.relay_bulk_bytes_per_sec = v)
@@ -606,6 +617,7 @@ impl Settings {
             },
             KEY_DIRECT_WAIT => self.direct_wait_secs.to_string(),
             KEY_REPUNCH_GRACE => self.repunch_grace_secs.to_string(),
+            KEY_DIAL_BACK => self.dial_back_secs.to_string(),
             KEY_RELAY_BUF => self.relay_buf_bytes.to_string(),
             KEY_RELAY_BULK => self.relay_bulk_bytes_per_sec.to_string(),
             KEY_HEADER_TIMEOUT => self.header_timeout_secs.to_string(),
@@ -705,6 +717,7 @@ impl Settings {
             silent_deny: self.acl_silent_deny,
             max_conns_per_peer: self.max_conns_per_peer,
             max_unknown_conns: self.acl_max_unknown_conns,
+            dial_back_after: Duration::from_secs(self.dial_back_secs),
         }
     }
 }
@@ -862,6 +875,7 @@ mod tests {
             policy: PathPolicy::Limited,
             direct_wait_secs: 7,
             repunch_grace_secs: 0,
+            dial_back_secs: 9,
             relay_buf_bytes: 4096,
             relay_bulk_bytes_per_sec: 131_072,
             header_timeout_secs: 3,
