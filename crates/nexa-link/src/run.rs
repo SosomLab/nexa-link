@@ -835,7 +835,8 @@ pub(crate) fn autostart(
     // (관리자 권한 — 설치본이 하는 일과 같다).
     match login {
         Some(Login::State) if common.system => {
-            let on = service::is_registered(crate::platform::OS_KIND);
+            let on = service::state(crate::platform::OS_KIND)
+                .map_err(|e| format!("autostart --system --state: {e}"))?;
             println!("{}", if on { "on" } else { "off" });
             return Ok(());
         }
@@ -911,9 +912,15 @@ pub(crate) fn autostart(
         args.extend(["--relay".to_owned(), relay.clone()]);
     }
     if login.is_some() && common.system {
-        let program = service::enable(crate::platform::OS_KIND, exe, &args)
+        let done = service::enable(crate::platform::OS_KIND, exe, &args)
             .map_err(|e| format!("autostart --system --enable: {e}"))?;
-        println!("on: the system service is registered and running ({program})");
+        for note in &done.notes {
+            println!("note: {note}");
+        }
+        println!(
+            "on: the system service is registered and was started ({}); see 'nexa-link --system status'",
+            done.program
+        );
         println!("nobody can connect until you allow a device: nexa-link --system allow <peer-id> <service>");
         return Ok(());
     }

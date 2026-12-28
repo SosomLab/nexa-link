@@ -555,9 +555,9 @@ impl App {
         let (agent, window) = crate::logins();
         self.pane.set_logins(agent, window);
         // 시스템 서비스가 등록돼 있는지도 함께 본다(권한 없이 읽는다 · OS 명령 하나).
-        self.pane.set_service(nlink_plat::service::is_registered(
-            nlink_plat::platform::OS_KIND,
-        ));
+        // 알 수 없으면(Windows의 일반 사용자) 그 구역을 그리지 않는다 — 틀린 상태를 보이지 않는다.
+        self.pane
+            .set_service(nlink_plat::service::state(nlink_plat::platform::OS_KIND).ok());
     }
 
     /// 공용 릴레이 스위치의 지금 값을 설정 화면에 올린다(`nexa-link config`를 한 번 돌린다).

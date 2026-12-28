@@ -190,12 +190,23 @@ if [ -z "${PKG}" ]; then
   [ "$("${BIN}" autostart --system --state)" = "on" ] || fail "state is not 'on' after --enable"
   wait_for 15 sudo "${BIN}" --system status || fail "no answer after --enable"
   [ "$(sudo "${BIN}" --system status | sed -n 's/^id //p')" = "${SERVICE_ID}" ] || fail "device ID changed across --disable and --enable"
+  # 떠 있는 채로 다시 등록하면 새 정의로 다시 뜬다(같은 기기).
+  PID_BEFORE="$(systemctl show -p MainPID --value nexa-link)"
+  sudo "${BIN}" autostart --system --enable --bind 127.0.0.1:0 >/dev/null || fail "--enable over a running service"
+  wait_for 15 sudo "${BIN}" --system status || fail "no answer after the second --enable"
+  [ "$(systemctl show -p MainPID --value nexa-link)" != "${PID_BEFORE}" ] || fail "a second --enable did not restart the service"
+  # 일반 사용자가 바꿀 수 있는 자리의 프로그램은 등록하지 않는다(그 프로그램이 서비스로 돌게 된다).
+  LOOSE="$(sudo mktemp -d /opt/nlink-loose.XXXXXX)"
+  sudo chown "$(id -u)" "${LOOSE}" && cp "${BIN}" "${LOOSE}/nexa-link"
+  if sudo "${LOOSE}/nexa-link" autostart --system --enable >/dev/null 2>&1; then sudo rm -rf "${LOOSE}"; fail "--enable took a program a user can replace"; fi
+  sudo rm -rf "${LOOSE}"
+  grep -q "ExecStart=${BIN} " "${UNIT}" || fail "the refused --enable changed the unit"
   # 남이 둔 유닛은 덮어쓰지 않는다.
   sudo "${BIN}" autostart --system --disable || fail "second --disable"
   echo "[Unit]" | sudo tee "${UNIT}" >/dev/null
   if sudo "${BIN}" autostart --system --enable >/dev/null 2>&1; then fail "--enable overwrote a unit it did not write"; fi
   sudo rm -f "${UNIT}"
-  echo "autostart --system: enable · disable · state (same device · foreign unit kept · no root = refused)"
+  echo "autostart --system: enable · disable · state (same device · restart on re-enable · user-writable program refused · foreign unit kept · no root = refused)"
 fi
 
 # 9) 설치본: 지웠다가(remove — 신원은 남는다) 다시 깔면 켜져 있던 서비스는 다시 켜지고 같은 기기다.

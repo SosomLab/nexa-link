@@ -174,8 +174,8 @@ impl Pane {
 
     /// 시스템 서비스의 지금 상태를 올린다. 창은 그것을 바꾸지 않는다(관리자 권한이 필요하고 창은 권한을
     /// 얻지 않는다) — 상태와 실행할 명령을 보여 준다.
-    pub(crate) fn set_service(&mut self, registered: bool) {
-        self.service = Some(registered);
+    pub(crate) fn set_service(&mut self, registered: Option<bool>) {
+        self.service = registered;
     }
 
     pub(crate) fn set_problem(&mut self, problem: Option<String>) {

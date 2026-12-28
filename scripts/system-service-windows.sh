@@ -189,7 +189,17 @@ if [ -z "${PKG}" ]; then
   [ "$("${BIN}" autostart --system --state | tr -d '\r')" = "on" ] || fail "state is not 'on' after --enable"
   wait_for 15 "${BIN}" --system status || fail "no answer after --enable: $("${BIN}" --system status 2>&1 | head -2)"
   [ "$("${BIN}" --system id | tr -d '\r')" = "${SERVICE_ID}" ] || fail "device ID changed across --disable and --enable"
-  echo "autostart --system: enable · disable · state (same device)"
+  # 작업은 있던 자리의 프로그램이 아니라 Program Files의 사본을 띄운다(사용자가 바꿀 수 있는 자리의 것을
+  # SYSTEM으로 돌리지 않는다).
+  COPY="$(cmd /c "echo %ProgramFiles%" | tr -d '\r\n')\\Nexa Link\\nexa-link.exe"
+  [ -f "$(cygpath -u "${COPY}")" ] || fail "no program copy under Program Files: ${COPY}"
+  schtasks /Query /TN "${TASK}" /V /FO LIST | grep -i "task to run" | grep -qi "Program Files" || fail "the task does not run the copy under Program Files: $(schtasks /Query /TN "${TASK}" /V /FO LIST | grep -i 'task to run')"
+  # 떠 있는 채로 다시 등록해도 된다(끝내고 새 정의로 다시 띄운다).
+  "${BIN}" autostart --system --enable --bind 127.0.0.1:0 || fail "--enable over a running task"
+  wait_for 15 "${BIN}" --system status || fail "no answer after the second --enable"
+  "${BIN}" autostart --system --disable || fail "final --disable"
+  rm -rf "$(dirname "$(cygpath -u "${COPY}")")"
+  echo "autostart --system: enable · disable · state (same device · copy under Program Files · re-enable)"
 fi
 
 cleanup
