@@ -3,7 +3,7 @@
 [package]
 name = "nlink-iroh"
 description = "Nexa Link transport adapter: implements the nlink-core transport port on iroh (QUIC, hole punching)."
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 rust-version = "1.91"
 license = "LicenseRef-PolyForm-Noncommercial-1.0.0"

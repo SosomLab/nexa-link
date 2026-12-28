@@ -1,6 +1,14 @@
-# Nexa Link 0.2.1
+# Nexa Link 0.2.2
 
 Peer-to-peer tunnel for RDP, Screen Sharing, SSH, and PowerShell. No port forwarding or VPN required.
+
+## New in 0.2.2
+
+- **`link`: the running agent keeps your outgoing connections.** `nexa-link link <peer-id> <service>` asks the `expose` that is already running to bring a peer's service to a local port and keep it connected; `nexa-link unlink <peer-id> [<service>]` removes it. Unlike `connect` it needs no second program, and it shares the agent's relay seat, so incoming connections keep working while you connect out. Links are saved (`links.conf` in the settings folder) and come back on the same port when the agent starts again. `nexa-link status` lists them with their state: `connecting`, `opening`, `direct`, `retrying`, `refused` (the peer does not allow this device or service), `unavailable` (the service is not running there) or `stopped` (the local port was taken when the agent started).
+- A link reaches peers behind the kind of NAT that 0.2.1's dial-back was made for: the dial-back connection is handed to the link by the agent.
+- The privacy notice says what a link keeps and sends: it keeps trying to reach its device until you remove it, so a relay keeps seeing those attempts.
+
+`link` needs 0.2.2 on the PC that runs it. The other PC can run an older version, but dial-back needs 0.2.1 or newer there.
 
 ## New in 0.2.1
 
