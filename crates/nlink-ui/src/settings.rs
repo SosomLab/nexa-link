@@ -15,7 +15,7 @@ use nexa_ctl::geom::Rect;
 use nexa_ctl::theme::Theme;
 use nexa_ctl::widget::{Invalidations, Widget};
 
-use crate::i18n::{t, Msg};
+use crate::i18n::{t, tf, Msg};
 use crate::prefs::{self, LangMode, Prefs, ThemeMode};
 use nlink_plat::login::Item;
 
@@ -42,6 +42,8 @@ pub(crate) struct Pane {
     relay_switch: bool,
     /// 마지막 저장이 되지 않은 까닭(되면 지운다) — 안내 줄 자리에 보인다.
     problem: Option<String>,
+    /// 시스템 서비스가 등록돼 있는가(`None` = 아직 보지 않았다 — 그 구역을 그리지 않는다).
+    service: Option<bool>,
     /// 알릴 것(실패는 아니다 — 예: 다른 정의를 덮었다). `problem`이 없을 때 안내 줄 자리에 보인다.
     remark: Option<String>,
 }
@@ -152,6 +154,7 @@ impl Pane {
             relay: Switch::new(t(Msg::UsePublicRelay), false),
             relay_switch: false,
             problem: None,
+            service: None,
             remark: None,
         }
     }
@@ -167,6 +170,12 @@ impl Pane {
     pub(crate) fn set_relay(&mut self, on: Option<bool>) {
         self.relay_switch = on.is_some();
         self.relay.set_on(on.unwrap_or(false));
+    }
+
+    /// 시스템 서비스의 지금 상태를 올린다. 창은 그것을 바꾸지 않는다(관리자 권한이 필요하고 창은 권한을
+    /// 얻지 않는다) — 상태와 실행할 명령을 보여 준다.
+    pub(crate) fn set_service(&mut self, registered: bool) {
+        self.service = Some(registered);
     }
 
     pub(crate) fn set_problem(&mut self, problem: Option<String>) {
@@ -331,13 +340,24 @@ impl Pane {
             self.relay.paint(dc, theme);
             y += line_h + px(4.0);
         }
+        let room = w - 2 * pad - px(10.0);
+        if let Some(registered) = self.service {
+            y += px(8.0);
+            // 창이 낮다 — 구역 이름과 상태를 한 줄에 적는다.
+            let [state, how] = service_lines(registered, cfg!(windows));
+            dc.text(pad + px(10.0), y, full, &state, theme.text_dim);
+            y += line_h;
+            for line in wrap(&how, room, 2, &mut |s| dc.text_width(s)) {
+                dc.text(pad + px(10.0), y, full, &line, theme.text_dim);
+                y += line_h;
+            }
+        }
         y += px(8.0);
         let (note, color) = match (&self.problem, &self.remark) {
             (Some(why), _) => (why.as_str(), theme.danger),
             (None, Some(remark)) => (remark.as_str(), theme.warn),
             (None, None) => (t(Msg::SettingsNote), theme.text_dim),
         };
-        let room = w - 2 * pad - px(10.0);
         for line in wrap(note, room, 4, &mut |s| dc.text_width(s)) {
             dc.text(pad + px(10.0), y, full, &line, color);
             y += line_h;
@@ -345,9 +365,43 @@ impl Pane {
     }
 }
 
+/// 시스템 서비스 구역의 두 줄: 지금 상태 · 바꾸려면 돌릴 명령(명령줄의 `autostart --system`과 같은 일).
+fn service_lines(registered: bool, windows: bool) -> [String; 2] {
+    let sudo = if windows { "" } else { "sudo " };
+    if registered {
+        let command = format!("{sudo}nexa-link autostart --system --disable");
+        [
+            tf(Msg::ServiceOn, &[&t(Msg::SystemService)]),
+            tf(Msg::ServiceHowOff, &[&command]),
+        ]
+    } else {
+        let command = format!("{sudo}nexa-link autostart --system --enable");
+        [
+            tf(Msg::ServiceOff, &[&t(Msg::SystemService)]),
+            tf(Msg::ServiceHowOn, &[&command]),
+        ]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_service_lines_say_the_state_and_the_command_that_changes_it() {
+        let [state, how] = service_lines(false, false);
+        assert!(state.starts_with(t(Msg::SystemService)), "{state}");
+        assert!(
+            how.ends_with("sudo nexa-link autostart --system --enable"),
+            "{how}"
+        );
+        let [state, how] = service_lines(true, true);
+        assert_ne!(state, service_lines(false, true)[0]);
+        assert!(
+            how.ends_with(": nexa-link autostart --system --disable"),
+            "{how}"
+        );
+    }
 
     #[test]
     fn the_pane_starts_from_the_saved_settings() {

@@ -138,6 +138,11 @@ catalog! {
     LoginNotChanged => "Not changed: {}", "바꾸지 못했습니다: {}";
     LoginReplaced => "On. It replaced a different definition at {}", "켰습니다. {}에 있던 다른 정의를 덮어썼습니다";
     LoginRemovedOther => "Off. The definition it removed was not the one this window writes: {}", "껐습니다. 지운 정의는 이 창이 적는 것과 달랐습니다: {}";
+    SystemService => "System service (starts at boot, before anyone logs in)", "시스템 서비스(부팅할 때 · 로그인 전부터)";
+    ServiceOn => "{}: registered", "{}: 등록됨";
+    ServiceOff => "{}: not registered", "{}: 등록 안 됨";
+    ServiceHowOn => "To register it, run as an administrator: {}", "등록하려면 관리자 권한으로 실행: {}";
+    ServiceHowOff => "To remove it, run as an administrator: {}", "해제하려면 관리자 권한으로 실행: {}";
     FindingPeers => "Finding peers", "상대 찾기";
     UsePublicRelay => "Use the SosomLab public relay", "SosomLab 공용 릴레이 사용";
     RelayNotChanged => "Not changed: {}", "바꾸지 못했습니다: {}";
