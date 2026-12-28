@@ -26,7 +26,7 @@ for IMAGE in "$@"; do
   # 1) systemd 없는 컨테이너.
   docker run --rm -v "${DIR}:/pkg:ro" "${IMAGE}" sh -c '
     set -e
-    dnf install -y -q "/pkg/'"${FILE}"'" >/dev/null 2>&1
+    dnf install -y -q "/pkg/'"${FILE}"'" >/tmp/dnf.log 2>&1 || { tail -15 /tmp/dnf.log; exit 1; }
     test "$(nexa-link --version)" = "nexa-link '"${VERSION}"'"
     rpm -ql nexa-link | grep -qx /usr/lib/systemd/system/nexa-link.service
     # 문서를 빼고 설치하는 이미지에서도 라이선스와 고지문은 놓인다(%license).

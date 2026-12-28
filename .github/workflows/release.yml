@@ -19,7 +19,9 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        # Linux는 ubuntu-22.04에서 빌드한다 — 빌드한 곳의 glibc가 설치본의 하한이 된다(24.04에서 빌드하면
+        # 2.39를 요구해 Rocky 9 · Debian 12 · Ubuntu 22.04에서 설치가 거절된다 · 가드 = packaging/lib.sh).
+        os: [windows-latest, macos-latest, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     # 한 번 멈춘 작업이 러너를 6시간(기본값) 잡지 않게 한다 — 평소 걸리는 시간의 두 배쯤.
     timeout-minutes: 60

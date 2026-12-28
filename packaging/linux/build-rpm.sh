@@ -38,5 +38,7 @@ for want in /usr/bin/nexa-link /usr/lib/systemd/system/nexa-link.service /usr/sh
 done
 GLIBC="$(rpm -qpR "${OUT}" 2>/dev/null | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)"
 rm -rf "${WORK}"
+[ -n "${GLIBC}" ] || pkg_fail "cannot measure the glibc floor"
+pkg_glibc_cap "${GLIBC}"
 echo "glibc floor ${GLIBC:-?} · $(du -k "${OUT}" | cut -f1) KB"
 echo "★ PACKAGE OK ${OUT}"

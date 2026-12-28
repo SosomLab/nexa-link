@@ -17,6 +17,7 @@ pkg_stage_linux "${STAGE}" "${BIN}"
 # glibc 하한은 실행 파일에서 잰다(빌드한 기계의 glibc가 곧 하한이 된다 — 추측해 적지 않는다).
 GLIBC="$(objdump -T "${BIN}" 2>/dev/null | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)"
 [ -n "${GLIBC}" ] || pkg_fail "cannot measure the glibc floor"
+pkg_glibc_cap "${GLIBC}"
 SIZE_KB="$(du -sk "${STAGE}/usr" | cut -f1)"
 cat > "${STAGE}/DEBIAN/control" <<CONTROL
 Package: ${PKG_NAME}

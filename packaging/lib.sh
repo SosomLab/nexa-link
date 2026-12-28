@@ -71,3 +71,12 @@ COPY
 }
 
 pkg_fail() { echo "★ PACKAGE 실패: $*"; exit 1; }
+
+# glibc 하한이 약속한 상한을 넘으면 멈춘다 — 새 glibc에서 빌드하면 표준 라이브러리의 약한 참조
+# (예: 프로세스 띄우기의 pidfd_spawnp = 2.39)에 판 번호가 붙어, 오래된 배포판에서 설치가 거절된다.
+# 상한은 NLINK_GLIBC_MAX로 바꾼다(기본 2.34 — Rocky 9 · Debian 12 · Ubuntu 22.04가 설치할 수 있는 값).
+pkg_glibc_cap() {
+  local floor="$1" cap="${NLINK_GLIBC_MAX:-2.34}"
+  [ "$(printf '%s\n%s\n' "${floor}" "${cap}" | sort -V | tail -1)" = "${cap}" ] \
+    || pkg_fail "glibc floor ${floor} is above ${cap} — build on an older glibc (NLINK_GLIBC_MAX overrides)"
+}
