@@ -11,6 +11,10 @@
 #       bash scripts/release-build.sh --check <실행 파일>        (검사만)
 # NLINK_TARGET=<대상>을 주면 그 대상으로 교차 빌드한다(산출물 = target/<대상>/release/ · 예: Apple Silicon
 # Mac에서 Intel Mac용 `x86_64-apple-darwin`). 없으면 이 기기의 대상.
+# NLINK_BUILD_IMAGE=<컨테이너 이미지>를 주면(Linux 설치본용 · docker 필요) 그 이미지 안에서 빌드한다 —
+# 빌드한 곳의 glibc가 설치본의 하한이 되므로 오래된 배포판의 이미지에서 짓는다(T-88 · T-89 · 예:
+# rust:1-bookworm = Debian 12). 산출물 = target/glibc/release/(이 기기의 빌드 산출물과 섞지 않는다 —
+# 빌드 스크립트가 서로 다른 glibc에 묶인다).
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ -x "${HOME}/.cargo/bin/rustup" ]; then PATH="${HOME}/.cargo/bin:${PATH}"; export PATH; fi
@@ -29,6 +33,26 @@ check() {
 }
 native() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s\n' "$1"; fi; }
 if [ "${1:-}" = "--check" ]; then check "${2:?file}"; exit $?; fi
+if [ -n "${NLINK_BUILD_IMAGE:-}" ]; then
+  [ -z "${NLINK_TARGET:-}" ] || { echo "release-build: NLINK_BUILD_IMAGE and NLINK_TARGET do not go together"; exit 1; }
+  command -v docker >/dev/null 2>&1 || { echo "release-build: NLINK_BUILD_IMAGE needs docker"; exit 1; }
+  mkdir -p "${ROOT}/target/glibc" || exit 1
+  # 이 사용자로 돈다(산출물이 root 것이 되지 않게) — 그래서 cargo의 내려받기 자리도 target 안에 둔다.
+  # 이미지에 깔린 툴체인을 그대로 쓴다(rust-toolchain.toml의 부품 · 대상을 더 깔려 하지 않게).
+  # 소스는 /nexa-link에 놓이므로 경로를 바꿔 넣을 것은 cargo와 rustup 자리뿐이다.
+  # shellcheck disable=SC2016
+  docker run --rm --user "$(id -u):$(id -g)" -v "${ROOT}:/nexa-link" -w /nexa-link \
+    -e HOME=/nexa-link/target/glibc -e CARGO_HOME=/nexa-link/target/glibc/cargo-home \
+    -e CARGO_TARGET_DIR=/nexa-link/target/glibc "${NLINK_BUILD_IMAGE}" sh -c '
+      set -e
+      RUSTUP_TOOLCHAIN="$(ls "${RUSTUP_HOME}/toolchains" | head -1)"; export RUSTUP_TOOLCHAIN
+      TRIPLE="$(rustc -vV | sed -n "s/^host: //p")"
+      FLAGS="[\"--remap-path-prefix=${CARGO_HOME}=/cargo\",\"--remap-path-prefix=${RUSTUP_HOME}=/rustup\"]"
+      cargo build --release --locked -p nexa-link --config "target.${TRIPLE}.rustflags=${FLAGS}" "$@"
+    ' sh "$@" || exit 1
+  check "${ROOT}/target/glibc/release/nexa-link"
+  exit $?
+fi
 TRIPLE="${NLINK_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}"
 OUT_DIR="target/release"
 CROSS=""

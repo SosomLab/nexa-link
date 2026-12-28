@@ -27,6 +27,7 @@ pkg_build_release() {
   case "$(uname -s)" in MINGW*|MSYS*) exe="nexa-link.exe" ;; esac
   # 릴리스 빌드는 한 스크립트로(빌드한 PC의 경로를 실행 파일에 남기지 않는 플래그가 거기 있다).
   bash "${PKG_ROOT}/scripts/release-build.sh" -q >&2 || return 1
+  if [ -n "${NLINK_BUILD_IMAGE:-}" ]; then printf '%s\n' "${PKG_ROOT}/target/glibc/release/${exe}"; return 0; fi
   printf '%s\n' "${PKG_ROOT}/target/${NLINK_TARGET:+${NLINK_TARGET}/}release/${exe}"
 }
 
