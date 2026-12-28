@@ -44,6 +44,10 @@ pub const WINDOWS_TASK: &str = "Nexa Link (system)";
 const WINDOWS_RULE: &str = "Nexa Link";
 const WINDOWS_PROGRAM_FOLDER: &str = "Nexa Link";
 
+/// Windows의 무결성 수준 표식: 높음(관리자 권한으로 띄운 것) · 시스템.
+const HIGH_INTEGRITY: &str = "S-1-16-12288";
+const SYSTEM_INTEGRITY: &str = "S-1-16-16384";
+
 /// 앞 것이 내려가기를 기다리는 횟수 · 간격(합쳐 5초).
 const SETTLE_TRIES: u32 = 25;
 const SETTLE_WAIT: Duration = Duration::from_millis(200);
@@ -113,8 +117,10 @@ fn run(program: &str, args: &[&str]) -> Result<String, String> {
 /// 지금 관리자 권한으로 돌고 있는가.
 fn is_admin(os: OsKind) -> bool {
     match os {
-        // 관리자만 되는 읽기 명령 하나(서버 서비스의 세션 목록) — 바꾸는 것이 없다.
-        OsKind::Windows => run(&win("net"), &["session"]).is_ok(),
+        // 이 프로세스가 든 묶음에 "높은 무결성"이나 "시스템" 표식이 있는가 — 번호(SID)라 표시 언어에 기대지
+        // 않고, 서버 서비스가 꺼져 있어도 된다.
+        OsKind::Windows => run(&win("whoami"), &["/groups"])
+            .is_ok_and(|out| out.contains(HIGH_INTEGRITY) || out.contains(SYSTEM_INTEGRITY)),
         OsKind::MacOs | OsKind::Xdg => {
             run("/usr/bin/id", &["-u"]).is_ok_and(|out| out.trim() == "0")
         }
@@ -198,19 +204,24 @@ fn is_our_unit(path: &Path) -> bool {
     std::fs::read_to_string(path).is_ok_and(|text| text.starts_with(UNIT_OURS))
 }
 
-/// 그 파일과 위의 모든 폴더가 root의 것이고 일반 사용자가 쓸 수 없는가 — 그래야 관리자만 바꿀 수 있다.
-/// 묶음 쓰기는 시스템 묶음(번호 1000 미만 — Debian의 `/usr/local`은 `staff`가 쓴다)일 때만 받아들인다.
+/// 묶음 쓰기를 받아들이는 묶음: root(0)와 Debian의 `staff`(50 — 옛 Debian의 `/usr/local`이 이 묶음에
+/// 쓰기를 준다 · 관리자가 일부러 넣어야 드는 묶음이다). `users`(100) 같은 묶음은 일반 사용자가 저절로 든다.
+#[cfg(any(unix, test))]
+const ADMIN_GROUPS: [u32; 2] = [0, 50];
+
+/// 그 주인 · 묶음 · 권한이면 관리자만 바꿀 수 있는가: root의 것이고, 그 밖이 쓸 수 없고, 묶음이 쓸 수
+/// 있다면 관리자 묶음이어야 한다.
+#[cfg(any(unix, test))]
+fn admin_only(uid: u32, gid: u32, mode: u32) -> bool {
+    uid == 0 && mode & 0o002 == 0 && (mode & 0o020 == 0 || ADMIN_GROUPS.contains(&gid))
+}
+
+/// 그 파일과 위의 모든 폴더가 관리자만 바꿀 수 있는가.
 #[cfg(unix)]
 fn only_root_can_replace(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
-    /// 일반 사용자의 묶음이 시작하는 번호(그 아래는 시스템 묶음).
-    const FIRST_USER_GROUP: u32 = 1000;
     path.ancestors().all(|part| {
-        std::fs::metadata(part).is_ok_and(|meta| {
-            let mode = meta.mode();
-            let group_ok = mode & 0o020 == 0 || meta.gid() < FIRST_USER_GROUP;
-            meta.uid() == 0 && mode & 0o002 == 0 && group_ok
-        })
+        std::fs::metadata(part).is_ok_and(|meta| admin_only(meta.uid(), meta.gid(), meta.mode()))
     })
 }
 
@@ -250,8 +261,9 @@ fn enable_systemd(exe: &str, args: &[String]) -> Result<Enabled, String> {
         if !only_root_can_replace(Path::new(exe)) {
             return Err(format!(
                 "{exe} or a folder above it can be changed by someone other than root; the \
-                 service would run whatever is put there. Copy the program to /usr/local/bin \
-                 (owner root) and run it from there"
+                 service would run whatever is put there. Put the program where only root can \
+                 write (owner root, no write for others: /usr/local/bin on most systems) and run \
+                 it from there"
             ));
         }
         if unit.exists() && !is_our_unit(unit) {
@@ -289,15 +301,16 @@ fn disable_systemd() -> Result<(), String> {
 }
 
 /// launchd에서 서비스를 내리고 사라질 때까지 기다린다(곧바로 다시 올리면 "이미 있다"로 실패할 수 있다).
-fn bootout_and_wait() {
+fn bootout_and_wait() -> Result<(), String> {
     let target = format!("system/{}", autostart::SYSTEM_LABEL);
     let _ = run("/bin/launchctl", &["bootout", &target]);
     for _ in 0..SETTLE_TRIES {
         if run("/bin/launchctl", &["print", &target]).is_err() {
-            return;
+            return Ok(());
         }
         std::thread::sleep(SETTLE_WAIT);
     }
+    Err("the running service did not stop in time".to_owned())
 }
 
 fn enable_launchd(exe: &str, args: &[String]) -> Result<Enabled, String> {
@@ -344,7 +357,7 @@ fn enable_launchd(exe: &str, args: &[String]) -> Result<Enabled, String> {
         ],
     )?;
     // 4) 정의(root:wheel 644) — 이미 떠 있던 것은 내리고 새 정의로 올린다.
-    bootout_and_wait();
+    bootout_and_wait()?;
     let text = autostart::system_definition(OsKind::MacOs, MAC_PROGRAM, args);
     std::fs::write(MAC_PLIST, text).map_err(|e| format!("{MAC_PLIST}: {e}"))?;
     run("/usr/sbin/chown", &["root:wheel", MAC_PLIST])?;
@@ -360,7 +373,7 @@ fn disable_launchd() -> Result<(), String> {
     if !Path::new(MAC_PLIST).exists() {
         return Ok(());
     }
-    bootout_and_wait();
+    bootout_and_wait()?;
     std::fs::remove_file(MAC_PLIST).map_err(|e| format!("{MAC_PLIST}: {e}"))
 }
 
@@ -375,20 +388,23 @@ fn windows_program() -> Result<PathBuf, String> {
 }
 
 /// 돌고 있는 작업을 끝내고 끝난 것을 볼 때까지 기다린다(도는 중에는 `/Run`이 새로 띄우지 않는다).
-fn end_task_and_wait() {
-    let schtasks = win("schtasks");
-    let _ = run(&schtasks, &["/End", "/TN", WINDOWS_TASK]);
+///
+/// 상태는 PowerShell의 열거형 이름으로 읽는다(`schtasks /Query`의 상태 글은 표시 언어를 따른다).
+fn end_task_and_wait() -> Result<(), String> {
+    let _ = run(&win("schtasks"), &["/End", "/TN", WINDOWS_TASK]);
+    let ask = format!("(Get-ScheduledTask -TaskName '{WINDOWS_TASK}').State");
     for _ in 0..SETTLE_TRIES {
         let running = run(
-            &schtasks,
-            &["/Query", "/TN", WINDOWS_TASK, "/FO", "CSV", "/NH"],
+            &win("powershell"),
+            &["-NoProfile", "-NonInteractive", "-Command", &ask],
         )
-        .is_ok_and(|out| out.contains("Running"));
+        .is_ok_and(|out| out.trim() == "Running");
         if !running {
-            return;
+            return Ok(());
         }
         std::thread::sleep(SETTLE_WAIT);
     }
+    Err("the running task did not stop in time".to_owned())
 }
 
 fn delete_rule() {
@@ -407,14 +423,30 @@ fn delete_rule() {
 fn enable_task(exe: &str, args: &[String]) -> Result<Enabled, String> {
     let schtasks = win("schtasks");
     // 1) 이미 도는 것을 먼저 끝낸다(프로그램 파일을 바꿔야 하고, 새 정의로 다시 띄운다).
-    end_task_and_wait();
+    end_task_and_wait()?;
     // 2) 프로그램을 관리자만 쓰는 자리에 둔다 — SYSTEM의 작업은 사용자가 바꿀 수 있는 자리의 것을 띄우지 않는다.
     let dest = windows_program()?;
     let same = std::fs::canonicalize(&dest).is_ok_and(|there| there == Path::new(exe));
     if !same {
         let folder = dest.parent().ok_or("no program folder")?;
         std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        std::fs::copy(exe, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+        // 막 끝난 프로그램의 파일이 잠깐 잠겨 있을 수 있다 — 몇 번 다시 해 본다.
+        let mut copied = std::fs::copy(exe, &dest);
+        for _ in 0..SETTLE_TRIES {
+            if copied.is_ok() {
+                break;
+            }
+            std::thread::sleep(SETTLE_WAIT);
+            copied = std::fs::copy(exe, &dest);
+        }
+        if let Err(e) = copied {
+            // 그 자리의 프로그램이 다른 일(connect 등)로 떠 있으면 바꾸지 못한다. 멈춰 둔 옛 작업은 다시 띄운다.
+            let _ = run(&schtasks, &["/Run", "/TN", WINDOWS_TASK]);
+            return Err(format!(
+                "{}: {e} (is nexa-link running from that folder? close it and try again; nothing was changed)",
+                dest.display()
+            ));
+        }
     }
     let program = dest.to_str().ok_or("the program path is not valid UTF-8")?;
     let command = autostart::windows_task_command(program, args).ok_or(
@@ -488,7 +520,7 @@ fn disable_task() -> Result<(), String> {
     if run(&schtasks, &["/Query", "/TN", WINDOWS_TASK]).is_err() {
         return Ok(());
     }
-    end_task_and_wait();
+    end_task_and_wait()?;
     run(&schtasks, &["/Delete", "/TN", WINDOWS_TASK, "/F"])?;
     delete_rule();
     Ok(())
@@ -530,7 +562,7 @@ mod tests {
 
     #[test]
     fn os_tools_are_absolute_and_long_arguments_are_cut_in_errors() {
-        for tool in ["schtasks", "netsh", "net", "powershell"] {
+        for tool in ["schtasks", "netsh", "whoami", "powershell"] {
             let path = win(tool);
             assert!(
                 path.contains("\\System32\\") && path.ends_with(".exe"),
@@ -541,6 +573,19 @@ mod tests {
         assert_eq!(brief("--system"), "--system");
         let cut = brief(MAC_ACCOUNT_SH);
         assert!(cut.ends_with('…') && cut.chars().count() <= 41, "{cut}");
+    }
+
+    #[test]
+    fn only_root_owned_places_without_write_for_ordinary_users_pass() {
+        // (주인, 묶음, 권한) → 관리자만 바꿀 수 있는가.
+        assert!(admin_only(0, 0, 0o755));
+        assert!(admin_only(0, 0, 0o775));
+        assert!(admin_only(0, 50, 0o2775)); // 옛 Debian의 /usr/local(staff)
+        assert!(admin_only(0, 100, 0o755)); // 묶음이 쓰지 못하면 어느 묶음이든
+        assert!(!admin_only(0, 100, 0o775)); // users는 일반 사용자가 저절로 든다
+        assert!(!admin_only(0, 999, 0o775));
+        assert!(!admin_only(0, 0, 0o777)); // 누구나 쓴다(CI 러너의 /usr/local/bin)
+        assert!(!admin_only(1000, 0, 0o755)); // root의 것이 아니다
     }
 
     #[test]

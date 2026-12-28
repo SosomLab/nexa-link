@@ -183,7 +183,17 @@ if [ -z "${PKG}" ]; then
   [ "$(sudo "${BIN}" --system status | sed -n 's/^id //p')" = "${SERVICE_ID}" ] || fail "device ID changed across --disable and --enable"
   RUNS_AS="$(ps -o user= -p "$(service_pid)" | tr -d ' ')"
   [ "${RUNS_AS}" = "${USER_NAME}" ] || fail "after --enable the service runs as ${RUNS_AS}"
-  echo "autostart --system: enable · disable · state (copy under /opt · same device · runs as ${RUNS_AS})"
+  # 떠 있는 채로, /opt의 사본을 가리키는 링크로 다시 등록한다(설치본의 /usr/local/bin 링크와 같은 모양) —
+  # 같은 파일을 제자리에 복사하려 들지 않고, 새 정의로 다시 뜬다.
+  PID_BEFORE="$(service_pid)"
+  LINKS="$(mktemp -d "${TMPDIR:-/tmp}/nlink-link.XXXXXX")"
+  ln -s "${BIN}" "${LINKS}/nexa-link"
+  sudo "${LINKS}/nexa-link" autostart --system --enable --bind 127.0.0.1:0 || { rm -rf "${LINKS}"; fail "--enable through a link, over a running service"; }
+  rm -rf "${LINKS}"
+  wait_for 20 sudo "${BIN}" --system status || fail "no answer after the second --enable"
+  [ -n "$(service_pid)" ] && [ "$(service_pid)" != "${PID_BEFORE}" ] || fail "a second --enable did not restart the service"
+  [ "$(sudo "${BIN}" --system status | sed -n 's/^id //p')" = "${SERVICE_ID}" ] || fail "device ID changed across the second --enable"
+  echo "autostart --system: enable · disable · state (copy under /opt · same device · runs as ${RUNS_AS} · re-enable through a link)"
 fi
 
 cleanup
