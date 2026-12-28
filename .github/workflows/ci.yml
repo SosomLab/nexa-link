@@ -17,8 +17,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Linux는 ubuntu-22.04에서 빌드한다 — 빌드한 곳의 glibc가 설치본의 하한이 된다(24.04에서 빌드하면
-        # 2.39를 요구해 Rocky 9 · Debian 12 · Ubuntu 22.04에서 설치가 거절된다 · 가드 = packaging/lib.sh).
+        # Linux는 ubuntu-22.04에서 빌드한다 — 빌드한 곳의 glibc가 설치본의 하한이 된다(glibc 2.39 이상인
+        # 곳에서 빌드하면 2.39를 요구해 Rocky 9 · Debian 12 · Ubuntu 22.04에서 설치가 거절된다 · 가드 =
+        # packaging/lib.sh). 이 러너는 2027-04-17에 없어진다(actions/runner-images 공지 #14254 · 그 전에도
+        # 잠깐씩 막힐 수 있다) — 그 전에 낮은 glibc의 컨테이너에서 빌드하는 쪽으로 옮긴다(T-88 후속).
         os: [windows-latest, macos-latest, ubuntu-22.04]
         # Windows ARM64(R-8): 빌드 · 시험 · 서비스 등록 · 설치본이 되는지 보는 실험 작업 — 아직 지원 대상이
         # 아니므로 실패해도 실행 전체를 빨강으로 만들지 않는다(결과는 작업별 결론으로 읽는다).
