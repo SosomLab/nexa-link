@@ -186,13 +186,21 @@ if [ -z "${PKG}" ]; then
   sudo test ! -e "${UNIT}" || fail "--disable left the unit file"
   if "${BIN}" autostart --system --enable --bind 127.0.0.1:0 >/dev/null 2>&1; then fail "--enable worked without root"; fi
   sudo test ! -e "${UNIT}" || fail "--enable without root wrote the unit"
-  sudo "${BIN}" autostart --system --enable --bind 127.0.0.1:0 || fail "autostart --system --enable"
+  # 등록할 프로그램은 root만 바꿀 수 있는 자리에 둔다 — 러너의 /usr/local/bin은 누구나 쓸 수 있게 풀려 있어
+  # (러너 이미지의 설정) 거기의 프로그램은 거절된다. 그 거절도 함께 본다.
+  STRICT=/usr/lib/nlink-ci
+  sudo install -d -m 755 -o root -g root "${STRICT}" && sudo install -m 755 -o root -g root "${BIN}" "${STRICT}/nexa-link" || fail "strict program folder"
+  if [ -n "$(find "$(dirname "${BIN}")" -maxdepth 0 -perm -002)" ]; then
+    if sudo "${BIN}" autostart --system --enable >/dev/null 2>&1; then fail "--enable took a program in a world-writable folder"; fi
+    echo "refused: $(dirname "${BIN}") is world-writable on this runner"
+  fi
+  sudo "${STRICT}/nexa-link" autostart --system --enable --bind 127.0.0.1:0 || fail "autostart --system --enable"
   [ "$("${BIN}" autostart --system --state)" = "on" ] || fail "state is not 'on' after --enable"
   wait_for 15 sudo "${BIN}" --system status || fail "no answer after --enable"
   [ "$(sudo "${BIN}" --system status | sed -n 's/^id //p')" = "${SERVICE_ID}" ] || fail "device ID changed across --disable and --enable"
   # 떠 있는 채로 다시 등록하면 새 정의로 다시 뜬다(같은 기기).
   PID_BEFORE="$(systemctl show -p MainPID --value nexa-link)"
-  sudo "${BIN}" autostart --system --enable --bind 127.0.0.1:0 >/dev/null || fail "--enable over a running service"
+  sudo "${STRICT}/nexa-link" autostart --system --enable --bind 127.0.0.1:0 >/dev/null || fail "--enable over a running service"
   wait_for 15 sudo "${BIN}" --system status || fail "no answer after the second --enable"
   [ "$(systemctl show -p MainPID --value nexa-link)" != "${PID_BEFORE}" ] || fail "a second --enable did not restart the service"
   # 일반 사용자가 바꿀 수 있는 자리의 프로그램은 등록하지 않는다(그 프로그램이 서비스로 돌게 된다).
@@ -200,12 +208,13 @@ if [ -z "${PKG}" ]; then
   sudo chown "$(id -u)" "${LOOSE}" && cp "${BIN}" "${LOOSE}/nexa-link"
   if sudo "${LOOSE}/nexa-link" autostart --system --enable >/dev/null 2>&1; then sudo rm -rf "${LOOSE}"; fail "--enable took a program a user can replace"; fi
   sudo rm -rf "${LOOSE}"
-  grep -q "ExecStart=${BIN} " "${UNIT}" || fail "the refused --enable changed the unit"
+  grep -q "ExecStart=${STRICT}/nexa-link " "${UNIT}" || fail "the refused --enable changed the unit"
   # 남이 둔 유닛은 덮어쓰지 않는다.
   sudo "${BIN}" autostart --system --disable || fail "second --disable"
   echo "[Unit]" | sudo tee "${UNIT}" >/dev/null
-  if sudo "${BIN}" autostart --system --enable >/dev/null 2>&1; then fail "--enable overwrote a unit it did not write"; fi
+  if sudo "${STRICT}/nexa-link" autostart --system --enable >/dev/null 2>&1; then fail "--enable overwrote a unit it did not write"; fi
   sudo rm -f "${UNIT}"
+  sudo rm -rf "${STRICT}"
   echo "autostart --system: enable · disable · state (same device · restart on re-enable · user-writable program refused · foreign unit kept · no root = refused)"
 fi
 
