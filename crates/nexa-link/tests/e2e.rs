@@ -1016,26 +1016,35 @@ fn expose_in_the_background_returns_once_the_agent_answers() {
         }
     }
     let _stop = StopAtEnd(home.path());
+    // 출력은 파이프가 아니라 파일로 받는다 — Windows에서는 뒤에서 도는 프로그램이 띄운 쪽의 파이프
+    // 핸들을 물려받아, 파이프로 받으면 그것이 끝날 때까지 읽기가 끝나지 않는다(T-87).
+    let dir = std::path::Path::new(home.path());
     let start = || {
-        Command::new(BIN)
+        let (out, err) = (dir.join("bg.out"), dir.join("bg.err"));
+        let file =
+            |path: &std::path::Path| std::fs::File::create(path).expect("create output file");
+        let status = Command::new(BIN)
             .args(["expose", "--background", "--home", home.path()])
             .args(["--bind", "127.0.0.1:0"])
             .env_remove("NLINK_HOME")
-            .output()
-            .expect("run expose --background")
+            .stdin(Stdio::null())
+            .stdout(file(&out))
+            .stderr(file(&err))
+            .status()
+            .expect("run expose --background");
+        let text =
+            |path: &std::path::Path| std::fs::read_to_string(path).expect("read output file");
+        (status.code(), text(&out), text(&err))
     };
-    let out = start();
-    assert!(out.status.success(), "{out:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
-        format!("started {id}\n")
-    );
+    let (code, out, err) = start();
+    assert_eq!(code, Some(0), "{out} {err}");
+    assert_eq!(out, format!("started {id}\n"));
     let status = run_ok(&["status", "--home", home.path()]);
     assert!(status.contains(&format!("id {id}\n")), "{status}");
     // 이미 떠 있으면 또 띄우지 않는다.
-    let again = start();
-    assert_eq!(again.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&again.stderr).contains("already running"));
+    let (code, _, err) = start();
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("already running"), "{err}");
     assert_eq!(run_ok(&["stop", "--home", home.path()]), "stopped\n");
 
     // 곧바로 끝나면(틀린 설정 파일) 떴다고 하지 않는다.
@@ -1044,12 +1053,9 @@ fn expose_in_the_background_returns_once_the_agent_answers() {
         "path.direct_wait_secs=soon\n",
     )
     .expect("write settings");
-    let bad = start();
-    assert_eq!(bad.status.code(), Some(1), "{bad:?}");
-    assert!(
-        String::from_utf8_lossy(&bad.stderr).contains("ended right away"),
-        "{bad:?}"
-    );
+    let (code, _, err) = start();
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("ended right away"), "{err}");
 }
 
 /// `link`: 떠 있는 `expose`가 나가는 접속을 맡는다 — 둘째 프로그램 없이 상대의 서비스가 로컬 포트로 오고,
