@@ -1092,7 +1092,16 @@ mod edit_lock_tests {
         assert!(super::window_lock(&dir).expect("second").is_none());
         // 먼저 뜬 창이 끝나면 자리가 난다(파일은 남아도 된다).
         drop(first);
-        assert!(super::window_lock(&dir).expect("again").is_some());
+        // 곧바로 안 날 수도 있다: 같은 시험 프로그램의 다른 시험이 그사이 자식 프로세스를 띄우면, 그 자식이
+        // 제 프로그램으로 바뀌기 전 잠깐 이 잠금 파일의 사본을 쥔다(유닉스의 fork — CI에서 가끔 걸렸다).
+        let again = (0..50).any(|_| {
+            let free = super::window_lock(&dir).expect("again").is_some();
+            if !free {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            free
+        });
+        assert!(again);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
