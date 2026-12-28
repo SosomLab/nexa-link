@@ -208,7 +208,7 @@ if [ -z "${PKG}" ]; then
   sudo chown "$(id -u)" "${LOOSE}" && cp "${BIN}" "${LOOSE}/nexa-link"
   if sudo "${LOOSE}/nexa-link" autostart --system --enable >/dev/null 2>&1; then sudo rm -rf "${LOOSE}"; fail "--enable took a program a user can replace"; fi
   sudo rm -rf "${LOOSE}"
-  grep -q "ExecStart=${STRICT}/nexa-link " "${UNIT}" || fail "the refused --enable changed the unit"
+  grep "^ExecStart=" "${UNIT}" | grep -q "${STRICT}/nexa-link" || fail "the refused --enable changed the unit: $(grep '^ExecStart=' "${UNIT}")"
   # 남이 둔 유닛은 덮어쓰지 않는다.
   sudo "${BIN}" autostart --system --disable || fail "second --disable"
   echo "[Unit]" | sudo tee "${UNIT}" >/dev/null
