@@ -59,7 +59,9 @@ jobs:
         # 된다(러너에서 바로 지으면 2.39를 요구해 Rocky 9 · Debian 12 · Ubuntu 22.04에서 설치가 거절된다 ·
         # T-88 · T-89 · 가드 = packaging/lib.sh의 pkg_glibc_cap · 짓는 곳 = scripts/release-build.sh).
         env:
-          NLINK_BUILD_IMAGE: rust:1-bookworm
+          # digest로 고정한다 — 꼬리표가 옮겨 가도 릴리스가 다른 이미지로 지어지지 않게(ci.yml · release.yml 같은 값 ·
+          # 올릴 때 = `docker buildx imagetools inspect rust:1-bookworm`의 Digest).
+          NLINK_BUILD_IMAGE: rust:1-bookworm@sha256:5d5f3e6fc98238e89952fd649e83ae90ec55483c27e44a1c51a0dc41f3ab3f17
         run: |
           bash packaging/linux/build-deb.sh > package.log 2>&1 || { cat package.log; exit 1; }
           cat package.log

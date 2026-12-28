@@ -15,7 +15,7 @@ exclude = ["crates/nlink-ui"]
 
 [workspace.package]
 # 버전 자리는 여기 하나.
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 rust-version = "1.91"
 license = "LicenseRef-PolyForm-Noncommercial-1.0.0"

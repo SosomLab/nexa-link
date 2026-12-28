@@ -49,8 +49,8 @@ Usage:
   nexa-link autostart --system --enable | --disable | --state
       (the system service, which starts at boot before anyone logs in; needs an administrator
        (sudo, or an elevated Command Prompt). --enable registers and starts it, --disable stops and
-       removes it and keeps its settings folder, --state prints on or off; it needs no administrator, except that on Windows an ordinary user
-       may not be able to tell.)
+       removes it and keeps its settings folder, --state prints on or off; --state needs no
+       administrator, except that on Windows an ordinary user may not be able to tell.)
 
 Common options:
   --home <dir>       settings folder (default: NLINK_HOME, then a 'nexa-link-data' folder beside
