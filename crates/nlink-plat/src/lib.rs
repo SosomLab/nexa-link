@@ -11,5 +11,6 @@ pub mod login;
 pub mod memory;
 pub mod open;
 pub mod platform;
+pub mod service;
 #[cfg(windows)]
 mod winpipe;

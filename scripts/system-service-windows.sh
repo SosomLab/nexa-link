@@ -178,6 +178,20 @@ while len(got) < 24:
 sys.exit(0 if got == b"ping-through-the-service" else 1)
 ' "${LOCAL}" || fail "round trip through the service"
 
+# 6) 프로그램이 스스로 등록 · 해제한다(`autostart --system --enable` · `--disable` · `--state` — 관리자 셸).
+#    해제하면 작업이 사라지고, 다시 등록하면 같은 기기로 뜬다(설정 폴더는 그대로 둔다).
+if [ -z "${PKG}" ]; then
+  [ "$("${BIN}" autostart --system --state | tr -d '\r')" = "on" ] || fail "state is not 'on' for a registered task"
+  "${BIN}" autostart --system --disable || fail "autostart --system --disable"
+  [ "$("${BIN}" autostart --system --state | tr -d '\r')" = "off" ] || fail "state is not 'off' after --disable"
+  if schtasks /Query /TN "${TASK}" >/dev/null 2>&1; then fail "--disable left the task"; fi
+  "${BIN}" autostart --system --enable --bind 127.0.0.1:0 || fail "autostart --system --enable"
+  [ "$("${BIN}" autostart --system --state | tr -d '\r')" = "on" ] || fail "state is not 'on' after --enable"
+  wait_for 15 "${BIN}" --system status || fail "no answer after --enable: $("${BIN}" --system status 2>&1 | head -2)"
+  [ "$("${BIN}" --system id | tr -d '\r')" = "${SERVICE_ID}" ] || fail "device ID changed across --disable and --enable"
+  echo "autostart --system: enable · disable · state (same device)"
+fi
+
 cleanup
 if [ -n "${PKG}" ]; then
   for left in "${INSTALLED}" "${STATE}"; do

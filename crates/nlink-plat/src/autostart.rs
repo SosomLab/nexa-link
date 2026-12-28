@@ -67,7 +67,7 @@ fn launch_daemon(exe: &str, args: &[String]) -> String {
 }
 
 /// systemd가 서비스에서 가리는 자리(`ProtectHome=yes`) 아래의 프로그램인가 — 그러면 서비스가 뜨지 못한다.
-fn hidden_from_system_service(exe: &str) -> bool {
+pub(crate) fn hidden_from_system_service(exe: &str) -> bool {
     ["/home/", "/root/", "/run/user/"]
         .iter()
         .any(|p| exe.starts_with(p))
@@ -115,7 +115,7 @@ MemoryDenyWriteExecute=yes\nSystemCallArchitectures=native\n\n\
 /// 권한이 없고 · 연결 폴더가 아닐 때만** 믿고, 아니면 옆으로 치운다(내용을 쓰지 않는다) ② 새 폴더는
 /// 권한을 붙여서 한 번에 만든다(만든 뒤 좁히면 그 사이에 파일을 심을 수 있다) ③ 끝에 다시 확인해서
 /// 아니면 실패로 끝낸다 — 실패하면 작업을 등록하지 않는다.
-const WINDOWS_SAFE_FOLDER: &str = "$ErrorActionPreference='Stop'; \
+pub(crate) const WINDOWS_SAFE_FOLDER: &str = "$ErrorActionPreference='Stop'; \
 $d=Join-Path $env:ProgramData 'nexa-link'; $t='S-1-5-18','S-1-5-32-544'; \
 $n=[Security.Principal.SecurityIdentifier]; \
 function Safe { $i=Get-Item -LiteralPath $d -Force; if($i.Attributes -band 1024){return $false}; \
@@ -131,6 +131,14 @@ $s=New-Object Security.AccessControl.DirectorySecurity; \
 $s.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'); \
 [void][IO.Directory]::CreateDirectory($d,$s) }; \
 if(-not (Safe)){ throw 'the settings folder is not safe' }";
+
+/// 부팅 때 도는 작업의 명령 한 줄(`"프로그램" expose "인자"…`) — 프로그램이 직접 등록할 때 쓴다
+/// (`service::enable`). 안전하게 적을 수 없는 글자가 있으면 `None`.
+pub(crate) fn windows_task_command(exe: &str, args: &[String]) -> Option<String> {
+    let mut words = vec![windows_word(exe), Some("expose".to_owned())];
+    words.extend(args.iter().map(|a| windows_word(a)));
+    Some(words.into_iter().collect::<Option<Vec<_>>>()?.join(" "))
+}
 
 fn schtasks_system(exe: &str, args: &[String]) -> String {
     let mut words = vec![windows_word(exe), Some("expose".to_owned())];

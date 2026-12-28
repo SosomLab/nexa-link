@@ -46,6 +46,10 @@ Usage:
   nexa-link autostart --enable | --disable | --state
       (--enable makes 'expose' start when you log in, from the next login on, for your account only;
        --disable undoes it; --state prints on or off. Nothing is started or stopped now.)
+  nexa-link autostart --system --enable | --disable | --state
+      (the system service, which starts at boot before anyone logs in; needs an administrator
+       (sudo, or an elevated Command Prompt). --enable registers and starts it, --disable stops and
+       removes it and keeps its settings folder, --state prints on or off and needs no administrator.)
 
 Common options:
   --home <dir>       settings folder (default: NLINK_HOME, then a 'nexa-link-data' folder beside
@@ -310,13 +314,6 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
     }
     if login.is_some() && words.first() != Some(&"autostart") {
         return Err("--enable, --disable and --state are options of 'autostart' only".to_owned());
-    }
-    if login.is_some() && common.system {
-        return Err(
-            "--enable, --disable and --state are for your own login; the system service is \
-             registered by a package or by an administrator (see 'autostart --system')"
-                .to_owned(),
-        );
     }
     if common.system && common.home.is_some() {
         return Err("--system and --home cannot be used together".to_owned());
@@ -889,7 +886,15 @@ mod tests {
             })
         ));
         assert!(parse(&["autostart", "--enable", "--disable"]).is_err());
-        assert!(parse(&["autostart", "--enable", "--system"]).is_err());
+        // 시스템 서비스도 같은 낱말로 등록 · 해제 · 확인한다(`--system`).
+        assert!(matches!(
+            parse(&["autostart", "--enable", "--system"]),
+            Ok(Command::Autostart {
+                common: Common { system: true, .. },
+                login: Some(Login::Enable),
+                ..
+            })
+        ));
         assert!(parse(&["status", "--state"]).is_err());
     }
     #[test]

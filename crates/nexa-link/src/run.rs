@@ -830,6 +830,23 @@ pub(crate) fn autostart(
 ) -> Result<(), String> {
     use crate::cli::Login;
     use nlink_plat::login::{self, Item};
+    use nlink_plat::service;
+    // 시스템 서비스(`--system`): 로그인 항목이 아니라 부팅 때 도는 서비스를 등록 · 해제 · 확인한다
+    // (관리자 권한 — 설치본이 하는 일과 같다).
+    match login {
+        Some(Login::State) if common.system => {
+            let on = service::is_registered(crate::platform::OS_KIND);
+            println!("{}", if on { "on" } else { "off" });
+            return Ok(());
+        }
+        Some(Login::Disable) if common.system => {
+            service::disable(crate::platform::OS_KIND)
+                .map_err(|e| format!("autostart --system --disable: {e}"))?;
+            println!("off: the system service is stopped and no longer starts at boot (its settings folder is kept)");
+            return Ok(());
+        }
+        _ => {}
+    }
     match login {
         Some(Login::State) => {
             println!(
@@ -892,6 +909,13 @@ pub(crate) fn autostart(
     }
     for relay in &common.relay {
         args.extend(["--relay".to_owned(), relay.clone()]);
+    }
+    if login.is_some() && common.system {
+        let program = service::enable(crate::platform::OS_KIND, exe, &args)
+            .map_err(|e| format!("autostart --system --enable: {e}"))?;
+        println!("on: the system service is registered and running ({program})");
+        println!("nobody can connect until you allow a device: nexa-link --system allow <peer-id> <service>");
+        return Ok(());
     }
     if login.is_some() {
         let replaced = login::register(Item::Agent, std::path::Path::new(exe), &args)

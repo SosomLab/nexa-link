@@ -176,6 +176,28 @@ wait_for 20 restarted || fail "not restarted after being killed"
 sleep 8
 [ "$(systemctl is-active nexa-link)" != "active" ] || fail "restarted after 'nexa-link stop'"
 
+# 8-b) 프로그램이 스스로 등록 · 해제한다(`autostart --system --enable` · `--disable` · `--state`).
+#      손으로 등록한 것을 해제하면 유닛 파일까지 사라지고, 다시 등록하면 같은 기기로 뜬다.
+#      권한 없이는 등록하지 못하고(아무것도 바뀌지 않는다), 상태는 권한 없이도 읽는다.
+if [ -z "${PKG}" ]; then
+  [ "$("${BIN}" autostart --system --state)" = "on" ] || fail "state is not 'on' for a registered service"
+  sudo "${BIN}" autostart --system --disable || fail "autostart --system --disable"
+  [ "$("${BIN}" autostart --system --state)" = "off" ] || fail "state is not 'off' after --disable"
+  sudo test ! -e "${UNIT}" || fail "--disable left the unit file"
+  if "${BIN}" autostart --system --enable --bind 127.0.0.1:0 >/dev/null 2>&1; then fail "--enable worked without root"; fi
+  sudo test ! -e "${UNIT}" || fail "--enable without root wrote the unit"
+  sudo "${BIN}" autostart --system --enable --bind 127.0.0.1:0 || fail "autostart --system --enable"
+  [ "$("${BIN}" autostart --system --state)" = "on" ] || fail "state is not 'on' after --enable"
+  wait_for 15 sudo "${BIN}" --system status || fail "no answer after --enable"
+  [ "$(sudo "${BIN}" --system status | sed -n 's/^id //p')" = "${SERVICE_ID}" ] || fail "device ID changed across --disable and --enable"
+  # 남이 둔 유닛은 덮어쓰지 않는다.
+  sudo "${BIN}" autostart --system --disable || fail "second --disable"
+  echo "[Unit]" | sudo tee "${UNIT}" >/dev/null
+  if sudo "${BIN}" autostart --system --enable >/dev/null 2>&1; then fail "--enable overwrote a unit it did not write"; fi
+  sudo rm -f "${UNIT}"
+  echo "autostart --system: enable · disable · state (same device · foreign unit kept · no root = refused)"
+fi
+
 # 9) 설치본: 지웠다가(remove — 신원은 남는다) 다시 깔면 켜져 있던 서비스는 다시 켜지고 같은 기기다.
 #    관리자가 꺼 둔 서비스는 다시 깔아도 꺼진 채다(T-77 — dpkg는 remove 뒤의 설치를 새 설치로 보지 않는다).
 if [ -n "${PKG}" ]; then

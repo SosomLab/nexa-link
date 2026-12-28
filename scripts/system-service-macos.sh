@@ -163,6 +163,29 @@ wait_for 40 restarted || fail "not restarted after being killed"
 sleep 15
 [ -z "$(service_pid)" ] || fail "restarted after 'nexa-link stop'"
 
+# 6) 프로그램이 스스로 등록 · 해제한다(`autostart --system --enable` · `--disable` · `--state`).
+#    다른 자리의 프로그램으로 등록해도 서비스는 /opt/nexa-link/bin의 사본을 띄우고, 같은 기기로 뜬다.
+if [ -z "${PKG}" ]; then
+  OTHER="${PWD}/target/debug/nexa-link"
+  [ "$("${OTHER}" autostart --system --state)" = "on" ] || fail "state is not 'on' for a registered service"
+  sudo "${OTHER}" autostart --system --disable || fail "autostart --system --disable"
+  [ "$("${OTHER}" autostart --system --state)" = "off" ] || fail "state is not 'off' after --disable"
+  [ ! -e "${PLIST}" ] || fail "--disable left the plist"
+  if "${OTHER}" autostart --system --enable >/dev/null 2>&1; then fail "--enable worked without root"; fi
+  [ ! -e "${PLIST}" ] || fail "--enable without root wrote the plist"
+  sudo rm -f "${BIN}"
+  sudo "${OTHER}" autostart --system --enable --bind 127.0.0.1:0 || fail "autostart --system --enable"
+  [ "$("${OTHER}" autostart --system --state)" = "on" ] || fail "state is not 'on' after --enable"
+  [ "$(stat -f '%Su:%Sg %Lp' "${BIN}")" = "root:wheel 755" ] || fail "the program copy is not root's: $(stat -f '%Su:%Sg %Lp' "${BIN}")"
+  [ "$(stat -f '%Su:%Sg %Lp' "${PLIST}")" = "root:wheel 644" ] || fail "the plist is not root's 644"
+  grep -q "<string>${BIN}</string>" "${PLIST}" || fail "the plist does not start the copy under /opt"
+  wait_for 20 sudo "${BIN}" --system status || fail "no answer after --enable"
+  [ "$(sudo "${BIN}" --system status | sed -n 's/^id //p')" = "${SERVICE_ID}" ] || fail "device ID changed across --disable and --enable"
+  RUNS_AS="$(ps -o user= -p "$(service_pid)" | tr -d ' ')"
+  [ "${RUNS_AS}" = "${USER_NAME}" ] || fail "after --enable the service runs as ${RUNS_AS}"
+  echo "autostart --system: enable · disable · state (copy under /opt · same device · runs as ${RUNS_AS})"
+fi
+
 cleanup
 if [ -n "${PKG}" ]; then
   for left in "${BIN}" "${PLIST}" /opt/nexa-link /usr/local/bin/nexa-link "${STATE}"; do
