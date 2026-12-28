@@ -864,6 +864,9 @@ pub(crate) fn autostart(
         .ok_or("this program's path is not valid UTF-8")?;
     // 자동 시작은 어느 폴더에서 뜰지 모른다 — 상대 경로를 절대 경로로 바꿔 적는다.
     let mut args = Vec::new();
+    if starts_in_background(crate::platform::OS_KIND, common.system) {
+        args.push("--background".to_owned());
+    }
     if common.system {
         // 시스템 서비스: 홈 = 기기 공용 폴더(서비스에는 사용자 환경이 없다 · --home과 함께 쓸 수 없다).
         args.push("--system".to_owned());
@@ -902,7 +905,7 @@ pub(crate) fn autostart(
         }
         println!("on: 'expose' starts when you log in, from the next login on (start it now with 'nexa-link expose')");
         if crate::platform::OS_KIND == nlink_plat::home::OsKind::Windows {
-            println!("note: it runs in a console window that stays open while you are logged in; closing that window stops it");
+            println!("note: it starts in the background (no console window stays open); a console window may flash at login. End it with 'nexa-link stop'");
         }
         return Ok(());
     }
@@ -913,6 +916,15 @@ pub(crate) fn autostart(
     };
     print!("{text}");
     Ok(())
+}
+
+/// 로그인할 때 뜨는 `expose`를 뒤로 보낼 것인가(`--background`) — Windows의 사용자 로그인 항목만.
+///
+/// Windows의 `expose`는 콘솔 프로그램이라 로그인 때 뜨면 콘솔 창이 남고, 닫으면 에이전트가 끝난다.
+/// macOS(launchd) · Linux(systemd)는 창이 없고 프로세스를 직접 지켜보므로 앞에서 돌아야 한다. Windows의
+/// 부팅 작업(`--system`)도 작업 스케줄러가 그 프로세스를 지켜보므로 그대로 둔다.
+fn starts_in_background(os: nlink_plat::home::OsKind, system: bool) -> bool {
+    os == nlink_plat::home::OsKind::Windows && !system
 }
 
 /// 실행 중에 바뀌는 허용 목록 — 판정할 때마다 파일을 다시 읽는다.
@@ -1179,6 +1191,53 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
         }
         served.map(|_| ())
     })
+}
+
+/// 뒤에서 띄운 `expose`가 답하기를 기다리는 한도 · 다시 물어보는 간격.
+const BACKGROUND_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+const BACKGROUND_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// `expose --background` — 같은 프로그램을 콘솔 창 없이 · 이 터미널에 매이지 않게 다시 띄우고, 제어 통로가
+/// 답하면 끝난다. `args` = 이 프로그램이 받은 인자 그대로(`--background`만 뺀다).
+///
+/// 뒤에서 도는 프로그램의 출력은 버려진다 — 곧바로 끝났으면 그 사실과 까닭을 보는 방법을 알리고 실패로 끝난다.
+pub(crate) fn expose_background(home_dir: &Path, args: &[&str]) -> Result<(), String> {
+    let status = control::Request::Status.encode();
+    if platform::control_ask(home_dir, &status).is_ok() {
+        return Err(format!(
+            "another 'nexa-link expose' is already running with this home ({})",
+            home_dir.display()
+        ));
+    }
+    let program =
+        platform::program_path().map_err(|e| format!("cannot find this program's path: {e}"))?;
+    let mut child = platform::background_command(&program)
+        .args(args.iter().filter(|a| **a != "--background"))
+        .spawn()
+        .map_err(|e| format!("cannot run {}: {e}", program.display()))?;
+    let asked = std::time::Instant::now();
+    loop {
+        if let Ok(Some(code)) = child.try_wait() {
+            return Err(format!(
+                "'expose' ended right away ({code}); run it without --background to see why"
+            ));
+        }
+        if let Ok(reply) = platform::control_ask(home_dir, &status) {
+            // 답한 것이 방금 띄운 것인지는 묻지 않는다 — 홈 잠금이 하나만 뜨게 한다.
+            let id = control::Status::parse(&reply)
+                .map(|s| format!(" {}", s.id))
+                .unwrap_or_default();
+            println!("started{id}");
+            eprintln!("note: it runs in the background; see 'nexa-link status', end it with 'nexa-link stop'");
+            return Ok(());
+        }
+        if asked.elapsed() >= BACKGROUND_WAIT {
+            return Err(
+                "'expose' was started but does not answer yet; check 'nexa-link status'".to_owned(),
+            );
+        }
+        std::thread::sleep(BACKGROUND_POLL);
+    }
 }
 
 /// `stop` 요청을 받은 뒤 끝내기 전에 승낙 답이 나가도록 두는 틈.
@@ -1534,6 +1593,17 @@ pub(crate) fn proxy(
 mod tests {
     use super::{control, Service};
     use super::{in_parts, routable};
+
+    /// MC/DC — 조건 A(Windows인가) · B(시스템 서비스가 아닌가). 둘 다 참일 때만 뒤로 보낸다.
+    #[test]
+    fn only_the_windows_login_item_starts_in_the_background() {
+        use super::starts_in_background;
+        use nlink_plat::home::OsKind;
+        assert!(starts_in_background(OsKind::Windows, false));
+        assert!(!starts_in_background(OsKind::Windows, true));
+        assert!(!starts_in_background(OsKind::MacOs, false));
+        assert!(!starts_in_background(OsKind::Xdg, false));
+    }
 
     /// MC/DC — 조건 A(한쪽이라도 허용) · B(한쪽이라도 그 기기를 안다). 각 조건을 `--allow` 쪽과 파일 쪽에서
     /// 따로 뒤집어 본다. 시간대 밖 답은 여기까지 오지 않는다.

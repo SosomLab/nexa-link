@@ -120,9 +120,16 @@ fn main() -> ExitCode {
             addrs,
         } => run::ssh_config(&common, peer, service, name.as_deref(), &addrs),
         Command::Id(common) => home_dir(&common).and_then(|dir| run::id(&dir)),
-        Command::Expose { common, allow } => {
-            home_dir(&common).and_then(|dir| run::expose(&dir, &common, allow))
-        }
+        Command::Expose {
+            common,
+            background: true,
+            ..
+        } => home_dir(&common).and_then(|dir| run::expose_background(&dir, &args)),
+        Command::Expose {
+            common,
+            allow,
+            background: false,
+        } => home_dir(&common).and_then(|dir| run::expose(&dir, &common, allow)),
         Command::Connect {
             common,
             peer,

@@ -17,7 +17,9 @@ Usage:
       (--for 30m, 2h, 7d ...: the permission expires after that time; open sessions are cut then)
   nexa-link revoke <peer-id> [<service>[,<service>...]]
   nexa-link allowed
-  nexa-link expose [--allow <peer-id>=<service>[,<service>...]]...
+  nexa-link expose [--background] [--allow <peer-id>=<service>[,<service>...]]...
+      (--background starts it without a console window and returns once it answers;
+       it keeps running after this terminal is closed. See 'status' and 'stop'.)
     nexa-link connect <peer-id> <service> [--port <local-port>] [--addr <ip:port>]...
       (with the rdp service, --rdp-file <path> also writes a .rdp file that opens the tunnel's local port)
   nexa-link proxy <peer-id> <service> [--addr <ip:port>]...
@@ -146,6 +148,8 @@ pub(crate) enum Command {
     Expose {
         common: Common,
         allow: AccessList,
+        /// 뒤에서 돌게 다시 띄우고 곧 끝난다(`--background`).
+        background: bool,
     },
     Connect {
         common: Common,
@@ -208,6 +212,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
     let mut name = None;
     let mut rdp_file = None;
     let mut for_secs = None;
+    let mut background = false;
     let mut words = Vec::new();
     let mut it = args.iter().copied();
     while let Some(arg) = it.next() {
@@ -254,6 +259,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                     _ => Login::State,
                 });
             }
+            "--background" => background = true,
             "--port" => {
                 let v = value(arg, &mut it)?;
                 port = Some(
@@ -287,6 +293,9 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
             Ok(())
         }
     };
+    if background && words.first() != Some(&"expose") {
+        return Err("--background is an option of 'expose' only".to_owned());
+    }
     if program.is_some() && words.first() != Some(&"autostart") {
         return Err("--program is an option of 'autostart' only".to_owned());
     }
@@ -454,7 +463,11 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
             only_for("expose", "--port", port.is_some())?;
             only_for("expose", "--addr", !addrs.is_empty())?;
             let allow = AccessList::parse(&allow_lines).map_err(|e| format!("--allow: {e}"))?;
-            Ok(Command::Expose { common, allow })
+            Ok(Command::Expose {
+                common,
+                allow,
+                background,
+            })
         }
         ["connect", peer, service] => {
             only_for("connect", "--allow", !allow_lines.is_empty())?;
@@ -593,7 +606,12 @@ mod tests {
             "--bind",
             "127.0.0.1:0",
         ]);
-        let Ok(Command::Expose { common, allow }) = got else {
+        let Ok(Command::Expose {
+            common,
+            allow,
+            background: false,
+        }) = got
+        else {
             panic!("{got:?}")
         };
         assert_eq!(common.bind, vec!["127.0.0.1:0".parse().expect("addr")]);
@@ -668,6 +686,26 @@ mod tests {
         );
         assert!(parse(&["proxy", &a, "ssh", "--port", "22"]).is_err());
         assert!(parse(&["proxy", &a]).is_err());
+    }
+
+    #[test]
+    fn background_is_an_option_of_expose_only() {
+        assert!(matches!(
+            parse(&["expose", "--background"]),
+            Ok(Command::Expose {
+                background: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(&["expose"]),
+            Ok(Command::Expose {
+                background: false,
+                ..
+            })
+        ));
+        assert!(parse(&["status", "--background"]).is_err());
+        assert!(parse(&["connect", "x", "rdp", "--background"]).is_err());
     }
 
     #[test]

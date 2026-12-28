@@ -999,6 +999,59 @@ fn status_lists_open_sessions_of_the_running_expose() {
     assert!(closed.contains("\nsessions 0\n"), "{closed}");
 }
 
+/// `expose --background`: 뒤에서 돌게 띄우고 곧 돌아온다 — 띄운 명령이 끝난 뒤에도 `status`가 답하고,
+/// 같은 홈으로 또 띄우면 거절하고, `stop`으로 끝난다. 곧바로 끝나는 경우(틀린 설정)는 실패로 알린다.
+#[test]
+fn expose_in_the_background_returns_once_the_agent_answers() {
+    let home = TempHome::new("bg");
+    let id = agent_id(&home);
+    // 뒤에서 도는 것은 이 시험의 자식이 아니다 — 중간에 실패해도 남지 않게 끝에 멈춘다.
+    struct StopAtEnd<'a>(&'a str);
+    impl Drop for StopAtEnd<'_> {
+        fn drop(&mut self) {
+            let _ = Command::new(BIN)
+                .args(["stop", "--home", self.0])
+                .env_remove("NLINK_HOME")
+                .output();
+        }
+    }
+    let _stop = StopAtEnd(home.path());
+    let start = || {
+        Command::new(BIN)
+            .args(["expose", "--background", "--home", home.path()])
+            .args(["--bind", "127.0.0.1:0"])
+            .env_remove("NLINK_HOME")
+            .output()
+            .expect("run expose --background")
+    };
+    let out = start();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("started {id}\n")
+    );
+    let status = run_ok(&["status", "--home", home.path()]);
+    assert!(status.contains(&format!("id {id}\n")), "{status}");
+    // 이미 떠 있으면 또 띄우지 않는다.
+    let again = start();
+    assert_eq!(again.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&again.stderr).contains("already running"));
+    assert_eq!(run_ok(&["stop", "--home", home.path()]), "stopped\n");
+
+    // 곧바로 끝나면(틀린 설정 파일) 떴다고 하지 않는다.
+    std::fs::write(
+        std::path::Path::new(home.path()).join("settings.conf"),
+        "path.direct_wait_secs=soon\n",
+    )
+    .expect("write settings");
+    let bad = start();
+    assert_eq!(bad.status.code(), Some(1), "{bad:?}");
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("ended right away"),
+        "{bad:?}"
+    );
+}
+
 /// `link`: 떠 있는 `expose`가 나가는 접속을 맡는다 — 둘째 프로그램 없이 상대의 서비스가 로컬 포트로 오고,
 /// `status`에 보이고, `unlink`로 거두면 포트가 닫힌다. 양쪽 모두 `expose`만 떠 있다.
 #[test]

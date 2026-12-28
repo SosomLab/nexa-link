@@ -251,7 +251,8 @@ fn schtasks(exe: &str, args: &[String]) -> String {
         "REM Run this once in Command Prompt (cmd.exe, not PowerShell) to start 'expose' whenever you log on:\r\n\
 schtasks /Create /TN \"Nexa Link\" /SC ONLOGON /RL LIMITED /F /TR \"{command}\"\r\n\
 REM Remove:  schtasks /Delete /TN \"Nexa Link\" /F\r\n\
-REM Note: the task runs in a console window; a windowless background service is not available yet.\r\n\
+REM Note: with --background in the command the agent leaves the console (a console window may flash at logon);\r\n\
+REM       without it the task runs in a console window that stays open.\r\n\
 REM Note: Task Scheduler defaults may keep the task from starting on battery power and may stop it after 3 days;\r\n\
 REM       check the Conditions and Settings tabs of the task (not verified on a real PC yet).\r\n"
     )
