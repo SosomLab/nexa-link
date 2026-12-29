@@ -681,7 +681,16 @@ impl App {
             .map_err(|e| format!("cannot show the drawn frame: {e}"))?;
         // 설정 화면이 창보다 길면 창을 키운다(줄이지는 않는다). 같은 높이를 두 번 청하지 않는다 — 화면이 작아
         // OS가 들어주지 않아도 그릴 때마다 되풀이하지 않게.
-        if needed > i32::try_from(size.height).unwrap_or(i32::MAX) && needed != self.pane_asked {
+        // 최대화 · 전체 화면인 창은 그대로 둔다(크기를 청하면 Windows에서 최대화가 풀린다). 설정 화면이 닫혀
+        // 있으면 청한 기록을 지운다 — 사용자가 창을 줄인 뒤 다시 열면 또 맞춘다.
+        if needed == 0 {
+            self.pane_asked = 0;
+        }
+        let fixed = win.is_maximized() || win.fullscreen().is_some();
+        if !fixed
+            && needed > i32::try_from(size.height).unwrap_or(i32::MAX)
+            && needed != self.pane_asked
+        {
             self.pane_asked = needed;
             if let Ok(height) = u32::try_from(needed) {
                 let _ = win.request_inner_size(winit::dpi::PhysicalSize::new(size.width, height));
@@ -704,14 +713,24 @@ fn refresher(home: PathBuf, proxy: EventLoopProxy<Msg>, epoch: Epoch) {
     });
 }
 
-/// 창을 띄우고 닫힐 때까지 돈다. `frames` = 이만큼 그리고(그 뒤 `hold`만큼 띄워 둔 채) 스스로 끝낸다
+/// 시험용으로 스스로 끝나는 창의 조건(`--frames` · `--hold-secs` · `--settings` — debug 빌드에만).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Trial {
+    /// 이만큼 그리고 끝낸다. 없으면 닫을 때까지 돈다.
+    pub(crate) frames: Option<u32>,
+    /// 다 그린 뒤 끝내기 전에 띄워 둘 시간.
+    pub(crate) hold: Duration,
+    /// 설정 화면을 연 채로 띄운다(설정 화면이 다 보이는지 화면 그림으로 본다).
+    pub(crate) settings: bool,
+}
+
+/// 창을 띄우고 닫힐 때까지 돈다. `trial.frames` = 이만큼 그리고(그 뒤 `hold`만큼 띄워 둔 채) 스스로 끝낸다
 /// (시험용 — 한 장도 못 그리면 실패).
 pub(crate) fn run(
     home: PathBuf,
     prefs: crate::prefs::Prefs,
     prefs_at: Option<PathBuf>,
-    frames: Option<u32>,
-    hold: Duration,
+    trial: Trial,
     want_tray: bool,
     start_hidden: bool,
 ) -> Result<(), String> {
@@ -755,15 +774,15 @@ pub(crate) fn run(
         notice,
         conf_noticed,
         controls: view::Controls::with_confirm_ms(prefs.confirm_ms),
-        pane: Pane::new(&prefs, false),
+        pane: Pane::new(&prefs, trial.settings),
         pane_asked: 0,
         prefs,
         prefs_at,
         cursor: (0, 0),
         scroll: view::Scroll::default(),
-        frames_left: frames,
+        frames_left: trial.frames,
         loaded: false,
-        hold,
+        hold: trial.hold,
         hold_until: None,
         error: None,
         want_tray,
@@ -772,6 +791,11 @@ pub(crate) fn run(
         tray: None,
         tray_shown: None,
     };
+    if trial.settings {
+        // 버튼으로 열 때와 같은 것을 올린다(로그인 항목 · 시스템 서비스 · 공용 릴레이 스위치).
+        app.show_logins();
+        app.show_relay();
+    }
     refresher(home, el.create_proxy(), epoch);
     let ran = el.run_app(&mut app);
     // 끝내기 전에 아이콘을 지운다(안 지우면 Windows 알림 영역에 죽은 아이콘이 남는다).

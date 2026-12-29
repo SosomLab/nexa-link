@@ -2,19 +2,21 @@
 # CI 러너(일회용)에서 창을 실제로 띄워 그리게 하고 화면을 찍는다 — 개인 PC에서 돌리는 것이 아니다
 # (개인 PC에서는 창을 띄우지 않는다 · docs/15 §4). 쓰는 곳: .github/workflows/ci.yml의 ui 작업.
 #
-#   bash scripts/ci/ui-window.sh <이름> <nexa-link-ui 경로> <홈 폴더>
+#   bash scripts/ci/ui-window.sh <이름> <nexa-link-ui 경로> <홈 폴더> [창에 더 줄 인자...]
+#
+# 더 줄 인자의 예 = `--settings`(설정 화면을 연 채로 — 구역이 창 안에 다 보이는지 그림으로 본다).
 #
 # 창은 에이전트의 첫 답 뒤 3장을 그리고 "frames presented"를 찍은 채 떠 있다가, 홈 폴더에 ui-hold-done
 # 파일이 생기면 끝난다(시간으로 맞추지 않는다). 판정 = 창 프로그램의 종료 코드(창 · 그릴 면 · 화면에 올리기
 # 가운데 하나라도 안 되면 0이 아니다) + Windows · macOS에서는 "tray shown" 줄. 그림(window-<이름>-<os>.png)은 사람이 본다 — 찍기가 안 되는 러너는
 # 그림 없이 넘어간다. Linux는 DISPLAY가 잡혀 있어야 한다(부르는 쪽이 Xvfb를 띄운다).
 set -u
-NAME="$1"; UI="$2"; HOME_DIR="$3"
+NAME="$1"; UI="$2"; HOME_DIR="$3"; shift 3
 OS="${RUNNER_OS:-$(uname -s)}"
 LOG="window-$NAME.log"
 rm -f "$HOME_DIR/ui-hold-done"
 
-"$UI" --frames 3 --hold-secs 120 --home "$HOME_DIR" > "$LOG" 2>&1 &
+"$UI" --frames 3 --hold-secs 120 --home "$HOME_DIR" "$@" > "$LOG" 2>&1 &
 PID=$!
 for _ in $(seq 1 60); do
   grep -q 'frames presented' "$LOG" && break

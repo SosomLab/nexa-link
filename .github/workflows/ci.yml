@@ -269,6 +269,8 @@ jobs:
           for _ in $(seq 1 30); do "$UI" --dump --home "$HOME_DIR" | grep -q '^+ running' && break; sleep 1; done
           "$UI" --dump --home "$HOME_DIR"
           bash ../../scripts/ci/ui-window.sh running "$UI" "$HOME_DIR" || FAIL=1
+          # ③ 설정 화면을 연 채 — 구역(로그인 스위치 · 공용 릴레이 · 시스템 서비스)이 창 안에 다 보이는지 그림으로 본다.
+          bash ../../scripts/ci/ui-window.sh settings "$UI" "$HOME_DIR" --settings || FAIL=1
           "$NL" stop --home "$HOME_DIR" || kill "$AGENT"
           wait "$AGENT"
           [ -n "${XVFB:-}" ] && kill "$XVFB"
@@ -286,13 +288,13 @@ jobs:
           cargo build --release
           EXE=""; [ "$RUNNER_OS" = Windows ] && EXE=".exe"
           echo "ui_size_bytes=$(wc -c < ../../target/ui/release/nexa-link-ui$EXE | tr -d ' ')"
-      # 시험용 옵션(확인 단계 없는 --press · --frames · --hold-secs)은 배포 빌드에 없어야 한다 — 모르는 인자로
+      # 시험용 옵션(확인 단계 없는 --press · --frames · --hold-secs · --settings)은 배포 빌드에 없어야 한다 — 모르는 인자로
       # 거절(코드 2)되는지 본다. 막는 것이 cfg!(debug_assertions) 하나라, 릴리스 프로필이 바뀌면 조용히 들어온다.
       - name: test-only options are not in the release build
         run: |
           EXE=""; [ "$RUNNER_OS" = Windows ] && EXE=".exe"
           UI="../../target/ui/release/nexa-link-ui$EXE"
-          for args in "--press 1" "--frames 1" "--frames 1 --hold-secs 1"; do
+          for args in "--press 1" "--frames 1" "--frames 1 --hold-secs 1" "--frames 1 --settings"; do
             # shellcheck disable=SC2086
             # 이 셸은 -e로 돈다 — 기대한 코드 2에 스크립트가 끝나지 않게 받는다.
             CODE=0; "$UI" $args > /dev/null 2>&1 || CODE=$?
