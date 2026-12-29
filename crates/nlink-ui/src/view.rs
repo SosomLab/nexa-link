@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use nexa_ctl::controls::button::{Button, ButtonTone};
 use nexa_ctl::controls::timeout_button::TimeoutButton;
-use nexa_ctl::controls::Control;
+use nexa_ctl::controls::{Control, CopyBtn, Flash, FlashTone};
 use nexa_ctl::draw::{DrawCtx, FontSlot};
 use nexa_ctl::event::InputEvent;
 use nexa_ctl::geom::{Point, Rect};
@@ -61,6 +61,37 @@ pub(crate) struct Controls {
     quiet_until: Option<Instant>,
     /// 빠른 두 번 누름을 버리는 시간(`None` = nexa-ctl 기본 · 시험만 0으로 끈다).
     guard_ms: Option<u64>,
+    /// 기기 ID를 줄여 보이는 줄마다 복사 버튼 둘(약어 · 전체). 그려지지 않은 줄의 버튼은 자리가 없어 누를 수 없다.
+    copies: Vec<CopySlot>,
+    /// 복사 버튼이 체크에서 돌아오는 시간(ms · `None` = nexa-ctl 기본).
+    copy_ms: Option<u64>,
+    /// 누른 복사 버튼 — 창이 가져가 클립보드에 올린다([`Controls::take_copy`]).
+    copy_asked: Option<Copy>,
+    /// "복사했습니다" 알림과 그것이 가리지 말아야 할 자리(누른 버튼).
+    flash: Flash,
+    flash_at: Rect,
+    /// 알림이 보이는 시간 · 사라지는 시간(ms · `None` = 기본값).
+    flash_ms: Option<(u64, u64)>,
+}
+
+/// 한 줄의 복사 버튼 둘 — `[0]` = 약어 · `[1]` = 전체.
+#[derive(Debug)]
+struct CopySlot {
+    row: usize,
+    /// 그 줄의 기기(별칭 · 전체 ID).
+    of: crate::model::CopyOf,
+    buttons: [CopyBtn; 2],
+}
+
+/// 복사 버튼이 청한 것.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Copy {
+    /// 클립보드에 올릴 글.
+    pub(crate) text: String,
+    /// 전체 ID인가(아니면 약어).
+    pub(crate) whole: bool,
+    /// 누른 버튼의 줄(복사가 되면 [`Controls::copied`]에 돌려준다).
+    pub(crate) row: usize,
 }
 
 impl Controls {
@@ -69,6 +100,7 @@ impl Controls {
     /// 남는 동작의 버튼은 그대로 쓴다(눌림 상태 · 빠른 두 번 누름을 버리는 시계를 잃지 않게). 버튼이 다른 줄로
     /// 옮겨졌으면 잠깐 누름을 받지 않고, 확인을 기다리던 버튼이 옮겨졌거나 사라졌으면 확인을 물린다.
     pub(crate) fn sync(&mut self, rows: &[Row], now: Instant) {
+        self.sync_copies(rows);
         let want: Vec<(usize, &Action)> = rows
             .iter()
             .enumerate()
@@ -163,16 +195,93 @@ impl Controls {
         }
     }
 
+    /// 복사 버튼과 알림의 시간을 정한다(창의 설정 `ui.copy_feedback_ms` · `ui.flash_hold_ms` · `ui.flash_ms`).
+    pub(crate) fn set_copy_timing(&mut self, copy_ms: u64, hold_ms: u64, fade_ms: u64) {
+        self.copy_ms = Some(copy_ms);
+        for b in self.copies.iter_mut().flat_map(|s| &mut s.buttons) {
+            b.set_feedback_ms(copy_ms);
+        }
+        self.flash_ms = Some((hold_ms, fade_ms));
+    }
+
+    /// 줄 목록에 복사 버튼을 맞춘다 — 같은 줄의 같은 기기면 버튼을 그대로 쓴다(체크가 보이는 중에 목록이
+    /// 새로 와도 체크가 사라지지 않게).
+    fn sync_copies(&mut self, rows: &[Row]) {
+        let mut old = std::mem::take(&mut self.copies);
+        let copy_ms = self.copy_ms;
+        self.copies = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(row, r)| r.copy.as_ref().map(|of| (row, of)))
+            .map(|(row, of)| {
+                if let Some(at) = old.iter().position(|s| s.row == row && s.of == *of) {
+                    return old.swap_remove(at);
+                }
+                let mut buttons = [CopyBtn::new(), CopyBtn::new()];
+                for (b, word) in buttons.iter_mut().zip([Msg::CopyAlias, Msg::CopyFull]) {
+                    b.set_label(crate::i18n::t(word));
+                    if let Some(ms) = copy_ms {
+                        b.set_feedback_ms(ms);
+                    }
+                }
+                CopySlot {
+                    row,
+                    of: of.clone(),
+                    buttons,
+                }
+            })
+            .collect();
+    }
+
+    /// 누른 복사 버튼이 청한 것을 가져간다(한 번만).
+    pub(crate) fn take_copy(&mut self) -> Option<Copy> {
+        self.copy_asked.take()
+    }
+
+    /// 복사가 됐다 — 그 버튼을 체크로 바꾸고 알림을 띄운다. 실패한 복사에는 부르지 않는다(체크가 뜨지 않게).
+    pub(crate) fn copied(&mut self, row: usize, whole: bool, now: Instant) {
+        // 그새 목록이 바뀌어 그 줄이 없어졌으면 보일 곳이 없다.
+        let Some(slot) = self.copies.iter_mut().find(|s| s.row == row) else {
+            return;
+        };
+        let button = &mut slot.buttons[usize::from(whole)];
+        button.press(now);
+        self.flash_at = button.rect();
+        let (hold, fade) = self.flash_ms.unwrap_or((
+            crate::prefs::FLASH_HOLD_MS_DEFAULT,
+            crate::prefs::FLASH_MS_DEFAULT,
+        ));
+        let text = if whole {
+            crate::i18n::t(Msg::CopiedFull).to_owned()
+        } else {
+            tf(Msg::CopiedAlias, &[&slot.of.alias])
+        };
+        self.flash.show(text, FlashTone::Ok, hold, fade);
+    }
+
+    /// 복사 버튼이나 알림이 움직이는 중인가.
+    fn copy_moving(&self, now: Instant) -> bool {
+        self.flash.active()
+            || self
+                .copies
+                .iter()
+                .flat_map(|s| &s.buttons)
+                .any(|b| b.next_tick(now).is_some())
+    }
+
     /// 확인을 기다리는 버튼이 있는가 — 있으면 창이 게이지를 움직이려고 자주 깨어난다.
     pub(crate) fn waiting(&self) -> bool {
-        self.armed.is_some() || self.slots.iter().any(|s| s.button.is_animating())
+        self.armed.is_some()
+            || self.slots.iter().any(|s| s.button.is_animating())
+            || self.copy_moving(Instant::now())
     }
 
     /// 시각을 알린다: 다 기다렸으면 물리고, 기다리는 중이면 게이지를 옮긴다. 다시 그려야 하면 `true`.
     pub(crate) fn tick(&mut self, now: Instant) -> bool {
         // 마우스가 올라오고 떠날 때의 밝기(버튼마다 — 모두 옮겨야 하므로 하나가 바뀌어도 끝까지 돈다).
         let at = clock_ms(now);
-        let mut faded = false;
+        // 복사 버튼의 체크 · 알림이 보이는 동안은 다시 그린다(되돌아오는 때 · 사라지는 것을 놓치지 않게).
+        let mut faded = self.copy_moving(now);
         for slot in &mut self.slots {
             faded |= slot.button.tick(at);
         }
@@ -220,6 +329,33 @@ impl Controls {
         let quiet = self.quiet_until.is_some_and(|until| now < until);
         if quiet && matches!(ev, InputEvent::MouseDown { .. }) {
             return (redraw, None);
+        }
+        // 복사 버튼: 올라오면 밝히고, 누르면 청한 것을 적어 둔다(창이 가져가 복사한 뒤 `copied`를 부른다).
+        match *ev {
+            InputEvent::MouseMove { x, y } => {
+                for b in self.copies.iter_mut().flat_map(|s| &mut s.buttons) {
+                    let over = b.hit(Point { x, y });
+                    redraw |= b.set_hover(over);
+                }
+            }
+            InputEvent::MouseDown { x, y, .. } => {
+                let hit = self.copies.iter().find_map(|s| {
+                    let which = s.buttons.iter().position(|b| b.hit(Point { x, y }))?;
+                    Some((s, which == 1))
+                });
+                if let Some((slot, whole)) = hit {
+                    self.copy_asked = Some(Copy {
+                        text: if whole {
+                            slot.of.full.clone()
+                        } else {
+                            slot.of.alias.clone()
+                        },
+                        whole,
+                        row: slot.row,
+                    });
+                }
+            }
+            _ => {}
         }
         let mut inv = Invalidations::default();
         let mut clicked = None;
@@ -384,10 +520,16 @@ pub(crate) fn paint(
     for slot in &mut controls.slots {
         slot.button.set_bounds(Rect::new(0, 0, 0, 0), &mut inv);
     }
+    for b in controls.copies.iter_mut().flat_map(|s| &mut s.buttons) {
+        b.set_rect(Rect::default());
+    }
     let Controls {
         slots,
         armed,
         gauge,
+        copies,
+        flash,
+        flash_at,
         ..
     } = controls;
     let armed = armed.as_ref().map(|(a, _)| a);
@@ -403,21 +545,23 @@ pub(crate) fn paint(
         let (tone, text) = (&row.tone, &row.text);
         // 이 줄 다음에도 줄이 남는데 다음 줄이 들어갈 자리가 없으면, 이 자리에 남은 줄 수를 적고 끝낸다.
         let gap = if *tone == Tone::Head { px(8.0) } else { 0 };
-        let last_slot = y + gap + 2 * line_h > h;
+        // 구역의 밑줄과 그 아래 첫 줄 사이 — 줄과 줄 사이만큼 띄운다(밑줄에 첫 줄이 붙어 보이지 않게).
+        let after = if *tone == Tone::Head { px(6.0) } else { 0 };
+        let last_slot = y + gap + after + 2 * line_h > h;
         if last_slot && i + 1 < rows.len() {
             hidden = rows.len() - i;
             let more = tf(Msg::LinesBelow, &[&hidden]);
             dc.text(pad, y, full, &more, theme.text_dim);
             break;
         }
-        if y + gap + line_h > h {
+        if y + gap + after + line_h > h {
             hidden = rows.len() - i;
             break;
         }
         let (color, indent) = match tone {
             Tone::Head => {
                 // 구역 사이를 띄우고 제목 아래에 가는 줄을 긋는다.
-                y += px(8.0);
+                y += gap;
                 dc.fill_rect(
                     Rect::new(pad, y + line_h - px(2.0), w - 2 * pad, 1),
                     theme.border,
@@ -435,10 +579,31 @@ pub(crate) fn paint(
             .as_ref()
             .and_then(|action| slots.iter_mut().find(|s| s.action == *action))
             .map(|slot| &mut slot.button);
+        // 기기를 줄여 보이는 줄: 글 바로 뒤에 복사 버튼 둘 — [⧉ 별칭] [⧉ 전체](아이콘과 낱말이 한 버튼).
+        // 글이 끝나는 곳부터 `limit`(줄의 버튼 앞 · 창의 끝)까지 들어가는 만큼만 그린다.
+        let mut draw_copies = |dc: &mut dyn DrawCtx, text_end: i32, limit: i32| {
+            let Some(slot) = copies.iter_mut().find(|s| s.row == i) else {
+                return;
+            };
+            let side = line_h - px(4.0);
+            let mut x = text_end + px(12.0);
+            for b in &mut slot.buttons {
+                let bw = b.width_for(dc, side, frame.scale);
+                if x + bw > limit {
+                    break;
+                }
+                b.set_rect(Rect::new(x, y - px(1.0), bw, side));
+                b.paint(dc, theme, 1.0, frame.scale, Instant::now());
+                dc.select_font(FontSlot::Base, false);
+                x += bw + px(6.0);
+            }
+        };
         match button {
             None => {
                 let text = fit(dc, text, w - pad - (pad + indent));
                 dc.text(pad + indent, y, full, &text, color);
+                let end = pad + indent + dc.text_width(&text);
+                draw_copies(dc, end, w - pad);
             }
             Some(button) => {
                 // 글은 버튼 앞에서 자른다(긴 기기 ID가 버튼 밑으로 들어가지 않게).
@@ -451,6 +616,8 @@ pub(crate) fn paint(
                     &text,
                     color,
                 );
+                let end = pad + indent + dc.text_width(&text);
+                draw_copies(dc, end, x - px(8.0));
                 // 자리와 배율은 한 쌍이다 — 배율을 빼면 고배율 화면에서 모서리 · 테가 1배로 그려진다.
                 button.set_scale(frame.scale);
                 button.set_bounds(
@@ -469,7 +636,20 @@ pub(crate) fn paint(
                 dc.select_font(FontSlot::Base, false);
             }
         }
-        y += line_h;
+        y += line_h + after;
+    }
+    // 알림은 맨 마지막에(다른 것이 덮지 않게). 누른 버튼이 이번에 그려지지 않았으면 띄우지 않는다.
+    if flash.active() {
+        let still = copies
+            .iter()
+            .flat_map(|s| &s.buttons)
+            .any(|b| b.rect() == *flash_at);
+        if flash_at.w > 0 && still {
+            flash.paint(dc, theme, *flash_at, full);
+            dc.select_font(FontSlot::Base, false);
+        } else {
+            flash.clear();
+        }
     }
     hidden
 }
@@ -593,6 +773,128 @@ mod tests {
         assert!(dc.texts.iter().all(|(t, _, _)| !t.contains("more lines")));
     }
 
+    #[test]
+    fn a_device_line_has_two_copy_buttons_and_a_copy_shows_a_check_then_goes_back() {
+        let id = peer().to_string();
+        let alias = crate::model::short_id(&id).to_owned();
+        assert_eq!(alias.chars().count(), 8);
+        let of = crate::model::CopyOf {
+            alias: alias.clone(),
+            full: id.clone(),
+        };
+        let mut own = Row::new(Tone::Text, format!("id  {alias}"));
+        own.copy = Some(of.clone());
+        // 버튼이 있는 줄(허용 · 연결)에도 붙는다.
+        let allowed = Row {
+            tone: Tone::Text,
+            text: format!("ssh  {alias}"),
+            action: Some(Action::Revoke {
+                peer: peer(),
+                services: vec![nlink_core::service::Service::Ssh],
+            }),
+            copy: Some(of),
+        };
+        let rows = vec![Row::new(Tone::Head, "Agent"), own, allowed];
+        let mut controls = Controls::default();
+        controls.set_copy_timing(500, 300, 200);
+        let t0 = Instant::now();
+        controls.sync(&rows, t0);
+        let frame = Frame {
+            w: 640,
+            h: 300,
+            scale: 1.0,
+            skip: 0,
+        };
+        let draw = |controls: &mut Controls, rows: &[Row]| {
+            let mut dc = Recorder::default();
+            super::paint(&mut dc, &Theme::light(), rows, controls, frame);
+            dc
+        };
+        let dc = draw(&mut controls, &rows);
+        // 낱말은 버튼 안에 있다(아이콘과 한 버튼) — 줄마다 alias · full.
+        let words = |w: &str| dc.texts.iter().filter(|(t, _, _)| t == w).count();
+        assert_eq!((words("alias"), words("full")), (2, 2));
+        assert_eq!(controls.copies.len(), 2);
+        // 버튼이 있는 줄의 복사 버튼은 그 버튼 앞에서 끝난다.
+        let revoke = controls.slots[0].button.bounds();
+        assert!(controls.copies[1].buttons[1].rect().right() <= revoke.x);
+        // 버튼이 방금 놓인 직후의 잠잠한 시간은 지난 뒤에 누른다.
+        let t1 = t0 + Duration::from_secs(1);
+        for row in [1, 2] {
+            for (which, want) in [(0, alias.as_str()), (1, id.as_str())] {
+                let slot = controls.copies.iter().find(|s| s.row == row).expect("slot");
+                let r = slot.buttons[which].rect();
+                assert!(r.w > r.h, "icon and word in one button");
+                let ev = InputEvent::MouseDown {
+                    x: r.x + r.w - 2,
+                    y: r.y + 1,
+                    shift: false,
+                    primary: false,
+                };
+                let (_, fire) = controls.on_event(&ev, t1);
+                assert!(fire.is_none(), "copying is not an agent request");
+                let asked = controls.take_copy().expect("asked");
+                assert_eq!(
+                    (asked.text.as_str(), asked.whole, asked.row),
+                    (want, which == 1, row)
+                );
+                assert!(controls.take_copy().is_none(), "asked once");
+            }
+        }
+        // 복사가 되기 전에는 체크도 알림도 없다 — 된 뒤에만, 누른 그 버튼에만.
+        assert!(!controls.copy_moving(t1));
+        controls.copied(2, true, t1);
+        assert!(controls.copy_moving(t1) && controls.waiting());
+        assert!(controls.flash.active());
+        use nexa_ctl::controls::CopyLook;
+        let look = |c: &Controls, row: usize, which: usize, ms: u64| {
+            c.copies
+                .iter()
+                .find(|s| s.row == row)
+                .expect("slot")
+                .buttons[which]
+                .look(t1 + Duration::from_millis(ms))
+        };
+        assert!(matches!(look(&controls, 2, 1, 200), CopyLook::Done(_)));
+        assert_eq!(
+            look(&controls, 2, 1, 500),
+            CopyLook::Idle,
+            "back to the copy icon after ui.copy_feedback_ms"
+        );
+        assert_eq!(look(&controls, 2, 0, 200), CopyLook::Idle);
+        assert_eq!(look(&controls, 1, 1, 200), CopyLook::Idle);
+        // 목록이 새로 와도 같은 줄의 같은 기기면 체크가 남는다.
+        controls.sync(&rows.clone(), t1);
+        assert!(matches!(look(&controls, 2, 1, 200), CopyLook::Done(_)));
+        // 그 줄이 없어지면 버튼도 없다.
+        controls.sync(&rows[..1], t1);
+        draw(&mut controls, &rows[..1]);
+        assert!(controls.copies.is_empty());
+        controls.copied(2, true, t1);
+    }
+
+    #[test]
+    fn the_first_line_of_a_group_keeps_a_gap_below_the_rule() {
+        let rows = vec![
+            Row::new(Tone::Head, "Group"),
+            Row::new(Tone::Text, "one"),
+            Row::new(Tone::Text, "two"),
+            Row::new(Tone::Text, "three"),
+        ];
+        let mut dc = Recorder::default();
+        paint(&mut dc, &Theme::light(), &rows, 640, 400, 1.0);
+        let y = |text: &str| {
+            dc.texts
+                .iter()
+                .find(|(t, _, _)| t == text)
+                .map(|(_, _, y)| *y)
+                .expect("drawn")
+        };
+        let step = y("three") - y("two");
+        assert!(y("one") - y("Group") > step, "more than a plain line step");
+        assert_eq!(y("two") - y("one"), step);
+    }
+
     fn peer() -> nlink_core::id::PeerId {
         nlink_core::id::PeerId::from_bytes([7; 32])
     }
@@ -603,6 +905,7 @@ mod tests {
                 tone: Tone::Good,
                 text: "running  1m".into(),
                 action: Some(Action::Stop),
+                copy: None,
             },
             Row::new(Tone::Dim, "no button here"),
             Row {
@@ -612,6 +915,7 @@ mod tests {
                     peer: peer(),
                     services: vec![nlink_core::service::Service::Ssh],
                 }),
+                copy: None,
             },
         ]
     }

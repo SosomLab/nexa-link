@@ -6,6 +6,7 @@
 //! 컴파일 오류를 CI까지 가지 않고 잡는 것이 이 크레이트를 뗀 까닭이다(journal 2026-12-24 §38).
 
 pub mod autostart;
+pub mod clipboard;
 pub mod home;
 pub mod login;
 pub mod memory;

@@ -251,6 +251,22 @@ fn capped(text: String) -> String {
 
 /// 동작이 붙는 줄들(줄 번호 · 동작 · 줄 번호가 커지는 차례).
 type Marks = Vec<(usize, Action)>;
+/// 줄 번호와 그 줄이 줄여 보이는 기기(복사 버튼이 붙는다).
+type Copies = Vec<(usize, CopyOf)>;
+
+/// 기기 ID의 약어 — 앞 8글자(사용자 2026-12-30: 8자리 · 줄임표 없이). 그대로 명령줄에서 기본 별칭으로 쓸 수 있다
+/// (DR-35 — 앞부분 6글자 이상).
+pub(crate) fn short_id(id: &str) -> &str {
+    id.char_indices().nth(8).map_or(id, |(at, _)| &id[..at])
+}
+
+/// 화면에 보일 기기 — 붙인 이름이 있으면 이름, 없으면 ID의 약어(사용자 2026-12-30). **보이는 글만**이다:
+/// 버튼의 요청과 복사 버튼의 "전체"는 전체 ID로 나간다(DR-35).
+fn peer_label(names: &Aliases, peer: &PeerId) -> String {
+    names
+        .name_of(peer)
+        .map_or_else(|| short_id(&peer.to_string()).to_owned(), str::to_owned)
+}
 
 /// 화면의 한 줄.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -259,6 +275,26 @@ pub(crate) struct Row {
     pub(crate) text: String,
     /// 이 줄에서 할 수 있는 일(없으면 버튼도 없다).
     pub(crate) action: Option<Action>,
+    /// 이 줄이 줄여 보이는 기기 — 있으면 복사 버튼 둘(별칭 · 전체)이 붙는다.
+    pub(crate) copy: Option<CopyOf>,
+}
+
+/// 줄에 보이는 기기의 두 표기. 둘 다 명령줄의 `<peer>` 자리에 그대로 넣을 수 있다(DR-35).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CopyOf {
+    /// 줄에 보이는 것 — 붙인 이름, 없으면 ID 앞 8글자(기본 별칭).
+    pub(crate) alias: String,
+    /// 전체 ID.
+    pub(crate) full: String,
+}
+
+impl CopyOf {
+    fn of(names: &Aliases, peer: &PeerId) -> Self {
+        Self {
+            alias: peer_label(names, peer),
+            full: peer.to_string(),
+        }
+    }
 }
 
 impl Row {
@@ -267,6 +303,7 @@ impl Row {
             tone,
             text: text.into(),
             action: None,
+            copy: None,
         }
     }
 }
@@ -287,7 +324,7 @@ fn rule_row(line: &str, now: u64, shown: &Aliases) -> Row {
     };
     // 기한은 남은 시간으로(명령줄 `allowed`처럼). 읽지 못한 기한은 적힌 그대로 둔다.
     let text = match words.next() {
-        None => format!("{names}  {}", shown.shown(&peer)),
+        None => format!("{names}  {}", peer_label(shown, &peer)),
         Some(expiry) => {
             let left = expiry
                 .strip_prefix("until=")
@@ -299,12 +336,13 @@ fn rule_row(line: &str, now: u64, shown: &Aliases) -> Row {
                         Some(secs) => tf(Msg::TimeLeft, &[&duration(secs)]),
                     },
                 );
-            format!("{names}  {left}  {}", shown.shown(&peer))
+            format!("{names}  {left}  {}", peer_label(shown, &peer))
         }
     };
     Row {
         tone: Tone::Text,
         text,
+        copy: Some(CopyOf::of(shown, &peer)),
         action: Some(Action::Revoke { peer, services }),
     }
 }
@@ -354,7 +392,8 @@ impl Model {
 
     /// `now`(유닉스 초) 기준의 줄 목록 — 기한의 남은 시간이 여기에 달렸다.
     pub(crate) fn rows_at(&self, now: u64) -> Vec<Row> {
-        let (lines, actions) = self.build(now);
+        let (lines, actions, copies) = self.build(now);
+        let mut copies = copies.into_iter().peekable();
         let total = lines.len();
         // 동작은 줄 번호가 커지는 차례로 쌓인다 — 줄마다 처음부터 찾지 않는다.
         let mut actions = actions.into_iter().peekable();
@@ -367,6 +406,7 @@ impl Model {
                 action: actions
                     .next_if(|(at, _)| *at == i)
                     .map(|(_, action)| action),
+                copy: copies.next_if(|(at, _)| *at == i).map(|(_, id)| id),
             })
             .take(MAX_ROWS)
             .collect();
@@ -380,8 +420,9 @@ impl Model {
     }
 
     /// 줄 목록과, 동작이 붙는 줄(줄 번호 · 동작).
-    fn build(&self, now: u64) -> (Vec<(Tone, String)>, Marks) {
+    fn build(&self, now: u64) -> (Vec<(Tone, String)>, Marks, Copies) {
         let mut actions = Vec::new();
+        let mut copies = Copies::new();
         let mut out = vec![
             (Tone::Head, t(Msg::Agent).to_owned()),
             (Tone::Dim, tf(Msg::Folder, &[&self.home.display()])),
@@ -404,7 +445,18 @@ impl Model {
                     Tone::Good,
                     tf(Msg::Running, &[&duration(status.uptime_secs)]),
                 ));
-                out.push((Tone::Text, tf(Msg::Id, &[&status.id])));
+                // 이 기기의 이름은 이 PC의 `aliases.conf`에 없다 — 늘 ID 앞부분이다.
+                copies.push((
+                    out.len(),
+                    CopyOf {
+                        alias: short_id(&status.id.to_string()).to_owned(),
+                        full: status.id.to_string(),
+                    },
+                ));
+                out.push((
+                    Tone::Text,
+                    tf(Msg::Id, &[&short_id(&status.id.to_string())]),
+                ));
                 if !status.version.is_empty() {
                     out.push((Tone::Dim, tf(Msg::Version, &[&status.version])));
                 }
@@ -436,13 +488,14 @@ impl Model {
                         Some(false) => (Tone::Bad, t(Msg::UdpHeld)),
                         None => (Tone::Text, ""),
                     };
+                    copies.push((out.len(), CopyOf::of(&self.names, &s.peer)));
                     out.push((
                         tone,
                         format!(
                             "{}  {kind}{udp}  {}  {}",
                             s.service,
                             duration(s.age_secs),
-                            self.names.shown(&s.peer)
+                            peer_label(&self.names, &s.peer)
                         ),
                     ));
                 }
@@ -458,6 +511,7 @@ impl Model {
                         | LinkState::Stopped => Tone::Bad,
                         LinkState::Connecting | LinkState::Opening => Tone::Dim,
                     };
+                    copies.push((out.len(), CopyOf::of(&self.names, &link.peer)));
                     actions.push((
                         out.len(),
                         Action::Unlink {
@@ -472,7 +526,7 @@ impl Model {
                             link.service,
                             link.port,
                             link.state.word(),
-                            self.names.shown(&link.peer)
+                            peer_label(&self.names, &link.peer)
                         ),
                     ));
                     // 그 주소를 여는 명령(명령줄의 `hint:` 줄과 같은 글). OS가 정해 둔 프로그램이 있는 조합이고
@@ -524,6 +578,9 @@ impl Model {
                             if let Some(action) = row.action {
                                 actions.push((out.len(), action));
                             }
+                            if let Some(id) = row.copy {
+                                copies.push((out.len(), id));
+                            }
                             out.push((row.tone, row.text));
                         }
                         // 연결할 수 있는 곳 — 허용 목록의 기기들(내 기기끼리는 서로 허용해 둔다). 이미 맡긴
@@ -554,17 +611,18 @@ impl Model {
                             out.push((Tone::Head, t(Msg::ConnectTo).to_owned()));
                         }
                         for (peer, service) in offers {
+                            copies.push((out.len(), CopyOf::of(&self.names, &peer)));
                             actions.push((out.len(), Action::Link { peer, service }));
                             out.push((
                                 Tone::Text,
-                                format!("{service}  {}", self.names.shown(&peer)),
+                                format!("{service}  {}", peer_label(&self.names, &peer)),
                             ));
                         }
                     }
                 }
             }
         }
-        (out, actions)
+        (out, actions, copies)
     }
 
     /// 글 덤프 — 줄마다 성격 글자 하나 + 내용(시험과 `--dump`가 본다). 버튼이 붙는 줄은 끝에
@@ -578,23 +636,27 @@ impl Model {
         let mut nth = 0;
         self.rows_at(now)
             .into_iter()
-            .map(|Row { tone, text, action }| {
-                let text = match action {
-                    None => text,
-                    Some(action) => {
-                        nth += 1;
-                        format!("{text}  [{nth} {}]", action.label())
-                    }
-                };
-                let mark = match tone {
-                    Tone::Head => '#',
-                    Tone::Text => ' ',
-                    Tone::Dim => '.',
-                    Tone::Good => '+',
-                    Tone::Bad => '!',
-                };
-                format!("{mark} {text}\n")
-            })
+            .map(
+                |Row {
+                     tone, text, action, ..
+                 }| {
+                    let text = match action {
+                        None => text,
+                        Some(action) => {
+                            nth += 1;
+                            format!("{text}  [{nth} {}]", action.label())
+                        }
+                    };
+                    let mark = match tone {
+                        Tone::Head => '#',
+                        Tone::Text => ' ',
+                        Tone::Dim => '.',
+                        Tone::Good => '+',
+                        Tone::Bad => '!',
+                    };
+                    format!("{mark} {text}\n")
+                },
+            )
             .collect()
     }
 }
@@ -687,6 +749,7 @@ mod tests {
     #[test]
     fn a_running_agent_lists_relays_sessions_and_allowed_devices() {
         let peer = PeerId::from_bytes([9; 32]);
+        let p8 = short_id(&peer.to_string()).to_owned();
         let acl =
             format!("# comment\nallow {peer} rdp,ssh\nallow {peer} tcp:8080 until=4102444800\n");
         let model = Model::load(Path::new("/home"), |request| {
@@ -703,7 +766,7 @@ mod tests {
             "{dump}"
         );
         assert!(
-            dump.contains(&format!("# Sessions (1)\n  rdp  udp  1m  {peer}\n")),
+            dump.contains(&format!("# Sessions (1)\n  rdp  udp  1m  {p8}\n")),
             "{dump}"
         );
         // UDP 세션이 보낸 결과가 줄에 붙는다 — 막힌 것은 나쁜 일의 색(덤프에서는 '!')이다.
@@ -721,20 +784,20 @@ mod tests {
             .dump_at(0)
         };
         assert!(
-            session_line(true).contains(&format!("\n  rdp  udp  sending  1m  {peer}\n")),
+            session_line(true).contains(&format!("\n  rdp  udp  sending  1m  {p8}\n")),
             "{}",
             session_line(true)
         );
         assert!(
             session_line(false).contains(&format!(
-                "\n! rdp  udp  held (udp.direct_guard)  1m  {peer}\n"
+                "\n! rdp  udp  held (udp.direct_guard)  1m  {p8}\n"
             )),
             "{}",
             session_line(false)
         );
         assert!(
             dump.contains(&format!(
-                "# Allowed devices (2)\n  rdp,ssh  {peer}  [2 Revoke]\n  tcp:8080  2h left  {peer}  [3 Revoke]\n"
+                "# Allowed devices (2)\n  rdp,ssh  {p8}  [2 Revoke]\n  tcp:8080  2h left  {p8}  [3 Revoke]\n"
             )),
             "{dump}"
         );
@@ -763,15 +826,31 @@ mod tests {
             },
         };
         let dump = model.dump_at(0);
-        let shown = format!("office ({}…)", named.short());
+        let shown = "office";
         assert!(dump.contains(&format!("direct  {shown}  [")), "{dump}");
         assert!(dump.contains(&format!("ssh  {shown}  [")), "{dump}");
         assert!(dump.contains(&format!("vnc  {shown}  [")), "{dump}");
-        // 이름 없는 기기는 지금처럼 전체 ID로 보인다.
-        assert!(dump.contains(&format!("ssh  {plain}  [")), "{dump}");
+        // 이름 없는 기기는 ID의 앞 8글자로 보인다.
+        let plain8 = short_id(&plain.to_string()).to_owned();
+        assert!(dump.contains(&format!("ssh  {plain8}  [")), "{dump}");
+        assert!(!dump.contains(&plain.to_string()), "{dump}");
+        // 줄에 붙는 복사 버튼은 보이는 것(이름 · 앞 8글자)과 전체 ID를 쥔다.
+        let copies: Vec<CopyOf> = model
+            .rows_at(0)
+            .into_iter()
+            .filter_map(|r| r.copy)
+            .collect();
+        assert!(copies.contains(&CopyOf {
+            alias: "office".to_owned(),
+            full: named.to_string()
+        }));
+        assert!(copies.contains(&CopyOf {
+            alias: plain8,
+            full: plain.to_string()
+        }));
         // 이름 붙인 기기의 전체 ID는 화면에 없지만, 줄에 붙은 동작은 그 전체 ID를 쥐고 있다.
         assert!(!dump.contains(&named.to_string()), "{dump}");
-        let (_, actions) = model.build(0);
+        let (_, actions, _) = model.build(0);
         assert!(actions
             .iter()
             .any(|(_, a)| matches!(a, Action::Unlink { peer, .. } if *peer == named)));
@@ -789,6 +868,7 @@ mod tests {
     fn links_are_listed_with_disconnect_and_allowed_devices_offer_connect() {
         use nlink_core::control::LinkInfo;
         let peer = PeerId::from_bytes([9; 32]);
+        let p8 = short_id(&peer.to_string()).to_owned();
         let mut status = status();
         status.links = vec![LinkInfo {
             peer,
@@ -807,7 +887,7 @@ mod tests {
         let dump = model.dump_at(0);
         assert!(
             dump.contains(&format!(
-                "# Outgoing connections (1)\n+ rdp  127.0.0.1:13389  direct  {peer}  [2 Disconnect]\n"
+                "# Outgoing connections (1)\n+ rdp  127.0.0.1:13389  direct  {p8}  [2 Disconnect]\n"
             )),
             "{dump}"
         );
@@ -832,7 +912,7 @@ mod tests {
         let n = if opens { 5 } else { 4 };
         assert!(
             dump.ends_with(&format!(
-                "# Connect to a device\n  vnc  {peer}  [{n} Connect]\n"
+                "# Connect to a device\n  vnc  {p8}  [{n} Connect]\n"
             )),
             "{dump}"
         );
@@ -990,8 +1070,9 @@ mod tests {
     #[test]
     fn an_allow_line_carries_the_button_that_revokes_just_that_line() {
         let peer = PeerId::from_bytes([9; 32]);
+        let p8 = short_id(&peer.to_string()).to_owned();
         let row = rule_row(&format!("allow {peer} rdp,ssh"), 0, &Aliases::new());
-        assert_eq!(row.text, format!("rdp,ssh  {peer}"));
+        assert_eq!(row.text, format!("rdp,ssh  {p8}"));
         assert_eq!(
             row.action,
             Some(Action::Revoke {
@@ -1001,15 +1082,15 @@ mod tests {
         );
         let line = format!("allow {peer} tcp:8080 until=4102444800");
         let timed = rule_row(&line, 4_102_444_800 - 90, &Aliases::new());
-        assert_eq!(timed.text, format!("tcp:8080  1m left  {peer}"));
+        assert_eq!(timed.text, format!("tcp:8080  1m left  {p8}"));
         for now in [4_102_444_800, 4_102_444_801] {
             assert_eq!(
                 rule_row(&line, now, &Aliases::new()).text,
-                format!("tcp:8080  expired  {peer}")
+                format!("tcp:8080  expired  {p8}")
             );
         }
         let odd = rule_row(&format!("allow {peer} ssh until=soon"), 0, &Aliases::new());
-        assert_eq!(odd.text, format!("ssh  until=soon  {peer}"));
+        assert_eq!(odd.text, format!("ssh  until=soon  {p8}"));
         assert_eq!(
             timed.action,
             Some(Action::Revoke {

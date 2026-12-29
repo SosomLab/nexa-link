@@ -860,6 +860,20 @@ impl App {
         if redraw {
             self.request_redraw();
         }
+        if let Some(copy) = self.controls.take_copy() {
+            // 클립보드에 실제로 올라간 뒤에만 체크와 알림을 보인다 — 실패는 결과 줄에 까닭을 적는다.
+            match nlink_plat::clipboard::set_text(&copy.text) {
+                Ok(()) => self.controls.copied(copy.row, copy.whole, Instant::now()),
+                Err(e) => {
+                    self.notice =
+                        Some(Row::new(Tone::Bad, tf(Text::CopyFailed, &[&e.to_string()])));
+                    self.conf_noticed = false;
+                    self.rows = compose(&self.model, self.notice.as_ref());
+                    self.controls.sync(&self.rows, Instant::now());
+                }
+            }
+            self.request_redraw();
+        }
         if let Some(action) = fire {
             self.start(action);
         }
@@ -935,6 +949,11 @@ impl App {
         ));
         // 글이 바뀌었을 수 있다 — 버튼과 설정 화면을 새 언어로 다시 만든다.
         self.controls = view::Controls::with_confirm_ms(self.prefs.confirm_ms);
+        self.controls.set_copy_timing(
+            self.prefs.copy_ms,
+            self.prefs.flash_hold_ms,
+            self.prefs.flash_ms,
+        );
         // 민 자리는 넘겨준다 — 민 채로 테마 · 언어를 골라도 화면이 맨 위로 튀지 않게.
         let scrolled = self.pane.scrolled();
         self.pane = Pane::new(&self.prefs, self.pane.is_open());
@@ -1117,7 +1136,11 @@ pub(crate) fn run(
         model,
         notice,
         conf_noticed,
-        controls: view::Controls::with_confirm_ms(prefs.confirm_ms),
+        controls: {
+            let mut controls = view::Controls::with_confirm_ms(prefs.confirm_ms);
+            controls.set_copy_timing(prefs.copy_ms, prefs.flash_hold_ms, prefs.flash_ms);
+            controls
+        },
         pane: Pane::new(&prefs, trial.settings),
         pane_asked: 0,
         pane_fit: None,

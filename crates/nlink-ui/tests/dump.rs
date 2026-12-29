@@ -103,15 +103,17 @@ fn the_dump_follows_the_real_agent_through_the_control_channel() {
         std::thread::sleep(Duration::from_millis(100));
     };
     assert!(running.contains("+ running"), "{running}");
-    assert!(running.contains(&format!("  id  {id}\n")), "{running}");
+    // 화면에는 ID의 앞 8글자만 보인다(전체는 복사 버튼으로).
+    let short: String = id.chars().take(8).collect();
+    assert!(running.contains(&format!("  id  {short}\n")), "{running}");
     assert!(running.contains("# Sessions (0)\n"), "{running}");
     assert!(running.contains("# Allowed devices (1)\n"), "{running}");
-    assert!(running.contains(&id), "{running}");
+    assert!(running.contains(&short), "{running}");
 
     // 버튼이 하는 일을 창 없이 — 2번(허용 거두기) 뒤에는 목록이 비고, 1번(끝내기) 뒤에는 에이전트가 끝난다.
     assert!(running.contains("[1 Stop]\n"), "{running}");
     assert!(
-        running.contains(&format!("  ssh  {id}  [2 Revoke]\n")),
+        running.contains(&format!("  ssh  {short}  [2 Revoke]\n")),
         "{running}"
     );
     let short: String = id.chars().take(10).collect();

@@ -1,0 +1,118 @@
+//! 클립보드에 글을 올린다 — 창의 복사 버튼(기기 ID)이 쓴다.
+//!
+//! OS 호출(`unsafe`) 없이 OS가 주는 도구에 글을 흘려 넣는다(DR-17의 `unsafe` 예외를 늘리지 않으려고):
+//! macOS `pbcopy` · Windows `clip.exe` · Linux `wl-copy` → `xclip` → `xsel`. 띄우는 길은 깔때기
+//! [`crate::platform::background_command`] 하나다(Windows에서 까만 창이 뜨지 않는다).
+//!
+//! **ASCII 글만 받는다.** `clip.exe`는 들어온 바이트를 콘솔 코드 페이지로 읽어서 그 밖의 글자가 깨진다 —
+//! 깨진 글을 올리느니 거절한다. 지금 복사하는 것(기기 ID와 그 앞부분)은 모두 ASCII다.
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+/// 올릴 수 있는 글의 상한(바이트) — 기기 ID는 100바이트 안쪽이다. 도구에 큰 글을 흘려 넣다 막히지 않게 한다.
+const MAX_BYTES: usize = 4096;
+
+/// 이 OS에서 차례로 해 볼 도구와 인자.
+fn tools() -> Vec<(PathBuf, &'static [&'static str])> {
+    if cfg!(target_os = "macos") {
+        vec![(PathBuf::from("/usr/bin/pbcopy"), &[])]
+    } else if cfg!(windows) {
+        // 이름만으로 부르지 않는다(프로그램이 든 폴더의 `clip.exe`가 먼저 잡히지 않게 — `login.rs`의 `reg.exe`와 같다).
+        let system = std::env::var_os("SystemRoot")
+            .filter(|root| !root.is_empty())
+            .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        vec![(system.join("System32").join("clip.exe"), &[])]
+    } else {
+        let mut out: Vec<(PathBuf, &'static [&'static str])> = Vec::new();
+        if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
+            out.push((PathBuf::from("wl-copy"), &[]));
+        }
+        out.push((PathBuf::from("xclip"), &["-selection", "clipboard"]));
+        out.push((PathBuf::from("xsel"), &["--clipboard", "--input"]));
+        out
+    }
+}
+
+/// 받을 수 있는 글인가(비어 있지 않은 ASCII · 제어 글자 없음 · 상한 안).
+fn acceptable(text: &str) -> Result<(), &'static str> {
+    if text.is_empty() {
+        Err("nothing to copy")
+    } else if text.len() > MAX_BYTES {
+        Err("too long to copy")
+    } else if !text.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
+        Err("only plain ASCII text can be copied")
+    } else {
+        Ok(())
+    }
+}
+
+fn feed(program: &Path, args: &[&str], text: &str) -> io::Result<()> {
+    let mut child = crate::platform::background_command(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let fed = child
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut stdin| stdin.write_all(text.as_bytes()));
+    // 입력을 닫은 뒤 기다린다(`xclip`은 스스로 뒤로 물러나고 부모는 곧 끝난다).
+    let status = child.wait()?;
+    fed?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "{} ended with {status}",
+            program.display()
+        )))
+    }
+}
+
+/// 글을 클립보드에 올린다. 실패 = 받을 수 없는 글이거나, 쓸 도구가 없거나(Linux), 도구가 실패했다.
+pub fn set_text(text: &str) -> io::Result<()> {
+    acceptable(text).map_err(|why| io::Error::new(io::ErrorKind::InvalidInput, why))?;
+    let mut last = io::Error::new(io::ErrorKind::NotFound, "no clipboard tool");
+    for (program, args) in tools() {
+        match feed(&program, args, text) {
+            Ok(()) => return Ok(()),
+            Err(e) => last = e,
+        }
+    }
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        return Err(io::Error::new(
+            last.kind(),
+            format!("install wl-clipboard, xclip or xsel to copy ({last})"),
+        ));
+    }
+    Err(last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_short_plain_ascii_is_taken() {
+        assert!(acceptable("nlab3cde").is_ok());
+        assert!(acceptable("").is_err());
+        assert!(acceptable("한글").is_err(), "clip.exe would garble it");
+        assert!(acceptable("a\nb").is_err());
+        assert!(acceptable(&"a".repeat(MAX_BYTES + 1)).is_err());
+        // 받을 수 없는 글은 도구를 띄우기 전에 거절된다(시험이 사용자의 클립보드를 건드리지 않는다).
+        assert_eq!(
+            set_text("\u{1}").map_err(|e| e.kind()),
+            Err(io::ErrorKind::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn every_os_has_a_tool_and_windows_names_it_by_its_full_path() {
+        let tools = tools();
+        assert!(!tools.is_empty());
+        if cfg!(any(windows, target_os = "macos")) {
+            assert!(tools.iter().all(|(p, _)| p.is_absolute()));
+        }
+    }
+}

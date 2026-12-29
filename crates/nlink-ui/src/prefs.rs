@@ -14,6 +14,19 @@ pub(crate) const FILE: &str = "ui.conf";
 pub(crate) const KEY_THEME: &str = "ui.theme";
 pub(crate) const KEY_LANG: &str = "ui.lang";
 pub(crate) const KEY_CONFIRM_MS: &str = "ui.confirm_ms";
+pub(crate) const KEY_COPY_MS: &str = "ui.copy_feedback_ms";
+pub(crate) const KEY_FLASH_HOLD_MS: &str = "ui.flash_hold_ms";
+pub(crate) const KEY_FLASH_MS: &str = "ui.flash_ms";
+
+/// 복사 버튼이 체크 표시에서 복사 아이콘으로 돌아오는 시간(ms · 형제 저장소의 `ui.copy_feedback_ms`와 같은 범위 · 기본).
+pub(crate) const COPY_MS_MIN: u64 = nexa_ctl::controls::COPY_FEEDBACK_MS_MIN;
+pub(crate) const COPY_MS_MAX: u64 = nexa_ctl::controls::COPY_FEEDBACK_MS_MAX;
+pub(crate) const COPY_MS_DEFAULT: u64 = nexa_ctl::controls::COPY_FEEDBACK_MS;
+/// "복사했습니다" 알림이 그대로 보이는 시간과 사라지는 데 걸리는 시간(ms).
+pub(crate) const FLASH_MS_MIN: u64 = 200;
+pub(crate) const FLASH_MS_MAX: u64 = 10_000;
+pub(crate) const FLASH_HOLD_MS_DEFAULT: u64 = 1200;
+pub(crate) const FLASH_MS_DEFAULT: u64 = 600;
 
 /// 확인 대기 시간의 범위(ms). 아래쪽은 버튼이 빠른 두 번 누름을 버리는 시간(350ms)보다 넉넉히 길어야 한다 —
 /// 짧으면 두 번째 누름이 닿기 전에 물려 Stop · Revoke가 동작할 수 없다.
@@ -74,12 +87,24 @@ impl LangMode {
     }
 }
 
+/// `min`~`max`의 밀리초 값을 읽는다.
+fn millis(key: &str, value: &str, min: u64, max: u64) -> Result<u64, String> {
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|ms| (min..=max).contains(ms))
+        .ok_or_else(|| format!("{key}: '{value}' is not a number from {min} to {max}"))
+}
+
 /// 창의 설정 값.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Prefs {
     pub(crate) theme: ThemeMode,
     pub(crate) lang: LangMode,
     pub(crate) confirm_ms: u64,
+    pub(crate) copy_ms: u64,
+    pub(crate) flash_hold_ms: u64,
+    pub(crate) flash_ms: u64,
     /// 이 판이 모르는 키 — 그대로 되쓴다.
     unknown: Vec<(String, String)>,
     /// 읽으면서 쓰지 못한 것(틀린 값 · 읽지 못한 파일) — 창이 알린다. 파일에 쓰이지 않는다.
@@ -92,6 +117,9 @@ impl Default for Prefs {
             theme: ThemeMode::default(),
             lang: LangMode::default(),
             confirm_ms: CONFIRM_MS_DEFAULT,
+            copy_ms: COPY_MS_DEFAULT,
+            flash_hold_ms: FLASH_HOLD_MS_DEFAULT,
+            flash_ms: FLASH_MS_DEFAULT,
             unknown: Vec::new(),
             problems: Vec::new(),
         }
@@ -114,7 +142,10 @@ impl Prefs {
     }
 
     fn knows(key: &str) -> bool {
-        matches!(key, KEY_THEME | KEY_LANG | KEY_CONFIRM_MS)
+        matches!(
+            key,
+            KEY_THEME | KEY_LANG | KEY_CONFIRM_MS | KEY_COPY_MS | KEY_FLASH_HOLD_MS | KEY_FLASH_MS
+        )
     }
 
     /// 키 하나를 정한다. 모르는 키나 틀린 값이면 까닭(영어 — 로그용)을 돌려준다.
@@ -130,16 +161,13 @@ impl Prefs {
                     .ok_or_else(|| format!("{key}: '{value}' is not system, en or ko"))?;
             }
             KEY_CONFIRM_MS => {
-                self.confirm_ms = value
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|ms| (CONFIRM_MS_MIN..=CONFIRM_MS_MAX).contains(ms))
-                    .ok_or_else(|| {
-                        format!(
-                            "{key}: '{value}' is not a number from {CONFIRM_MS_MIN} to {CONFIRM_MS_MAX}"
-                        )
-                    })?;
+                self.confirm_ms = millis(key, value, CONFIRM_MS_MIN, CONFIRM_MS_MAX)?;
             }
+            KEY_COPY_MS => self.copy_ms = millis(key, value, COPY_MS_MIN, COPY_MS_MAX)?,
+            KEY_FLASH_HOLD_MS => {
+                self.flash_hold_ms = millis(key, value, FLASH_MS_MIN, FLASH_MS_MAX)?;
+            }
+            KEY_FLASH_MS => self.flash_ms = millis(key, value, FLASH_MS_MIN, FLASH_MS_MAX)?,
             _ => return Err(format!("unknown setting '{key}'")),
         }
         Ok(())
@@ -148,11 +176,17 @@ impl Prefs {
     /// 파일에 쓸 글.
     pub(crate) fn serialize(&self) -> String {
         let confirm = self.confirm_ms.to_string();
+        let copy = self.copy_ms.to_string();
+        let hold = self.flash_hold_ms.to_string();
+        let fade = self.flash_ms.to_string();
         nexa_conf::serialize(
             &[
                 (KEY_THEME, self.theme.code()),
                 (KEY_LANG, self.lang.code()),
                 (KEY_CONFIRM_MS, &confirm),
+                (KEY_COPY_MS, &copy),
+                (KEY_FLASH_HOLD_MS, &hold),
+                (KEY_FLASH_MS, &fade),
             ],
             &self.unknown,
         )
