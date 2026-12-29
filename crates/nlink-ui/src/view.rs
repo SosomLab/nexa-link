@@ -45,7 +45,7 @@ pub(crate) fn clock_ms(now: Instant) -> u64 {
 ///
 /// 동작은 줄 번호가 아니라 값(기기 · 서비스)으로 나간다 — 화면에 되물은 줄과 다른 대상에 요청이 가지 않는다.
 /// 시각은 밖에서 받는다(시험이 시간을 정한다).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Controls {
     slots: Vec<Slot>,
     /// 확인을 기다리는 동작과 기다리기 시작한 때.
@@ -94,7 +94,34 @@ pub(crate) struct Copy {
     pub(crate) row: usize,
 }
 
+impl Default for Controls {
+    fn default() -> Self {
+        Self {
+            slots: Vec::new(),
+            armed: None,
+            gauge: None,
+            confirm_ms: Default::default(),
+            quiet_until: None,
+            guard_ms: None,
+            copies: Vec::new(),
+            copy_ms: None,
+            copy_asked: None,
+            // `Flash::default()`는 배경 상자와 테두리가 꺼져 있다 — 글만 그려져 아래 줄의 글 · 버튼과 겹쳐
+            // 읽을 수 없었다(12-30 사용자 지적). 배경을 켜는 것은 `Flash::new()`다.
+            flash: Flash::new(),
+            flash_at: Rect::default(),
+            flash_ms: None,
+        }
+    }
+}
+
 impl Controls {
+    /// 창이 숨는다 — 떠 있던 알림을 거둔다. 숨은 창은 그리지 않으므로 그대로 두면 알림이 끝나지 않고, 숨은
+    /// 창이 그것을 옮기려고 계속 깨어난다.
+    pub(crate) fn hush(&mut self) {
+        self.flash.clear();
+    }
+
     /// 줄 목록의 동작에 버튼을 맞춘다(동작과 줄 번호가 그대로면 아무것도 하지 않는다).
     ///
     /// 남는 동작의 버튼은 그대로 쓴다(눌림 상태 · 빠른 두 번 누름을 버리는 시계를 잃지 않게). 버튼이 다른 줄로
@@ -280,6 +307,8 @@ impl Controls {
     pub(crate) fn tick(&mut self, now: Instant) -> bool {
         // 마우스가 올라오고 떠날 때의 밝기(버튼마다 — 모두 옮겨야 하므로 하나가 바뀌어도 끝까지 돈다).
         let at = clock_ms(now);
+        // 알림은 시각으로 끝낸다 — 그리는 쪽에만 맡기면 그리지 않는 동안(숨은 창 · 넓이 0인 창) 끝나지 않는다.
+        let _ = self.flash.strength_at(now);
         // 복사 버튼의 체크 · 알림이 보이는 동안은 다시 그린다(되돌아오는 때 · 사라지는 것을 놓치지 않게).
         let mut faded = self.copy_moving(now);
         for slot in &mut self.slots {
@@ -395,7 +424,6 @@ impl Controls {
     }
 }
 
-/// 창 제목.
 /// 창 제목 · 트레이의 앱 이름. debug 빌드는 "(Debug)"를 붙인다 — 설치본과 개발 빌드를 제목으로 가른다
 /// (형제 저장소 `nexa-clip` · `nexa-dir3` · `nexa-beep`의 `APP_TITLE`과 같은 규칙).
 pub(crate) const TITLE: &str = if cfg!(debug_assertions) {
@@ -640,6 +668,7 @@ pub(crate) fn paint(
     }
     // 알림은 맨 마지막에(다른 것이 덮지 않게). 누른 버튼이 이번에 그려지지 않았으면 띄우지 않는다.
     if flash.active() {
+        flash.set_radius(px(6.0));
         let still = copies
             .iter()
             .flat_map(|s| &s.buttons)
@@ -665,6 +694,10 @@ mod tests {
     struct Recorder {
         texts: Vec<(String, Color, i32)>,
         fills: usize,
+        /// 둥근 채움과 그때까지 적힌 글의 수(무엇보다 먼저 그려졌는지 본다).
+        boxes: Vec<(Rect, usize)>,
+        /// 글이 적힌 자리(`texts`와 같은 차례).
+        spots: Vec<(i32, i32)>,
     }
 
     impl DrawCtx for Recorder {
@@ -674,7 +707,11 @@ mod tests {
         fn text_opaque(&mut self, x: i32, y: i32, clip: Rect, text: &str, fg: Color, _bg: Color) {
             self.text(x, y, clip, text, fg);
         }
-        fn text(&mut self, _x: i32, y: i32, _clip: Rect, text: &str, fg: Color) {
+        fn fill_round_rect(&mut self, rect: Rect, _radius: i32, _color: Color) {
+            self.boxes.push((rect, self.texts.len()));
+        }
+        fn text(&mut self, x: i32, y: i32, _clip: Rect, text: &str, fg: Color) {
+            self.spots.push((x, y));
             self.texts.push((text.to_owned(), fg, y));
         }
         fn text_width(&mut self, text: &str) -> i32 {
@@ -846,6 +883,22 @@ mod tests {
         controls.copied(2, true, t1);
         assert!(controls.copy_moving(t1) && controls.waiting());
         assert!(controls.flash.active());
+        // 알림은 배경 상자 위에 적힌다 — 상자가 글보다 먼저 그려지고 글의 자리를 덮는다(다른 줄과 겹쳐도 읽힌다).
+        let dc = draw(&mut controls, &rows);
+        let said = dc
+            .texts
+            .iter()
+            .position(|(t, _, _)| t == "Copied the full ID")
+            .expect("the flash text");
+        let (x, y) = dc.spots[said];
+        assert!(
+            dc.boxes
+                .iter()
+                .any(|(r, before)| *before <= said && r.contains(nexa_ctl::geom::Point { x, y })),
+            "the flash has a background box under its text: {:?}",
+            dc.boxes
+        );
+        assert_eq!(said, dc.texts.len() - 1, "drawn last, over everything else");
         use nexa_ctl::controls::CopyLook;
         let look = |c: &Controls, row: usize, which: usize, ms: u64| {
             c.copies
@@ -871,6 +924,45 @@ mod tests {
         draw(&mut controls, &rows[..1]);
         assert!(controls.copies.is_empty());
         controls.copied(2, true, t1);
+    }
+
+    #[test]
+    fn a_flash_ends_by_the_clock_even_when_nothing_is_drawn() {
+        let id = peer().to_string();
+        let mut own = Row::new(Tone::Text, "id  nlab3cde");
+        own.copy = Some(crate::model::CopyOf {
+            alias: "nlab3cde".into(),
+            full: id,
+        });
+        let rows = vec![own];
+        let mut controls = Controls::default();
+        controls.set_copy_timing(300, 300, 200);
+        let t0 = Instant::now();
+        controls.sync(&rows, t0);
+        let mut dc = Recorder::default();
+        paint_with(&mut dc, &rows, &mut controls);
+        controls.copied(0, false, t0);
+        assert!(controls.copy_moving(t0));
+        // 그리지 않고(숨은 창) 시간만 지난다 — 알림도 체크도 끝나 창이 더 깨어나지 않는다.
+        let later = t0 + Duration::from_secs(5);
+        controls.tick(later);
+        assert!(!controls.flash.active());
+        assert!(!controls.copy_moving(later));
+        // 숨길 때는 바로 거둔다.
+        controls.copied(0, false, later);
+        assert!(controls.flash.active());
+        controls.hush();
+        assert!(!controls.flash.active());
+    }
+
+    fn paint_with(dc: &mut dyn DrawCtx, rows: &[Row], controls: &mut Controls) {
+        let frame = Frame {
+            w: 640,
+            h: 300,
+            scale: 1.0,
+            skip: 0,
+        };
+        super::paint(dc, &Theme::light(), rows, controls, frame);
     }
 
     #[test]

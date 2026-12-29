@@ -279,7 +279,9 @@ pub(crate) struct Row {
     pub(crate) copy: Option<CopyOf>,
 }
 
-/// 줄에 보이는 기기의 두 표기. 둘 다 명령줄의 `<peer>` 자리에 그대로 넣을 수 있다(DR-35).
+/// 줄에 보이는 기기의 두 표기. 다른 기기의 줄이면 둘 다 이 PC의 명령줄 `<peer>` 자리에 그대로 넣을 수 있다(DR-35).
+/// 이 기기 자신의 ID 줄은 다르다 — 앞 8글자는 이 PC가 풀지 못하고(자신은 아는 기기 목록에 없다), 상대 PC에서도
+/// 그 PC가 이 기기를 알 때만 풀린다. 남에게 건넬 것은 전체 ID다.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CopyOf {
     /// 줄에 보이는 것 — 붙인 이름, 없으면 ID 앞 8글자(기본 별칭).

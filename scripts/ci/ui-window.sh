@@ -14,6 +14,12 @@ set -u
 NAME="$1"; UI="$2"; HOME_DIR="$3"; shift 3
 OS="${RUNNER_OS:-$(uname -s)}"
 LOG="window-$NAME.log"
+# 창 제목 — debug 빌드는 "(Debug)"가 붙는다(crates/nlink-ui/src/view.rs의 TITLE). 다르게 찍으려면 UI_TITLE로.
+case "$UI" in
+  */debug/*) TITLE="${UI_TITLE:-Nexa Link (Debug)}" ;;
+  *) TITLE="${UI_TITLE:-Nexa Link}" ;;
+esac
+SHOT_LOST=0
 rm -f "$HOME_DIR/ui-hold-done"
 
 "$UI" --frames 3 --hold-secs 120 --home "$HOME_DIR" "$@" > "$LOG" 2>&1 &
@@ -29,7 +35,12 @@ if grep -q 'frames presented' "$LOG"; then
     Linux) xwd -root -silent | convert xwd:- "window-$NAME-linux.png" ;;
     macOS) screencapture -x "window-$NAME-macos.png" ;;
     # 화면 전체를 찍으면 러너의 터미널 창에 가려진다 — 우리 창만 찾아 찍는다.
-    Windows) powershell -NoProfile -ExecutionPolicy Bypass -File "$(dirname "$0")/shot-window.ps1" -Title "Nexa Link" -Out "window-$NAME-windows.png" ;;
+    # 제목이 똑같아야 찾는다(FindWindowW) — 찍는 빌드의 제목을 넘긴다. 창은 떠 있는데("frames presented") 그
+    # 제목으로 찾지 못했으면 제목이 어긋난 것이다: 그림이 조용히 빠지지 않게 실패로 센다(찾았는데 찍기만 안 된
+    # 것은 러너 사정이라 넘어간다).
+    Windows)
+      powershell -NoProfile -ExecutionPolicy Bypass -File "$(dirname "$0")/shot-window.ps1" -Title "$TITLE" -Out "window-$NAME-windows.png" | tee "shot-$NAME.log"
+      grep -q ": not found" "shot-$NAME.log" && SHOT_LOST=1 ;;
   esac
   ls -l "window-$NAME"-*.png 2>/dev/null || echo "no screenshot on this runner"
   # 찍는 동안 창이 떠 있었는지 적는다(닫힌 뒤에 찍은 그림은 증거가 아니다).
@@ -52,6 +63,10 @@ rm -f "$HOME_DIR/ui-hold-done"
 cat "$LOG"
 echo "window '$NAME' exit code: $CODE"
 [ "$CODE" = 0 ] || exit 1
+if [ "$SHOT_LOST" = 1 ]; then
+  echo "the window was open but no window titled '$TITLE' was found for the screenshot"
+  exit 1
+fi
 # 트레이 아이콘이 있는 OS에서는 OS가 아이콘을 받아들였는지도 본다(창 프로그램이 스스로 적은 줄 — Windows = 셸이
 # 등록을 받음 · macOS = 메뉴 막대 항목이 만들어짐). 눈에 보이는지는 그림에서 사람이 본다. Linux에는 아이콘이 없다.
 case "$OS" in

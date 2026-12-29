@@ -234,6 +234,17 @@ fn theme_for(mode: ThemeMode, os: Option<winit::window::Theme>) -> Theme {
     }
 }
 
+/// 복사하지 못했을 때의 줄. 복사 도구가 없어서면(Linux에 `wl-copy` · `xclip` · `xsel`이 하나도 없을 때)
+/// 전체 ID를 볼 다른 길을 덧붙인다.
+fn copy_failure(e: &std::io::Error) -> String {
+    let why = tf(Text::CopyFailed, &[&e.to_string()]);
+    if e.kind() == std::io::ErrorKind::NotFound {
+        format!("{why} {}", crate::i18n::t(Text::CopyNoTool))
+    } else {
+        why
+    }
+}
+
 /// 시킨 일의 결과를 한 줄로.
 fn notice(label: &str, result: Result<String, String>) -> Row {
     match result {
@@ -677,7 +688,6 @@ impl App {
         }
     }
 
-    /// 상태가 바뀌었으면 트레이의 그림 · 글을 맞춘다(같으면 OS를 부르지 않는다).
     /// 앱 아이콘을 지금 상태의 그림으로 — 트레이가 없는 곳(Linux · `--no-tray`)에서도 상태가 아이콘에 보인다.
     /// Windows = 제목 막대(32)와 작업 표시줄(64) · Linux X11 = 창 아이콘(Wayland는 `.desktop`의 몫이라 바뀌지
     /// 않는다) · macOS = Dock(`nexa-tray`가 한다 — 묶음 없이 띄운 실행 파일도 제 그림을 갖는다).
@@ -711,6 +721,7 @@ impl App {
         self.icon_shown = Some(small);
     }
 
+    /// 상태가 바뀌었으면 앱 아이콘과 트레이의 그림 · 글을 맞춘다(같으면 OS를 부르지 않는다).
     fn sync_tray(&mut self) {
         self.sync_icon();
         let Some(tray) = &self.tray else { return };
@@ -767,6 +778,8 @@ impl App {
             }
         }
         self.veiled = true;
+        // 숨은 창은 그리지 않는다 — 떠 있던 알림을 거둬 숨은 채 깨어나지 않게 한다.
+        self.controls.hush();
     }
 
     /// 숨겼던 창을 다시 그릴 수 있게 한다(보이게 하는 것은 부르는 쪽). 숨겨서 뜬 창은 여기서 처음 면을 잡는다 —
@@ -862,12 +875,15 @@ impl App {
         }
         if let Some(copy) = self.controls.take_copy() {
             // 클립보드에 실제로 올라간 뒤에만 체크와 알림을 보인다 — 실패는 결과 줄에 까닭을 적는다.
+            // 한계: 복사는 화면 스레드에서 OS의 도구를 띄우고 끝나기를 기다린다(짧지만 그동안 창이 멈춘다 —
+            // 일꾼 스레드로 옮기는 것은 아직 하지 않았다).
             match nlink_plat::clipboard::set_text(&copy.text) {
                 Ok(()) => self.controls.copied(copy.row, copy.whole, Instant::now()),
                 Err(e) => {
-                    self.notice =
-                        Some(Row::new(Tone::Bad, tf(Text::CopyFailed, &[&e.to_string()])));
+                    self.notice = Some(Row::new(Tone::Bad, copy_failure(&e)));
                     self.conf_noticed = false;
+                    // 결과는 맨 위 줄이다 — 굴려 둔 채면 보이지 않으니 처음으로 돌아간다(`Msg::Done`과 같다).
+                    self.scroll = view::Scroll::default();
                     self.rows = compose(&self.model, self.notice.as_ref());
                     self.controls.sync(&self.rows, Instant::now());
                 }
@@ -1218,6 +1234,15 @@ mod tests {
     }
 
     /// 설정 화면의 답: 읽기만 한 답은 적혀 있던 글을 건드리지 않고, 켜고 끈 답은 결과를 적는다(실패가 이긴다).
+    #[test]
+    fn a_failed_copy_points_at_the_command_line_only_when_no_tool_was_found() {
+        use std::io::{Error, ErrorKind};
+        let none = copy_failure(&Error::new(ErrorKind::NotFound, "no clipboard tool"));
+        assert!(none.contains("no clipboard tool") && none.contains("nexa-link id"));
+        let other = copy_failure(&Error::other("the tool failed"));
+        assert!(other.contains("the tool failed") && !other.contains("nexa-link id"));
+    }
+
     #[test]
     fn a_pane_answer_writes_notes_only_when_something_was_switched() {
         let answer = |logins, relay| PaneAnswer {

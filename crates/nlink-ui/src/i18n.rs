@@ -111,6 +111,7 @@ catalog! {
     CopiedAlias => "Copied the alias: {}", "별칭을 복사했습니다: {}";
     CopiedFull => "Copied the full ID", "전체 ID를 복사했습니다";
     CopyFailed => "could not copy: {}", "복사하지 못했습니다: {}";
+    CopyNoTool => "(`nexa-link id` prints the full ID)", "(`nexa-link id`가 전체 ID를 보여 줍니다)";
     Version => "version  {}", "버전  {}";
     Relays => "Relays ({})", "릴레이 ({})";
     NoRelay => "none set (peers need this device's address)", "설정 없음(상대가 이 기기의 주소를 알아야 합니다)";
