@@ -94,13 +94,23 @@ fn pane_notes(answer: &PaneAnswer) -> Option<(Option<String>, Option<String>)> {
     Some((problem, remark))
 }
 
-/// 설정 화면의 일꾼 스레드를 띄운다. 보내는 쪽(창)이 사라지면 끝난다.
+/// 끝낼 때 일꾼이 맡은 일을 마치기를 기다리는 상한 — 스위치를 누른 직후 창을 끝내도 그 변경이 버려지지 않게.
+const PANE_DRAIN: Duration = Duration::from_secs(3);
+
+/// 설정 화면의 일꾼 스레드를 띄운다. 보내는 쪽(창)이 사라지면 줄에 남은 일까지 하고 끝나며, 끝났다고 알린다
+/// (돌려주는 둘째 것 — 창이 끝날 때 잠깐 기다린다).
 fn pane_worker(
     home: PathBuf,
     proxy: EventLoopProxy<Msg>,
-) -> std::sync::mpsc::Sender<(u64, PaneJob)> {
+) -> (
+    std::sync::mpsc::Sender<(u64, PaneJob)>,
+    std::sync::mpsc::Receiver<()>,
+) {
     let (tx, rx) = std::sync::mpsc::channel::<(u64, PaneJob)>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
+        // 창이 닫힌 뒤에는 답을 받을 곳이 없다 — 그래도 맡은 일(켜고 끄기)은 끝까지 하고, 읽기는 건너뛴다.
+        let mut listening = true;
         for (seq, job) in rx {
             let (mut logins, mut relay) = (Vec::new(), None);
             match job {
@@ -113,6 +123,9 @@ fn pane_worker(
                 }
                 PaneJob::Relay(on) => relay = Some(crate::set_public_relay(&home, on)),
             }
+            if !listening {
+                continue;
+            }
             let values = PaneValues {
                 logins: crate::logins(),
                 service: nlink_plat::service::state(nlink_plat::platform::OS_KIND).ok(),
@@ -123,12 +136,11 @@ fn pane_worker(
                 logins,
                 relay,
             };
-            if proxy.send_event(Msg::Pane(seq, answer)).is_err() {
-                return;
-            }
+            listening = proxy.send_event(Msg::Pane(seq, answer)).is_ok();
         }
+        let _ = done_tx.send(());
     });
-    tx
+    (tx, done_rx)
 }
 
 /// 창을 닫으라고 했을 때 할 일 — 트레이 아이콘이 있으면 숨기기만 한다(아이콘으로 다시 연다 · 끝내기는 메뉴에).
@@ -228,7 +240,7 @@ struct App {
     start_height: Option<u32>,
     /// 설정 화면의 일꾼에게 일을 보내는 곳 · 마지막으로 보낸 차례 · 마지막으로 받은 값(화면을 다시 만들 때
     /// OS에 또 묻지 않고 이것을 올린다).
-    pane_tx: std::sync::mpsc::Sender<(u64, PaneJob)>,
+    pane_tx: Option<std::sync::mpsc::Sender<(u64, PaneJob)>>,
     pane_seq: u64,
     pane_values: Option<PaneValues>,
     /// 설정 화면을 연 채 띄운 시험(`--settings`)인가 — 그러면 일꾼의 첫 답이 온 뒤에 그린 것만 센다.
@@ -678,7 +690,9 @@ impl App {
     fn ask_pane(&mut self, job: PaneJob) {
         self.pane_seq += 1;
         // 일꾼이 사라졌으면(있을 수 없다 — 창과 함께 산다) 스위치는 다음에 열 때 맞춰진다.
-        let _ = self.pane_tx.send((self.pane_seq, job));
+        if let Some(tx) = &self.pane_tx {
+            let _ = tx.send((self.pane_seq, job));
+        }
     }
 
     /// 마지막으로 받은 값을 설정 화면에 올린다(로그인 항목 · 시스템 서비스 · 공용 릴레이). 받은 적이 없으면
@@ -883,6 +897,7 @@ pub(crate) fn run(
     // 설정 파일에서 쓰지 못한 것이 있으면 첫 줄에 알린다(값이 틀렸다 · 읽지 못했다 — 기본값으로 떴다).
     let notice = conf_notice(&prefs.problems);
     let conf_noticed = notice.is_some();
+    let (pane_tx, pane_done) = pane_worker(home.clone(), el.create_proxy());
     let mut app = App {
         window: None,
         surface: None,
@@ -905,7 +920,7 @@ pub(crate) fn run(
         pane_asked: 0,
         pane_fit: None,
         start_height: trial.height,
-        pane_tx: pane_worker(home.clone(), el.create_proxy()),
+        pane_tx: Some(pane_tx),
         pane_seq: 0,
         pane_values: None,
         await_pane: trial.settings,
@@ -925,14 +940,20 @@ pub(crate) fn run(
         tray_shown: None,
     };
     // 뜰 때 한 번 미리 읽어 둔다(뒤에서) — 설정 화면을 처음 열 때 스위치가 기본값으로 잠깐 보이지 않게.
-    // 열 때마다 다시 묻는다(`input`).
-    app.ask_pane(PaneJob::Read);
+    // 열 때마다 다시 묻는다(`input`). 로그인 때 숨겨서 뜨는 창은 건너뛴다 — 보지도 않을 것을 읽으려고
+    // 로그인 직후에 자식 프로세스 여럿을 띄우지 않는다(열 때 읽는다).
+    if !start_hidden || trial.settings {
+        app.ask_pane(PaneJob::Read);
+    }
     refresher(home, el.create_proxy(), epoch);
     let ran = el.run_app(&mut app);
     // 끝내기 전에 아이콘을 지운다(안 지우면 Windows 알림 영역에 죽은 아이콘이 남는다).
     if let Some(tray) = app.tray.take() {
         tray.remove();
     }
+    // 일꾼이 맡은 일(막 누른 스위치)을 마치기를 잠깐 기다린다 — 보내는 쪽을 놓으면 줄을 비우고 끝난다.
+    app.pane_tx = None;
+    let _ = pane_done.recv_timeout(PANE_DRAIN);
     ran.map_err(|e| format!("the window system stopped: {e}"))?;
     app.error.map_or(Ok(()), Err)
 }
