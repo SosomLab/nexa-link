@@ -212,11 +212,11 @@ fn load(home: &Path) -> model::Model {
 }
 
 /// 버튼이 시킨 일을 한다 — 띄우기는 프로그램을 띄우고, 나머지는 제어 통로로 보낸다.
-fn act(home: &Path, action: &model::Action) -> Result<String, String> {
+fn act(home: &Path, action: &model::Action, who: Option<&str>) -> Result<String, String> {
     if *action == model::Action::Start {
         return start_agent(home);
     }
-    action.perform(|request| platform::control_ask(home, request))
+    action.perform_as(who, |request| platform::control_ask(home, request))
 }
 
 /// 기기 공용 에이전트(`--system`)를 보는 중인가 — 그것은 OS의 서비스라 창이 띄우지 않는다.
@@ -532,13 +532,15 @@ pub(crate) fn set_login(
 
 /// 덤프의 `nth`번째 버튼이 하는 일을 한다(창 없이 — 확인 단계도 없다).
 fn press(home: &Path, nth: usize) -> Result<String, String> {
-    let action = load(home)
+    let model = load(home);
+    let action = model
         .rows()
         .into_iter()
         .filter_map(|row| row.action)
         .nth(nth - 1)
         .ok_or_else(|| format!("there is no button {nth} (see --dump)"))?;
-    act(home, &action).map(|what| format!("{}: {what}", action.label()))
+    let who = action.who(&model.names);
+    act(home, &action, who.as_deref()).map(|what| format!("{}: {what}", action.label()))
 }
 
 fn main() -> ExitCode {

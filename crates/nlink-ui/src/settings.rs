@@ -83,7 +83,8 @@ pub(crate) struct Os {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Sys {
     pub(crate) lang: Lang,
-    pub(crate) dark: bool,
+    /// OS가 어두운가 — 모르면(테마를 직접 정한 채 떠서 OS 값을 본 적이 없으면) `None`이고 괄호를 뺀다.
+    pub(crate) dark: Option<bool>,
 }
 
 /// 설정 창에서 일어난 일.
@@ -169,7 +170,10 @@ fn choice_label(entry: &Entry, code: &str, sys: Sys) -> String {
         (Kind::Lang(_), "system") => tf(Msg::SystemChoice, &[&lang_name(sys.lang)]),
         (Kind::Lang(_), "ko") => lang_name(Lang::Ko).to_owned(),
         (Kind::Lang(_), _) => lang_name(Lang::En).to_owned(),
-        (_, "system") => tf(Msg::SystemChoice, &[&theme_name(sys.dark)]),
+        (_, "system") => match sys.dark {
+            Some(dark) => tf(Msg::SystemChoice, &[&theme_name(dark)]),
+            None => t(Msg::SystemPlain).to_owned(),
+        },
         (_, "dark") => theme_name(true).to_owned(),
         (_, "light") => theme_name(false).to_owned(),
         (_, other) => other.to_owned(),
@@ -397,6 +401,8 @@ impl SettingsView {
         else {
             return;
         };
+        // 앞서 복사하지 못했다는 글이 남아 있으면 지운다.
+        card.problem = None;
         card.copy.press(now);
         self.flash_at = card.copy.rect();
         let (hold, fade) = self.flash_ms;
@@ -643,6 +649,7 @@ impl SettingsView {
                         if entry.id == Id::Relay {
                             out.relay = Some(RelayPick::of(&value));
                             card.note = None;
+                            card.problem = None;
                         } else {
                             picked = Some(value);
                         }
@@ -1008,7 +1015,7 @@ mod tests {
 
     const SYS: Sys = Sys {
         lang: Lang::En,
-        dark: false,
+        dark: Some(false),
     };
 
     fn view() -> SettingsView {
@@ -1122,7 +1129,7 @@ mod tests {
             &Prefs::default(),
             Sys {
                 lang: Lang::Ko,
-                dark: true,
+                dark: Some(true),
             },
         );
         let dc = draw(&mut other);

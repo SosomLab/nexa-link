@@ -112,17 +112,38 @@ impl Action {
     /// 되지 않은 것과 알 수 없는 것을 가른다: 통로가 없거나 에이전트가 거절했으면 "되지 않았다", 요청이 닿은
     /// 뒤일 수 있는 실패(시간 초과 · 끊긴 답 · 읽지 못한 답)는 "확인하지 못했다"로 적는다 — 이미 거둬졌을 수 있는
     /// 것을 "거두지 않았다"고 말하지 않는다.
+    #[cfg(test)]
     pub(crate) fn perform(
         &self,
         ask: impl Fn(&str) -> std::io::Result<String>,
     ) -> Result<String, String> {
-        self.perform_with(ask, launch)
+        self.perform_with(None, ask, launch)
+    }
+
+    /// `perform`과 같되 결과 줄에 적을 기기 이름을 받는다(`who` — 목록에 보이는 그대로).
+    pub(crate) fn perform_as(
+        &self,
+        who: Option<&str>,
+        ask: impl Fn(&str) -> std::io::Result<String>,
+    ) -> Result<String, String> {
+        self.perform_with(who, ask, launch)
+    }
+
+    /// 결과 줄에 적을 기기 — 붙인 이름, 없으면 ID 앞 8글자(기기가 없는 동작은 `None`).
+    pub(crate) fn who(&self, names: &Aliases) -> Option<String> {
+        match self {
+            Self::Revoke { peer, .. } | Self::Link { peer, .. } | Self::Unlink { peer, .. } => {
+                Some(peer_label(names, peer))
+            }
+            Self::Start | Self::Stop | Self::Open { .. } => None,
+        }
     }
 
     /// `perform`의 몸통 — 원격 프로그램을 띄우는 일(`launch`)을 밖에서 받는다. 시험은 가짜를 넣는다:
     /// 시험이 이 PC에 실제 프로그램(원격 데스크톱 · 화면 공유)을 띄우는 일이 없게.
     fn perform_with(
         &self,
+        who: Option<&str>,
         ask: impl Fn(&str) -> std::io::Result<String>,
         launch: impl Fn(Service, std::net::SocketAddr) -> Result<(), String>,
     ) -> Result<String, String> {
@@ -172,7 +193,7 @@ impl Action {
                     .map_err(failed)
             }
             Self::Revoke { peer, .. } => {
-                let who = peer.short();
+                let who = who.map_or_else(|| short_id(&peer.to_string()).to_owned(), str::to_owned);
                 let mut names: Vec<String> = Vec::new();
                 let mut whole_peer = false;
                 for request in self.requests() {
@@ -197,7 +218,7 @@ impl Action {
                 })
             }
             Self::Link { peer, service } | Self::Unlink { peer, service } => {
-                let who = peer.short();
+                let who = who.map_or_else(|| short_id(&peer.to_string()).to_owned(), str::to_owned);
                 let reply = send(&self.requests()[0])?;
                 let links = control::parse_links(&reply).map_err(failed)?;
                 Ok(match (self, links.first()) {
@@ -949,6 +970,7 @@ mod tests {
         };
         let asked = std::cell::Cell::new(None);
         let opened = open.perform_with(
+            None,
             |_| live(),
             |service, local| {
                 asked.set(Some((service, local)));
@@ -965,7 +987,7 @@ mod tests {
         );
         // 띄우지 못한 까닭은 그대로 보인다. 시험 빌드의 `perform`은 살아 있는 연결에도 아무것도 띄우지 않는다.
         assert_eq!(
-            open.perform_with(|_| live(), |_, _| Err("no such program".to_owned())),
+            open.perform_with(None, |_| live(), |_, _| Err("no such program".to_owned())),
             Err("not opened: no such program".to_owned())
         );
         assert_eq!(
@@ -998,7 +1020,7 @@ mod tests {
             said,
             Ok(format!(
                 "vnc of {} is at 127.0.0.1:15900 on this PC (connecting)",
-                peer.short()
+                short_id(&peer.to_string())
             ))
         );
         let said = unlink.perform(|request| {
@@ -1009,7 +1031,7 @@ mod tests {
             said,
             Ok(format!(
                 "nothing to disconnect for {} (it was already gone)",
-                peer.short()
+                short_id(&peer.to_string())
             ))
         );
         // 에이전트가 거절하면(포트 사용 중 등) 그 까닭이 그대로 나온다.
@@ -1136,7 +1158,7 @@ mod tests {
             Action::Stop.perform(answer(control::encode_ack())),
             Ok("the agent is stopping".to_owned())
         );
-        let who = peer.short();
+        let who = short_id(&peer.to_string()).to_owned();
         for (changes, want) in [
             (
                 Changes {
@@ -1255,7 +1277,11 @@ mod tests {
         };
         assert_eq!(
             action.perform(agent),
-            Ok(format!("revoked {} for {}", names.join(","), peer.short()))
+            Ok(format!(
+                "revoked {} for {}",
+                names.join(","),
+                short_id(&peer.to_string())
+            ))
         );
         let sizes: Vec<usize> = asked
             .borrow()
@@ -1316,5 +1342,26 @@ mod tests {
         assert_eq!(capped("short".to_owned()), "short");
         let wide = "한".repeat(MAX_LINE_CHARS + 1);
         assert!(capped(wide).ends_with("한..."));
+    }
+
+    #[test]
+    fn the_result_line_names_the_device_as_the_list_does() {
+        let peer: PeerId = PeerId::from_bytes([7; 32]);
+        let revoke = Action::Revoke {
+            peer,
+            services: vec![Service::Rdp],
+        };
+        // 이름이 없으면 ID 앞 8글자, 있으면 그 이름 — 기기가 없는 동작은 적을 것이 없다.
+        assert_eq!(
+            revoke.who(&Aliases::new()),
+            Some(short_id(&peer.to_string()).to_owned())
+        );
+        assert_eq!(Action::Stop.who(&Aliases::new()), None);
+        let said = revoke.perform_with(
+            Some("office"),
+            |_| Ok(Changes::default().encode()),
+            |_, _| Ok(()),
+        );
+        assert!(said.is_ok_and(|line| line.contains("office")));
     }
 }

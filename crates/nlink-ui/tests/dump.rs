@@ -116,7 +116,7 @@ fn the_dump_follows_the_real_agent_through_the_control_channel() {
         running.contains(&format!("  ssh  {short}  [2 Revoke]\n")),
         "{running}"
     );
-    let short: String = id.chars().take(10).collect();
+    // 결과 줄의 기기도 목록과 같다 — ID 앞 8글자.
     assert_eq!(
         press(&home_text, "2"),
         format!("Revoke: revoked ssh for {short}\n")

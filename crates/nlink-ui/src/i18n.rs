@@ -161,6 +161,7 @@ catalog! {
     LanguageDesc => "Language of this window", "이 창의 언어";
     ThemeDesc => "Follow the system or pick one", "시스템을 따르거나 하나를 고릅니다";
     SystemChoice => "System ({})", "시스템 ({})";
+    SystemPlain => "System", "시스템";
     LangEnglish => "English", "English";
     LangKorean => "Korean", "한국어";
     DockIcon => "Show Dock icon", "Dock 아이콘 표시";

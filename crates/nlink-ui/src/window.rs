@@ -271,6 +271,8 @@ struct App {
     theme: Theme,
     /// 설정의 테마 고르기(`ui.theme`) — `System`이면 OS가 바뀔 때 따라 바꾼다.
     theme_mode: ThemeMode,
+    /// OS의 밝게/어둡게 — 창이 OS를 따르는 동안에만 알 수 있다(테마를 정한 창은 정한 값을 돌려준다).
+    os_dark: Option<bool>,
     /// 창의 설정과 그것을 저장할 자리(없으면 저장하지 못한다) · 설정 화면.
     prefs: crate::prefs::Prefs,
     prefs_at: Option<PathBuf>,
@@ -379,6 +381,7 @@ impl ApplicationHandler<Msg> for App {
             Err(why) => return self.fail(el, why),
         };
         self.theme = theme_for(self.theme_mode, win.theme());
+        self.note_os_theme(win.theme());
         let win = Rc::new(win);
         #[allow(clippy::cast_possible_truncation)]
         {
@@ -637,6 +640,7 @@ impl ApplicationHandler<Msg> for App {
             // 크기가 바뀌면 버퍼가 새로 잡힌다 — OS가 다시 그리라고 하지 않는 곳에서도 그린다.
             WindowEvent::ThemeChanged(os) => {
                 self.theme = theme_for(self.theme_mode, Some(os));
+                self.note_os_theme(Some(os));
                 self.settings.rebuild(&self.prefs, self.sys());
                 self.request_redraw();
                 self.redraw_settings();
@@ -759,6 +763,8 @@ impl App {
                     w.focus_window();
                     w.request_redraw();
                 }
+                // Windows는 창을 다시 보일 때 확장 스타일을 새로 써서 투명도가 빠진다 — 보인 뒤 다시 건다.
+                self.apply_alpha();
             }
             Item(crate::tray::QUIT) => el.exit(),
             Item(_) => {}
@@ -815,6 +821,8 @@ impl App {
             w.set_visible(true);
             w.request_redraw();
         }
+        // Windows는 창을 다시 보일 때 확장 스타일을 새로 써서 투명도가 빠진다 — 보인 뒤 다시 건다.
+        self.apply_alpha();
         // 숨겨서 뜬 창은 미리 읽지 않았다 — 처음 보일 때 읽어 둔다(설정 화면의 스위치가 꺼짐으로 잠깐 보이지 않게).
         if self.pane_values.is_none() && self.pane_seq == 0 {
             self.ask_pane(PaneJob::Read);
@@ -945,6 +953,7 @@ impl App {
             w.theme()
         });
         self.theme = theme_for(self.theme_mode, os);
+        self.note_os_theme(os);
         if let Some(set) = &self.set_win {
             set.window.set_theme(match self.theme_mode {
                 ThemeMode::System => None,
@@ -996,8 +1005,10 @@ impl App {
     fn start(&self, action: Action) {
         let (home, proxy) = (self.home.clone(), self.proxy.clone());
         let epoch = Epoch::clone(&self.epoch);
+        // 결과 줄의 기기도 목록과 같게 — 붙인 이름, 없으면 ID 앞 8글자.
+        let who = action.who(&self.model.names);
         std::thread::spawn(move || {
-            let result = crate::act(&home, &action);
+            let result = crate::act(&home, &action, who.as_deref());
             // 일이 끝났다 — 이보다 먼저 묻기 시작한 답은 이제 옛 모습이다.
             let asked = epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             let _ = proxy.send_event(Msg::Done(action.label(), result));
@@ -1088,17 +1099,20 @@ impl App {
 
     /// OS의 지금 모습(고를 것의 괄호에 적는다) — 언어와 밝게/어둡게.
     fn sys(&self) -> Sys {
-        let os_dark = self
-            .window
-            .as_ref()
-            .and_then(|w| w.theme())
-            .is_some_and(|t| t == winit::window::Theme::Dark);
         Sys {
             lang: crate::i18n::resolve(
                 crate::prefs::LangMode::System,
                 nexa_sys::locale::ui_language().as_deref(),
             ),
-            dark: os_dark,
+            dark: self.os_dark,
+        }
+    }
+
+    /// 창이 돌려준 테마를 OS의 값으로 적어 둔다 — OS를 따르는 동안에만(테마를 정한 창은 OS가 아니라
+    /// 정한 값을 돌려준다 · 그때는 마지막으로 본 OS 값을 그대로 둔다).
+    fn note_os_theme(&mut self, seen: Option<winit::window::Theme>) {
+        if self.theme_mode == ThemeMode::System {
+            self.os_dark = seen.map(|t| t == winit::window::Theme::Dark);
         }
     }
 
@@ -1314,6 +1328,12 @@ impl App {
             shift,
             primary,
         };
+        // 한글 자판에서는 ⌘C가 "ㅊ"으로 온다 — 글자가 ASCII가 아니면 물리 키로 읽는다(형제 nexa-sql의 input.rs).
+        if primary {
+            if let Some(letter) = shortcut_letter(&event.logical_key, event.physical_key) {
+                return self.settings_shortcut(letter, shift);
+            }
+        }
         let ev = match &event.logical_key {
             // 누르고 있어 되풀이되는 Esc는 받지 않는다(물리고 이어서 창까지 닫지 않게).
             Key::Named(NamedKey::Escape) => {
@@ -1323,9 +1343,8 @@ impl App {
                 self.redraw_settings();
                 return;
             }
-            Key::Character(c) if primary => {
-                return self.settings_shortcut(c.to_lowercase().as_str(), shift);
-            }
+            // 단축키가 아닌 ⌘/Ctrl 조합은 글 상자에 글자로 넣지 않는다.
+            Key::Character(_) if primary => return,
             Key::Named(named) => match text_key(*named) {
                 Some(TextKey::Key(k)) => key(k),
                 Some(TextKey::Char(c)) => InputEvent::Char { c, now_ms },
@@ -1348,11 +1367,11 @@ impl App {
     }
 
     /// ⌘ / Ctrl과 함께 누른 글자 — 복사 · 잘라내기 · 붙여넣기 · 모두 고르기 · 되돌리기 · 창 닫기(W).
-    fn settings_shortcut(&mut self, letter: &str, shift: bool) {
+    fn settings_shortcut(&mut self, letter: char, shift: bool) {
         let mut inv = Invalidations::default();
         let out = match letter {
-            "w" => return self.close_settings(),
-            "c" => {
+            'w' => return self.close_settings(),
+            'c' => {
                 if let Some(text) = self
                     .settings
                     .input_target()
@@ -1363,18 +1382,22 @@ impl App {
                 }
                 return;
             }
-            "x" => {
-                let cut = self
-                    .settings
-                    .input_target()
-                    .and_then(|t| t.cut_selection(&mut inv));
-                if let Some(text) = cut {
-                    let _ = nlink_plat::clipboard::set_text(&text);
+            'x' => {
+                // 먼저 클립보드에 올리고, 올라갔을 때만 잘라 낸다 — 올리지 못하면 글이 사라지지 않게.
+                let Some(target) = self.settings.input_target() else {
+                    return;
+                };
+                let Some(text) = target.copy_selection() else {
+                    return;
+                };
+                if nlink_plat::clipboard::set_text(&text).is_err() {
+                    return;
                 }
+                let _ = target.cut_selection(&mut inv);
                 self.settings
                     .on_event(&InputEvent::MouseMove { x: -1, y: -1 })
             }
-            "v" => {
+            'v' => {
                 // 사용자가 붙여넣기를 눌렀을 때만 클립보드를 읽는다.
                 let Ok(text) = nlink_plat::clipboard::get_text() else {
                     return;
@@ -1385,9 +1408,9 @@ impl App {
                 self.settings
                     .on_event(&InputEvent::MouseMove { x: -1, y: -1 })
             }
-            "a" => self.settings.on_event(&InputEvent::SelectAll),
-            "z" if shift => self.settings.on_event(&InputEvent::Redo),
-            "z" => self.settings.on_event(&InputEvent::Undo),
+            'a' => self.settings.on_event(&InputEvent::SelectAll),
+            'z' if shift => self.settings.on_event(&InputEvent::Redo),
+            'z' => self.settings.on_event(&InputEvent::Undo),
             _ => return,
         };
         self.on_settings(out);
@@ -1581,6 +1604,7 @@ pub(crate) fn run(
         // 창이 뜨기 전에는 OS의 밝게/어둡게를 모른다 — 뜨면 맞춘다(`resumed`).
         theme: theme_for(prefs.theme, None),
         theme_mode: prefs.theme,
+        os_dark: None,
         scale: 1.0,
         home: home.clone(),
         proxy: el.create_proxy(),
@@ -1602,7 +1626,7 @@ pub(crate) fn run(
                     crate::prefs::LangMode::System,
                     nexa_sys::locale::ui_language().as_deref(),
                 ),
-                dark: false,
+                dark: Some(false),
             },
         ),
         settings_btn: Button::new(crate::i18n::t(Text::Settings)),
@@ -1665,8 +1689,53 @@ fn guard_taskbar(win: &Window) -> bool {
     }
 }
 
+/// ⌘ / Ctrl과 함께 누른 글자 — 논리 키가 ASCII 알파벳이면 그것, 아니면 물리 키(한글 자판에서는 논리 키가
+/// "ㅊ" 같은 자모로 온다 · 형제 nexa-sql `input.rs`의 `shortcut_letter_of`와 같은 판정).
+fn shortcut_letter(logical: &Key, physical: winit::keyboard::PhysicalKey) -> Option<char> {
+    use winit::keyboard::{KeyCode, PhysicalKey};
+    if let Key::Character(text) = logical {
+        if let Some(c) = text.chars().next().filter(char::is_ascii_alphabetic) {
+            return Some(c.to_ascii_lowercase());
+        }
+    }
+    let PhysicalKey::Code(code) = physical else {
+        return None;
+    };
+    // 설정 창이 쓰는 글자만.
+    Some(match code {
+        KeyCode::KeyA => 'a',
+        KeyCode::KeyC => 'c',
+        KeyCode::KeyV => 'v',
+        KeyCode::KeyW => 'w',
+        KeyCode::KeyX => 'x',
+        KeyCode::KeyZ => 'z',
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_shortcut_is_read_from_the_physical_key_when_the_layout_gives_no_ascii_letter() {
+        use winit::keyboard::{KeyCode, PhysicalKey};
+        let code = |c| PhysicalKey::Code(c);
+        // 영문 자판: 논리 키 그대로(대문자도).
+        assert_eq!(
+            shortcut_letter(&Key::Character("V".into()), code(KeyCode::KeyV)),
+            Some('v')
+        );
+        // 한글 자판: ⌘C가 "ㅊ"으로 온다 — 물리 키로 읽는다.
+        assert_eq!(
+            shortcut_letter(&Key::Character("ㅊ".into()), code(KeyCode::KeyC)),
+            Some('c')
+        );
+        // 설정 창이 쓰지 않는 글자는 단축키가 아니다.
+        assert_eq!(
+            shortcut_letter(&Key::Character("ㅂ".into()), code(KeyCode::KeyQ)),
+            None
+        );
+    }
+
     use super::*;
 
     /// 창을 만드는 자리는 하나(`open_window` — 주 창과 설정 창이 함께 쓴다)이고 그 뒤에 작업 표시줄 우회를 단다 —
