@@ -294,6 +294,10 @@ struct App {
     loaded: bool,
     /// 다 그린 뒤 끝내기 전에 창을 띄워 둘 시간(`--hold-secs` · 시험용 — 그동안 화면을 찍는다).
     hold: Duration,
+    /// 다 그린 뒤 창을 숨긴다(`--then-hide` · 시험용).
+    then_hide: bool,
+    /// 창이 숨어 있다 — 그릴 면을 놓았고, 다시 보일 때까지 그리지 않는다.
+    veiled: bool,
     /// 띄워 두기가 끝나는 때(다 그린 뒤에 정해진다).
     hold_until: Option<Instant>,
     /// 창을 띄우거나 그릴 면을 얻지 못한 까닭 — 있으면 `run`이 실패로 끝난다(빈 창 · 종료 코드 0으로 남지 않게).
@@ -322,6 +326,8 @@ impl ApplicationHandler<Msg> for App {
         if self.window.is_some() {
             return;
         }
+        // 로그인할 때 띄운 창(`--hidden`)은 트레이 아이콘만 보인다 — 아이콘을 쓰지 않으면 그대로 연다.
+        let win_starts_hidden = self.start_hidden && self.want_tray && self.frames_left.is_none();
         let attrs = Window::default_attributes()
             .with_title(view::TITLE)
             .with_inner_size(winit::dpi::LogicalSize::new(
@@ -329,7 +335,7 @@ impl ApplicationHandler<Msg> for App {
                 self.start_height.map_or(560.0, f64::from),
             ))
             // 로그인할 때 띄운 창(`--hidden`)은 트레이 아이콘만 보인다 — 아이콘을 쓰지 않으면 그대로 연다.
-            .with_visible(!(self.start_hidden && self.want_tray && self.frames_left.is_none()))
+            .with_visible(!win_starts_hidden)
             // 밝게/어둡게를 골랐으면 제목 막대도 그렇게(`None` = OS를 따른다).
             .with_theme(match self.theme_mode {
                 ThemeMode::System => None,
@@ -363,12 +369,15 @@ impl ApplicationHandler<Msg> for App {
             Ok(ctx) => ctx,
             Err(e) => return self.fail(el, format!("cannot draw into the window: {e}")),
         };
-        match softbuffer::Surface::new(&ctx, win.clone()) {
-            Ok(s) => self.surface = Some(s),
-            Err(e) => return self.fail(el, format!("cannot draw into the window: {e}")),
-        }
         self.ctx = Some(ctx);
         self.window = Some(win);
+        // 숨긴 채 뜨는 창은 그릴 면을 잡지 않는다(처음 보일 때 잡는다 — `unveil`).
+        self.veiled = win_starts_hidden;
+        if !self.veiled {
+            if let Err(why) = self.take_surface() {
+                return self.fail(el, why);
+            }
+        }
         self.request_redraw();
         self.start_tray();
         // 숨긴 채 떴는데 아이콘을 올리지 못했으면 연다(다시 열 길이 없는 창이 남지 않게).
@@ -585,6 +594,10 @@ impl ApplicationHandler<Msg> for App {
                             // — 끝은 `about_to_wait`가 본다.
                             eprintln!("frames presented");
                             self.hold_until = Some(Instant::now() + self.hold);
+                            if self.then_hide {
+                                self.veil();
+                                eprintln!("window hidden");
+                            }
                         } else {
                             self.request_redraw();
                         }
@@ -657,6 +670,7 @@ impl App {
         use nexa_tray::TrayEvent::{Activate, Item};
         match ev {
             Activate | Item(crate::tray::OPEN) => {
+                self.unveil();
                 if let Some(w) = &self.window {
                     w.set_visible(true);
                     w.set_minimized(false);
@@ -669,7 +683,36 @@ impl App {
         }
     }
 
+    /// 그릴 면을 잡는다(창을 만든 직후 · 숨겼던 창을 다시 보일 때).
+    fn take_surface(&mut self) -> Result<(), String> {
+        let (Some(ctx), Some(win)) = (&self.ctx, &self.window) else {
+            return Err("there is no window to draw into".to_owned());
+        };
+        let surface = softbuffer::Surface::new(ctx, win.clone())
+            .map_err(|e| format!("cannot draw into the window: {e}"))?;
+        self.surface = Some(surface);
+        Ok(())
+    }
+
+    /// 창을 숨긴다 — 그릴 면(창 넓이만큼의 픽셀)을 놓는다. 숨어 있는 동안에는 트레이 아이콘만 남는다(DR-17).
+    fn veil(&mut self) {
+        if let Some(w) = &self.window {
+            w.set_visible(false);
+        }
+        self.surface = None;
+        self.veiled = true;
+    }
+
+    /// 숨겼던 창을 다시 그릴 수 있게 한다(보이게 하는 것은 부르는 쪽). 면을 못 잡으면 다음에 그릴 때 다시 해 본다.
+    fn unveil(&mut self) {
+        if self.veiled {
+            self.veiled = false;
+            let _ = self.take_surface();
+        }
+    }
+
     fn reveal(&mut self) {
+        self.unveil();
         if let Some(w) = &self.window {
             w.set_visible(true);
             w.request_redraw();
@@ -691,9 +734,7 @@ impl App {
         if close_hides(shown, self.frames_left.is_some()) {
             // 확인을 기다리던 버튼은 물린다(다시 열었을 때 한 번 누른 것이 동작하지 않게).
             self.controls.disarm();
-            if let Some(w) = &self.window {
-                w.set_visible(false);
-            }
+            self.veil();
         } else {
             el.exit();
         }
@@ -855,6 +896,13 @@ impl App {
 
     /// 한 장을 그려 창에 올린다. `Err` = 올리지 못한 까닭.
     fn paint(&mut self) -> Result<(), String> {
+        // 숨은 창은 그리지 않는다(면이 없다 — 다시 보일 때 그린다).
+        if self.veiled {
+            return Ok(());
+        }
+        if self.surface.is_none() {
+            self.take_surface()?;
+        }
         let (Some(win), Some(surface)) = (self.window.clone(), self.surface.as_mut()) else {
             return Err("there is no window to draw into".to_owned());
         };
@@ -944,6 +992,8 @@ pub(crate) struct Trial {
     pub(crate) settings: bool,
     /// 처음 창 높이(논리 px). 없으면 평소 높이.
     pub(crate) height: Option<u32>,
+    /// 다 그린 뒤 창을 숨긴 채 띄워 둔다(숨긴 창의 메모리를 잰다).
+    pub(crate) then_hide: bool,
 }
 
 /// 창을 띄우고 닫힐 때까지 돈다. `trial.frames` = 이만큼 그리고(그 뒤 `hold`만큼 띄워 둔 채) 스스로 끝낸다
@@ -1016,6 +1066,8 @@ pub(crate) fn run(
         frames_left: trial.frames,
         loaded: false,
         hold: trial.hold,
+        then_hide: trial.then_hide,
+        veiled: false,
         hold_until: None,
         error: None,
         want_tray,

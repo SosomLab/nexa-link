@@ -303,7 +303,7 @@ jobs:
             export DISPLAY=:98
             sleep 2
           fi
-          bash ../../scripts/ci/ui-mem.sh "../../target/ui/release/nexa-link-ui$EXE" "$HOME_DIR"
+          bash ../../scripts/ci/ui-mem.sh "../../target/ui/release/nexa-link-ui$EXE" "$HOME_DIR" "../../target/ui/debug/nexa-link-ui$EXE"
           [ -n "${XVFB:-}" ] && kill "$XVFB"
           exit 0
       # 시험용 옵션(확인 단계 없는 --press · --frames · --hold-secs · --settings)은 배포 빌드에 없어야 한다 — 모르는 인자로
@@ -312,7 +312,7 @@ jobs:
         run: |
           EXE=""; [ "$RUNNER_OS" = Windows ] && EXE=".exe"
           UI="../../target/ui/release/nexa-link-ui$EXE"
-          for args in "--press 1" "--frames 1" "--frames 1 --hold-secs 1" "--frames 1 --settings" "--frames 1 --settings --height 300"; do
+          for args in "--press 1" "--frames 1" "--frames 1 --hold-secs 1" "--frames 1 --settings" "--frames 1 --settings --height 300" "--frames 1 --then-hide"; do
             # shellcheck disable=SC2086
             # 이 셸은 -e로 돈다 — 기대한 코드 2에 스크립트가 끝나지 않게 받는다.
             CODE=0; "$UI" $args > /dev/null 2>&1 || CODE=$?

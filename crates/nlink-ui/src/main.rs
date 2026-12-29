@@ -69,6 +69,8 @@ struct Args {
     press: Option<usize>,
     frames: Option<u32>,
     hold_secs: u64,
+    /// 다 그린 뒤 창을 숨긴 채 띄워 둔다(`--then-hide` · 시험용 — 숨긴 창의 메모리를 잰다).
+    then_hide: bool,
     /// 설정 화면을 연 채로 띄운다(`--settings` · 시험용 — `--frames`와 함께).
     settings: bool,
     /// 처음 창 높이(`--height` · 시험용 — `--settings`와 함께).
@@ -103,6 +105,7 @@ fn parse(args: &[&str]) -> Result<Args, String> {
                 out.set = Some((key.to_owned(), value.to_owned()));
             }
             "--settings" if cfg!(debug_assertions) => out.settings = true,
+            "--then-hide" if cfg!(debug_assertions) => out.then_hide = true,
             "--height" if cfg!(debug_assertions) => {
                 let h = it.next().ok_or("--height needs a number")?;
                 out.height = Some(
@@ -162,6 +165,9 @@ fn parse(args: &[&str]) -> Result<Args, String> {
     }
     if out.hold_secs > 0 && out.frames.is_none() {
         return Err("--hold-secs needs --frames".to_owned());
+    }
+    if out.then_hide && out.frames.is_none() {
+        return Err("--then-hide needs --frames".to_owned());
     }
     if out.settings && out.frames.is_none() {
         return Err("--settings needs --frames".to_owned());
@@ -639,6 +645,7 @@ fn main() -> ExitCode {
             hold: std::time::Duration::from_secs(args.hold_secs),
             settings: args.settings,
             height: args.height,
+            then_hide: args.then_hide,
         },
         !args.no_tray,
         args.hidden,
@@ -908,6 +915,7 @@ mod tests {
                 press: None,
                 frames: None,
                 hold_secs: 0,
+                then_hide: false,
                 settings: false,
                 height: None,
                 home: Some("/x".to_owned()),
@@ -949,6 +957,11 @@ mod tests {
             Ok(true)
         );
         assert!(parse(&["--settings"]).is_err());
+        assert_eq!(
+            parse(&["--frames", "2", "--then-hide"]).map(|a| a.then_hide),
+            Ok(true)
+        );
+        assert!(parse(&["--then-hide"]).is_err());
         assert_eq!(
             parse(&["--frames", "2", "--settings", "--height", "300"]).map(|a| a.height),
             Ok(Some(300))
