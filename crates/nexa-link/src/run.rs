@@ -1377,6 +1377,32 @@ pub(crate) fn unlink(
     Ok(())
 }
 
+/// `open` — 맡긴 접속을 OS의 기본 원격 프로그램으로 연다(창의 Open 버튼과 같은 일 · DR-18). 맡긴 것이 없거나
+/// 로컬 포트가 닫혀 있는 상태(`stopped`)면 띄우지 않는다. 그 밖의 상태는 연다 — 길이 아직 열리는 중이어도
+/// 로컬 포트는 받고 있다(거절 · 없음은 원격 프로그램이 스스로 알린다).
+pub(crate) fn open(home_dir: &Path, peer: PeerId, service: Service) -> Result<(), String> {
+    let reply = ask_agent(home_dir, "open", &control::Request::Status)?;
+    let status = control::Status::parse(&reply).map_err(|e| format!("open: {e}"))?;
+    let link = status
+        .links
+        .iter()
+        .find(|l| l.peer == peer && l.service == service)
+        .ok_or_else(|| {
+            format!("open: no link for that; make one first: nexa-link link {peer} {service}")
+        })?;
+    if link.state == control::LinkState::Stopped {
+        return Err(format!(
+            "open: the link is stopped (local port {} was taken when the agent started)",
+            link.port
+        ));
+    }
+    let local = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, link.port));
+    nlink_plat::open::open(service, local, crate::platform::OS_KIND)
+        .map_err(|e| format!("open: {e}"))?;
+    println!("opened {service} {local} ({})", link.state.word());
+    Ok(())
+}
+
 /// `.rdp` 파일을 쓴다. 이미 있는 파일은 우리가 쓴 것(loopback 주소 한 줄)일 때만 덮어쓴다.
 fn write_rdp_file(path: &Path, local: std::net::SocketAddr) -> Result<(), String> {
     match std::fs::read_to_string(path) {

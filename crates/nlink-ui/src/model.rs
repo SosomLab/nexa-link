@@ -50,6 +50,8 @@ pub(crate) enum Action {
     Link { peer: PeerId, service: Service },
     /// 맡긴 연결을 거둔다(`nexa-link unlink`).
     Unlink { peer: PeerId, service: Service },
+    /// 맡긴 연결의 로컬 포트를 OS의 기본 원격 프로그램으로 연다(`nexa-link open` — 제어 통로의 요청이 아니다).
+    Open { service: Service, port: u16 },
 }
 
 /// 창이 "연결" 버튼을 내놓는 서비스들 — 기본 로컬 포트가 있는 것(그 밖의 것은 명령줄 `link --port`로).
@@ -64,20 +66,21 @@ impl Action {
             Self::Revoke { .. } => t(Msg::Revoke),
             Self::Link { .. } => t(Msg::Connect),
             Self::Unlink { .. } => t(Msg::Disconnect),
+            Self::Open { .. } => t(Msg::Open),
         }
     }
 
     /// 두 번 눌러야 하는가 — 열린 세션을 끊는 것(끝내기 · 거두기 · 끊기)만. 띄우기 · 연결은 잃는 것이 없어
-    /// 한 번에 한다.
+    /// 한 번에 한다(열기도 — 원격 프로그램의 창이 하나 뜰 뿐이다).
     pub(crate) fn confirms(&self) -> bool {
-        !matches!(self, Self::Start | Self::Link { .. })
+        !matches!(self, Self::Start | Self::Link { .. } | Self::Open { .. })
     }
 
     /// 보낼 요청들. 요청 하나가 실을 수 있는 서비스 수에는 상한이 있다(`control::MAX_SERVICES`) — 허용 목록의
     /// 한 줄은 그보다 길 수 있으므로(같은 기한의 서비스가 모두 한 줄에 모인다) 나눠 보낸다.
     fn requests(&self) -> Vec<Request> {
         match self {
-            Self::Start => Vec::new(),
+            Self::Start | Self::Open { .. } => Vec::new(),
             Self::Stop => vec![Request::Stop],
             Self::Revoke { peer, services } => services
                 .chunks(control::MAX_SERVICES)
@@ -113,7 +116,7 @@ impl Action {
         let where_ = match self {
             Self::Start | Self::Stop => t(Msg::WhereStatus),
             Self::Revoke { .. } => t(Msg::WhereList),
-            Self::Link { .. } | Self::Unlink { .. } => t(Msg::WhereLinks),
+            Self::Link { .. } | Self::Unlink { .. } | Self::Open { .. } => t(Msg::WhereLinks),
         };
         let send = |request: &Request| {
             ask(&request.encode()).map_err(|e| match e.kind() {
@@ -130,6 +133,13 @@ impl Action {
         match self {
             // 띄우기는 제어 통로의 요청이 아니다(받을 에이전트가 아직 없다) — `main::start_agent`가 한다.
             Self::Start => Err(t(Msg::StartIsNoRequest).to_owned()),
+            // 열기도 요청이 아니다 — 이 PC에서 프로그램을 띄운다(`main::act`).
+            Self::Open { service, port } => {
+                let local = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, *port));
+                nlink_plat::open::open(*service, local, nlink_plat::platform::OS_KIND)
+                    .map(|()| tf(Msg::Opened, &[service, &local]))
+                    .map_err(|why| tf(Msg::NotOpened, &[&why]))
+            }
             Self::Stop => {
                 let reply = send(&Request::Stop)?;
                 control::parse_ack(&reply)
@@ -426,7 +436,8 @@ impl Model {
                             link.peer
                         ),
                     ));
-                    // 그 주소를 여는 명령(명령줄의 `hint:` 줄과 같은 글 · 창이 띄워 주지는 않는다).
+                    // 그 주소를 여는 명령(명령줄의 `hint:` 줄과 같은 글). OS가 정해 둔 프로그램이 있는 조합이고
+                    // 로컬 포트가 열려 있으면 그 줄에 Open 버튼이 붙는다(`nexa-link open`과 같은 일).
                     let local =
                         std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, link.port));
                     if let Some(hint) = nlink_plat::open::connect_hint(
@@ -434,6 +445,23 @@ impl Model {
                         local,
                         nlink_plat::platform::OS_KIND,
                     ) {
+                        let root = std::env::var("SystemRoot").ok();
+                        let opens = nlink_plat::open::open_command(
+                            link.service,
+                            local,
+                            nlink_plat::platform::OS_KIND,
+                            root.as_deref(),
+                        )
+                        .is_some();
+                        if opens && link.state != LinkState::Stopped {
+                            actions.push((
+                                out.len(),
+                                Action::Open {
+                                    service: link.service,
+                                    port: link.port,
+                                },
+                            ));
+                        }
                         out.push((Tone::Dim, hint));
                     }
                 }
@@ -706,13 +734,30 @@ mod tests {
             hint.starts_with(". ") && hint.contains("127.0.0.1:13389"),
             "{dump}"
         );
+        // OS가 정해 둔 프로그램이 있는 곳(Windows · macOS의 RDP)에서는 그 줄에 열기 버튼이 붙는다.
+        let opens = cfg!(any(windows, target_os = "macos"));
+        assert_eq!(hint.ends_with("[3 Open]"), opens, "{dump}");
+        let open = Action::Open {
+            service: Service::Rdp,
+            port: 13389,
+        };
+        assert_eq!(open.label(), "Open");
+        assert!(!open.confirms());
         // rdp는 이미 맡겼으므로 빠진다.
+        let n = if opens { 5 } else { 4 };
         assert!(
             dump.ends_with(&format!(
-                "# Connect to a device\n  vnc  {peer}  [4 Connect]\n  ssh  {peer}  [5 Connect]\n"
+                "# Connect to a device\n  vnc  {peer}  [{n} Connect]\n  ssh  {peer}  [{} Connect]\n",
+                n + 1
             )),
             "{dump}"
         );
+        // 로컬 포트가 닫힌 연결(stopped)에는 열기 버튼이 없다.
+        let mut stopped = model;
+        if let Agent::Running { status, .. } = &mut stopped.agent {
+            status.links[0].state = LinkState::Stopped;
+        }
+        assert!(!stopped.dump_at(0).contains("Open]"));
         let link = Action::Link {
             peer,
             service: Service::Ssh,

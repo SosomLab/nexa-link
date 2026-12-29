@@ -112,6 +112,11 @@ fn main() -> ExitCode {
             peer,
             service,
         } => home_dir(&common).and_then(|dir| run::unlink(&dir, peer, service)),
+        Command::Open {
+            common,
+            peer,
+            service,
+        } => home_dir(&common).and_then(|dir| run::open(&dir, peer, service)),
         Command::SshConfig {
             common,
             peer,

@@ -33,6 +33,9 @@ Usage:
       (asks the running 'expose' of this home to bring the peer's service to a local port and keep it
        connected; unlike 'connect' it needs no second program and shares the relay seat)
   nexa-link unlink <peer-id> [<service>]
+  nexa-link open <peer-id> <service>
+      (opens a link in this OS's remote program: Remote Desktop on Windows, the Windows App or
+       Screen Sharing on macOS; for other pairs it prints what to run by hand)
   nexa-link status
       (asks the running 'expose' of this home: device ID, uptime, open sessions, links)
   nexa-link stop
@@ -134,6 +137,12 @@ pub(crate) enum Command {
         common: Common,
         peer: PeerId,
         service: Option<Service>,
+    },
+    /// 맡긴 접속을 OS의 기본 원격 프로그램으로 연다.
+    Open {
+        common: Common,
+        peer: PeerId,
+        service: Service,
     },
     /// 떠 있는 `expose`의 상태를 보여 준다.
     Status(Common),
@@ -457,6 +466,14 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                 service,
             })
         }
+        ["open", peer, service] => {
+            no_extra("open")?;
+            Ok(Command::Open {
+                common,
+                peer: peer.parse().map_err(|e| format!("peer id: {e}"))?,
+                service: service.parse().map_err(|e| format!("service: {e}"))?,
+            })
+        }
         ["expose"] => {
             only_for("expose", "--port", port.is_some())?;
             only_for("expose", "--addr", !addrs.is_empty())?;
@@ -524,6 +541,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
                     | "allowed"
                     | "link"
                     | "unlink"
+                    | "open"
                     | "expose"
                     | "connect"
                     | "proxy"
@@ -736,6 +754,16 @@ mod tests {
                 service: Some("ssh".parse().unwrap()),
             })
         );
+        assert_eq!(
+            parse(&["open", &id, "vnc"]),
+            Ok(Command::Open {
+                common: Common::default(),
+                peer,
+                service: "vnc".parse().unwrap(),
+            })
+        );
+        assert!(parse(&["open", &id]).is_err());
+        assert!(parse(&["open", &id, "rdp", "--port", "1"]).is_err());
         assert!(parse(&["link", &id]).is_err());
         let four = ["--addr", "192.0.2.1:1"].repeat(4);
         assert!(parse(&[&["link", id.as_str(), "rdp"][..], &four[..]].concat()).is_err());
