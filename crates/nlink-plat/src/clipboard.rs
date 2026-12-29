@@ -1,4 +1,4 @@
-//! 클립보드에 글을 올린다 — 창의 복사 버튼(기기 ID)이 쓴다.
+//! 클립보드에 글을 올리고 읽는다 — 창의 복사 버튼(기기 ID · 설정 키)과 설정 창 글 상자의 붙여넣기가 쓴다.
 //!
 //! OS 호출(`unsafe`) 없이 OS가 주는 도구에 글을 흘려 넣는다(DR-17의 `unsafe` 예외를 늘리지 않으려고):
 //! macOS `pbcopy` · Windows `clip.exe` · Linux `wl-copy` → `xclip` → `xsel`. 띄우는 길은 깔때기
@@ -89,6 +89,69 @@ pub fn set_text(text: &str) -> io::Result<()> {
     Err(last)
 }
 
+/// 클립보드를 읽을 도구와 인자(이 OS에서 차례로 해 본다).
+fn readers() -> Vec<(PathBuf, &'static [&'static str])> {
+    if cfg!(target_os = "macos") {
+        vec![(PathBuf::from("/usr/bin/pbpaste"), &[])]
+    } else if cfg!(windows) {
+        // 이름만으로 부르지 않는다(위 `tools`와 같은 까닭).
+        let system = std::env::var_os("SystemRoot")
+            .filter(|root| !root.is_empty())
+            .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        vec![(
+            system
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe"),
+            &["-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard"],
+        )]
+    } else {
+        let mut out: Vec<(PathBuf, &'static [&'static str])> = Vec::new();
+        if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
+            out.push((PathBuf::from("wl-paste"), &["--no-newline"]));
+        }
+        out.push((PathBuf::from("xclip"), &["-selection", "clipboard", "-o"]));
+        out.push((PathBuf::from("xsel"), &["--clipboard", "--output"]));
+        out
+    }
+}
+
+/// 도구가 내놓은 글에서 붙여 넣을 것을 고른다(순수): 첫 줄만 · 제어 글자는 버린다 · 상한까지. `ascii_only`
+/// (Windows — 도구가 콘솔 코드 페이지로 내놓아 그 밖의 글자는 깨져 있다)면 ASCII만 남긴다.
+fn pasted(raw: &[u8], ascii_only: bool) -> String {
+    let text = String::from_utf8_lossy(&raw[..raw.len().min(MAX_BYTES)]);
+    text.lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control() && *c != char::REPLACEMENT_CHARACTER)
+        .filter(|c| !ascii_only || c.is_ascii())
+        .collect()
+}
+
+/// 클립보드의 글을 읽는다(한 줄 — 창의 글 상자에 붙여 넣을 것). 사용자가 붙여넣기를 눌렀을 때만 부른다.
+/// 실패 = 쓸 도구가 없거나(Linux) 도구가 실패했다. 글이 아닌 것이 올라 있으면 빈 글이다.
+pub fn get_text() -> io::Result<String> {
+    let mut last = io::Error::new(io::ErrorKind::NotFound, "no clipboard tool");
+    for (program, args) in readers() {
+        let out = crate::platform::background_command(&program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output();
+        match out {
+            Ok(out) if out.status.success() => return Ok(pasted(&out.stdout, cfg!(windows))),
+            Ok(out) => {
+                last = io::Error::other(format!("{} ended with {}", program.display(), out.status));
+            }
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,10 +172,32 @@ mod tests {
 
     #[test]
     fn every_os_has_a_tool_and_windows_names_it_by_its_full_path() {
-        let tools = tools();
-        assert!(!tools.is_empty());
-        if cfg!(any(windows, target_os = "macos")) {
-            assert!(tools.iter().all(|(p, _)| p.is_absolute()));
+        // 시험은 도구를 띄우지 않는다(사용자의 클립보드를 읽지도 쓰지도 않는다) — 무엇을 띄울지만 본다.
+        for tools in [tools(), readers()] {
+            assert!(!tools.is_empty());
+            if cfg!(any(windows, target_os = "macos")) {
+                assert!(tools.iter().all(|(p, _)| p.is_absolute()));
+            }
         }
+    }
+
+    #[test]
+    fn what_is_pasted_is_one_clean_line() {
+        assert_eq!(pasted(b"relay.example\r\n", false), "relay.example");
+        assert_eq!(pasted(b"first\nsecond\n", false), "first");
+        assert_eq!(pasted(b"a\tb\x01c", false), "abc");
+        assert_eq!(pasted("확인 a".as_bytes(), false), "확인 a");
+        assert_eq!(
+            pasted("확인 a".as_bytes(), true),
+            " a",
+            "Windows: ASCII only"
+        );
+        assert_eq!(
+            pasted(&[0xff, b'a'], false),
+            "a",
+            "broken bytes are dropped"
+        );
+        assert_eq!(pasted(&vec![b'a'; MAX_BYTES + 10], false).len(), MAX_BYTES);
+        assert_eq!(pasted(b"", false), "");
     }
 }
