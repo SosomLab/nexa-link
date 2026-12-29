@@ -711,6 +711,7 @@ dependencies = [
  "nlink-plat",
  "softbuffer",
  "winit",
+ "x11rb",
 ]
 
 [[package]]

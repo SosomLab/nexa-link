@@ -1095,12 +1095,20 @@ mod tests {
     fn a_category_shows_its_cards_and_the_first_choices_name_what_the_os_has() {
         let mut view = view();
         let dc = draw(&mut view);
-        // General: 언어 · 테마 · Dock. 다른 분류의 카드는 없다.
-        for what in ["Language", "Theme", "Show Dock icon", "ui.lang", "ui.theme"] {
+        // General: 언어 · 테마 · Dock · 창 투명도 둘. 다른 분류의 카드는 없다.
+        for what in [
+            "Language",
+            "Theme",
+            "Show Dock icon",
+            "ui.lang",
+            "ui.theme",
+            "ui.transparency",
+            "ui.transparency_blur",
+        ] {
             assert!(says(&dc, what), "{what}");
         }
         assert!(!says(&dc, "Relay server") && !says(&dc, "ui.confirm_ms"));
-        assert_eq!(view.drawn().0, 3);
+        assert_eq!(view.drawn().0, 5);
         // 콤보의 얼굴 = OS의 지금 값을 괄호에.
         assert!(says(&dc, "System (English)") && says(&dc, "System (Light)"));
         assert!(says(&dc, "Default: System (Light)"));

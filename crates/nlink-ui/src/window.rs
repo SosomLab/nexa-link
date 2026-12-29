@@ -337,6 +337,8 @@ struct App {
     tray_shown: Option<nexa_tray::TrayContent>,
     /// 창 · 작업 표시줄 · Dock에 올려 둔 앱 아이콘(32px 그림으로 견준다) — 상태가 바뀔 때만 다시 올린다.
     icon_shown: Option<Vec<u8>>,
+    /// 두 창의 포커스 — 창 투명도가 이것을 따른다(`alpha`).
+    alpha: crate::alpha::Focus,
 }
 
 impl std::fmt::Debug for App {
@@ -397,6 +399,7 @@ impl ApplicationHandler<Msg> for App {
         }
         self.request_redraw();
         self.sync_icon();
+        self.apply_alpha();
         self.start_tray();
         self.sync_dock();
         // OS가 어두운지 이제 안다 — 고를 것의 괄호("System (Dark)")를 맞춘다.
@@ -533,10 +536,14 @@ impl ApplicationHandler<Msg> for App {
         let busy = self.controls.waiting()
             || self.settings_btn.is_animating()
             || (set_open && self.settings.animating(now));
-        el.set_control_flow(if busy {
-            ControlFlow::WaitUntil(now + GAUGE_TICK)
-        } else {
-            ControlFlow::Wait
+        // 포커스를 잃고 잠깐 기다린 뒤 "포커스 없음" 투명도로 넘어간다.
+        if self.alpha.tick(now) {
+            self.apply_alpha();
+        }
+        el.set_control_flow(match (busy, self.alpha.due()) {
+            (true, _) => ControlFlow::WaitUntil(now + GAUGE_TICK),
+            (false, Some(at)) => ControlFlow::WaitUntil(at),
+            (false, None) => ControlFlow::Wait,
         });
         self.check_hold(el);
     }
@@ -549,6 +556,11 @@ impl ApplicationHandler<Msg> for App {
         if self.window.as_ref().is_none_or(|w| w.id() != id) {
             // 이미 닫은 창에 뒤늦게 온 것.
             return;
+        }
+        if let WindowEvent::Focused(focused) = event {
+            if self.alpha.set_main(focused, Instant::now()) {
+                self.apply_alpha();
+            }
         }
         match event {
             WindowEvent::CloseRequested => self.close(el),
@@ -923,6 +935,7 @@ impl App {
             }
         };
         self.theme_mode = self.prefs.theme;
+        self.apply_alpha();
         let os = self.window.as_ref().and_then(|w| {
             w.set_theme(match self.theme_mode {
                 ThemeMode::System => None,
@@ -1153,6 +1166,7 @@ impl App {
                 set.window.set_ime_allowed(true);
                 set.window.request_redraw();
                 self.set_win = Some(set);
+                self.apply_alpha();
                 // 열 때마다 OS에 다시 묻는다(밖에서 켜고 껐을 수 있다). 답이 오기 전에는 지난번 값을 보인다.
                 self.ask_pane(PaneJob::Read);
             }
@@ -1170,10 +1184,36 @@ impl App {
     fn close_settings(&mut self) {
         self.settings.dismiss();
         self.set_win = None;
+        // 닫힌 창은 포커스를 잃었다고 알리지 않을 수 있다.
+        if self.alpha.set_settings(false, Instant::now()) {
+            self.apply_alpha();
+        }
+    }
+
+    /// 창 투명도를 지금의 포커스와 설정대로 건다(주 창 = 포커스에 따라 · 설정 창 = 늘 "포커스 있음" 값).
+    /// 스스로 끝나는 시험 창(`--frames`)에는 걸지 않는다 — CI가 찍는 그림이 설정에 따라 달라지지 않게.
+    fn apply_alpha(&self) {
+        if self.frames_left.is_some() {
+            return;
+        }
+        let main = self
+            .alpha
+            .main_pct(self.prefs.transparency, self.prefs.transparency_blur);
+        if let Some(win) = &self.window {
+            crate::alpha::apply(win, main);
+        }
+        if let Some(set) = &self.set_win {
+            crate::alpha::apply(&set.window, self.prefs.transparency);
+        }
     }
 
     /// 설정 창에 온 이벤트.
     fn settings_event(&mut self, el: &ActiveEventLoop, event: WindowEvent) {
+        if let WindowEvent::Focused(focused) = event {
+            if self.alpha.set_settings(focused, Instant::now()) {
+                self.apply_alpha();
+            }
+        }
         match event {
             WindowEvent::CloseRequested => self.close_settings(),
             WindowEvent::ModifiersChanged(mods) => self.mods = mods.state(),
@@ -1595,6 +1635,7 @@ pub(crate) fn run(
         tray: None,
         tray_shown: None,
         icon_shown: None,
+        alpha: crate::alpha::Focus::default(),
     };
     // 뜰 때 한 번 미리 읽어 둔다(뒤에서) — 설정 화면을 처음 열 때 스위치가 기본값으로 잠깐 보이지 않게.
     // 열 때마다 다시 묻는다(`input`). 로그인 때 숨겨서 뜨는 창은 건너뛴다 — 보지도 않을 것을 읽으려고

@@ -44,11 +44,17 @@ nexa-tray = { path = "../../../nexa-ui/crates/nexa-tray" }
 # 창의 설정 파일(`ui.conf`)의 형식과 원자적 저장 — nexa-ui의 설정 표준(의존 0).
 nexa-conf = { path = "../../../nexa-ui/crates/nexa-conf" }
 # OS의 화면 언어를 묻는다(`ui.lang=system`) — GUI 기능 없이(`default-features = false`) 쓴다.
-nexa-sys = { path = "../../../nexa-ui/crates/nexa-sys", default-features = false }
+# `window-alpha` = 창 투명도(Windows · macOS의 OS 호출은 그쪽에 있다 — 이 크레이트는 `unsafe`를 두지 않는다).
+nexa-sys = { path = "../../../nexa-ui/crates/nexa-sys", default-features = false, features = ["window-alpha"] }
 # 창 · 입력(winit) + CPU 픽셀 제출(softbuffer) — nexa-ui에는 창 층이 없어 소비하는 앱이 직접 쓴다
 # (형제 nexa-clip · nexa-beep와 같은 판 · Linux는 런타임 dlopen이라 시스템 라이브러리를 링크하지 않는다).
 winit = { version = "0.30", features = ["wayland-dlopen"] }
 softbuffer = { version = "0.4", features = ["wayland-dlopen"] }
+
+# Linux X11의 창 투명도(`_NET_WM_WINDOW_OPACITY`) — winit이 이미 끌어오는 crate를 같은 판으로 직접 쓴다(새로 빌드되는
+# 것은 없다 · 형제 nexa-clip · nexa-dir3 · nexa-sql과 같은 방식 · `src/alpha.rs`).
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+x11rb = "0.13"
 
 [profile.release]
 opt-level = "z"

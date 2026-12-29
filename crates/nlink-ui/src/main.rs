@@ -12,6 +12,7 @@
 // Windows에서 까만 콘솔 창을 함께 띄우지 않는다(표준 출력을 다른 곳으로 돌리면 `--dump`는 그대로 찍힌다).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod alpha;
 mod i18n;
 mod model;
 mod prefs;

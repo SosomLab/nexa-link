@@ -18,6 +18,11 @@ pub(crate) const KEY_COPY_MS: &str = "ui.copy_feedback_ms";
 pub(crate) const KEY_FLASH_HOLD_MS: &str = "ui.flash_hold_ms";
 pub(crate) const KEY_FLASH_MS: &str = "ui.flash_ms";
 pub(crate) const KEY_DOCK_ICON: &str = "ui.dock_icon";
+pub(crate) const KEY_TRANSPARENCY: &str = "ui.transparency";
+pub(crate) const KEY_TRANSPARENCY_BLUR: &str = "ui.transparency_blur";
+/// 창 투명도의 기본값(% · 형제 저장소와 같다: 포커스가 있을 때 5 · 없을 때 10).
+pub(crate) const TRANSPARENCY_DEFAULT: u64 = 5;
+pub(crate) const TRANSPARENCY_BLUR_DEFAULT: u64 = 10;
 
 /// 기본값(범위와 기본값의 원천은 항목 표 `registry` — 시험이 둘을 대조한다).
 pub(crate) const COPY_MS_DEFAULT: u64 = nexa_ctl::controls::COPY_FEEDBACK_MS;
@@ -90,6 +95,9 @@ pub(crate) struct Prefs {
     pub(crate) flash_ms: u64,
     /// Dock 아이콘을 보일 것인가(macOS · 끄면 트레이 아이콘이 있는 동안 Dock과 ⌘Tab에서 사라진다).
     pub(crate) dock_icon: bool,
+    /// 창 투명도(% · 0 = 불투명) — 포커스가 있을 때 · 없을 때.
+    pub(crate) transparency: u64,
+    pub(crate) transparency_blur: u64,
     /// 이 판이 모르는 키 — 그대로 되쓴다.
     unknown: Vec<(String, String)>,
     /// 읽으면서 쓰지 못한 것(틀린 값 · 읽지 못한 파일) — 창이 알린다. 파일에 쓰이지 않는다.
@@ -106,6 +114,8 @@ impl Default for Prefs {
             flash_hold_ms: FLASH_HOLD_MS_DEFAULT,
             flash_ms: FLASH_MS_DEFAULT,
             dock_icon: true,
+            transparency: TRANSPARENCY_DEFAULT,
+            transparency_blur: TRANSPARENCY_BLUR_DEFAULT,
             unknown: Vec::new(),
             problems: Vec::new(),
         }
@@ -145,6 +155,8 @@ impl Prefs {
             KEY_FLASH_HOLD_MS => self.flash_hold_ms = number(),
             KEY_FLASH_MS => self.flash_ms = number(),
             KEY_DOCK_ICON => self.dock_icon = value == "on",
+            KEY_TRANSPARENCY => self.transparency = number(),
+            KEY_TRANSPARENCY_BLUR => self.transparency_blur = number(),
             _ => return Err(format!("unknown setting '{key}'")),
         }
         Ok(())
@@ -160,6 +172,8 @@ impl Prefs {
             KEY_FLASH_HOLD_MS => self.flash_hold_ms.to_string(),
             KEY_FLASH_MS => self.flash_ms.to_string(),
             KEY_DOCK_ICON => if self.dock_icon { "on" } else { "off" }.to_owned(),
+            KEY_TRANSPARENCY => self.transparency.to_string(),
+            KEY_TRANSPARENCY_BLUR => self.transparency_blur.to_string(),
             _ => return None,
         })
     }

@@ -171,6 +171,10 @@ catalog! {
     CopyTimeDesc => "How long a copy button shows its check mark, in milliseconds", "복사 버튼이 체크 표시를 보이는 시간(ms)";
     FlashHold => "Notice time", "알림 표시 시간";
     FlashHoldDesc => "How long a notice such as 'Copied' stays before it fades, in milliseconds", "'복사했습니다' 같은 알림이 사라지기 전에 머무는 시간(ms)";
+    Transparency => "Window transparency (focused)", "창 투명도(포커스 있음)";
+    TransparencyDesc => "How see-through the window is while it has focus, in percent (0 = opaque, up to 90). The settings window uses this value too. Not available on Wayland.", "창에 포커스가 있는 동안의 투명도(% · 0 = 불투명 · 최대 90). 설정 창도 이 값을 씁니다. Wayland에서는 적용되지 않습니다.";
+    TransparencyBlur => "Window transparency (not focused)", "창 투명도(포커스 없음)";
+    TransparencyBlurDesc => "How see-through the main window is while another program has focus, in percent (0 = opaque, up to 90)", "다른 프로그램을 쓰는 동안 주 창의 투명도(% · 0 = 불투명 · 최대 90)";
     FlashFade => "Notice fade time", "알림이 사라지는 시간";
     FlashFadeDesc => "How long a notice takes to fade out, in milliseconds", "알림이 사라지는 데 걸리는 시간(ms)";
     OpenWindowDesc => "Starts this window hidden, with only its tray icon, when you log in", "로그인할 때 이 창을 숨긴 채(트레이 아이콘만) 띄웁니다";

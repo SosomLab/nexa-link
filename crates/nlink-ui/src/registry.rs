@@ -50,6 +50,8 @@ pub(crate) enum Id {
     Lang,
     Theme,
     Dock,
+    Transparency,
+    TransparencyBlur,
     ConfirmMs,
     CopyMs,
     FlashHoldMs,
@@ -124,6 +126,9 @@ const FLASH: Kind = Kind::Int {
     max: 10_000,
 };
 
+/// 창 투명도의 범위(% · 0 = 불투명 · 90을 넘으면 창이 거의 보이지 않아 되돌리기 어렵다 — 형제 저장소와 같다).
+const TRANSPARENCY: Kind = Kind::Int { min: 0, max: 90 };
+
 /// 모든 항목(설정 창에 보이는 차례).
 pub(crate) const ENTRIES: &[Entry] = &[
     stored(
@@ -153,6 +158,22 @@ pub(crate) const ENTRIES: &[Entry] = &[
             "on",
         )
     },
+    stored(
+        Id::Transparency,
+        "ui.transparency",
+        Cat::General,
+        (Msg::Transparency, Msg::TransparencyDesc),
+        TRANSPARENCY,
+        "5",
+    ),
+    stored(
+        Id::TransparencyBlur,
+        "ui.transparency_blur",
+        Cat::General,
+        (Msg::TransparencyBlur, Msg::TransparencyBlurDesc),
+        TRANSPARENCY,
+        "10",
+    ),
     stored(
         Id::ConfirmMs,
         "ui.confirm_ms",
