@@ -6,7 +6,7 @@
 //!
 //!   nexa-link-ui [--home <dir> | --system]     창을 띄운다
 //!   nexa-link-ui --dump [--home <dir> | --system]   창 없이 같은 내용을 글로 찍고 끝난다(시험 · 스크립트용)
-//!   nexa-link-ui --frames <n> [--hold-secs <s>] [--settings] [--home <dir> | --system]   창을 띄워 n장을 그리고(s초 띄워 둔 뒤) 스스로 끝난다(시험용 · debug 빌드에만
+//!   nexa-link-ui --frames <n> [--hold-secs <s>] [--settings [--height <px>]] [--home <dir> | --system]   창을 띄워 n장을 그리고(s초 띄워 둔 뒤) 스스로 끝난다(시험용 · debug 빌드에만
 //!                                                          — 일회용 CI 러너에서 창이 실제로 뜨고 그려지는지 본다)
 //!   nexa-link-ui --press <n> [--home <dir> | --system]   창 없이 덤프의 n번째 버튼이 하는 일을 한다(시험용 · debug 빌드에만)
 // Windows에서 까만 콘솔 창을 함께 띄우지 않는다(표준 출력을 다른 곳으로 돌리면 `--dump`는 그대로 찍힌다).
@@ -56,6 +56,8 @@ struct Args {
     hold_secs: u64,
     /// 설정 화면을 연 채로 띄운다(`--settings` · 시험용 — `--frames`와 함께).
     settings: bool,
+    /// 처음 창 높이(`--height` · 시험용 — `--settings`와 함께).
+    height: Option<u32>,
     home: Option<String>,
     system: bool,
     no_tray: bool,
@@ -86,6 +88,15 @@ fn parse(args: &[&str]) -> Result<Args, String> {
                 out.set = Some((key.to_owned(), value.to_owned()));
             }
             "--settings" if cfg!(debug_assertions) => out.settings = true,
+            "--height" if cfg!(debug_assertions) => {
+                let h = it.next().ok_or("--height needs a number")?;
+                out.height = Some(
+                    h.parse()
+                        .ok()
+                        .filter(|h| (100..=2000).contains(h))
+                        .ok_or_else(|| format!("'{h}' is not a window height (100 to 2000)"))?,
+                );
+            }
             "--frames" if cfg!(debug_assertions) => {
                 let n = it.next().ok_or("--frames needs a number")?;
                 let n: u32 = n
@@ -139,6 +150,9 @@ fn parse(args: &[&str]) -> Result<Args, String> {
     }
     if out.settings && out.frames.is_none() {
         return Err("--settings needs --frames".to_owned());
+    }
+    if out.height.is_some() && !out.settings {
+        return Err("--height needs --settings".to_owned());
     }
     if out.system && out.home.is_some() {
         return Err("--home and --system cannot be used together".to_owned());
@@ -602,6 +616,7 @@ fn main() -> ExitCode {
             frames: args.frames,
             hold: std::time::Duration::from_secs(args.hold_secs),
             settings: args.settings,
+            height: args.height,
         },
         !args.no_tray,
         args.hidden,
@@ -872,6 +887,7 @@ mod tests {
                 frames: None,
                 hold_secs: 0,
                 settings: false,
+                height: None,
                 home: Some("/x".to_owned()),
                 system: false,
                 no_tray: false,
@@ -911,6 +927,12 @@ mod tests {
             Ok(true)
         );
         assert!(parse(&["--settings"]).is_err());
+        assert_eq!(
+            parse(&["--frames", "2", "--settings", "--height", "300"]).map(|a| a.height),
+            Ok(Some(300))
+        );
+        assert!(parse(&["--frames", "2", "--height", "300"]).is_err());
+        assert!(parse(&["--frames", "2", "--settings", "--height", "50"]).is_err());
         assert!(parse(&["--frames", "2", "--hold-secs"]).is_err());
     }
 

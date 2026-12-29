@@ -273,6 +273,8 @@ jobs:
           #    공용 릴레이 스위치는 창이 nexa-link를 돌려 값을 읽어야 나온다 — 러너에서는 창 옆에도 PATH에도 그
           #    프로그램이 없으므로 NLINK_BIN으로 가리킨다(debug 빌드만 이 변수를 본다).
           NLINK_BIN="$PWD/$NL" bash ../../scripts/ci/ui-window.sh settings "$UI" "$HOME_DIR" --settings || FAIL=1
+          # ④ 낮게 띄운 창 — 설정 화면에 맞춰 스스로 커지는지 본다(끝날 때 "settings pane fits"여야 한다).
+          NLINK_BIN="$PWD/$NL" bash ../../scripts/ci/ui-window.sh settings-low "$UI" "$HOME_DIR" --settings --height 300 || FAIL=1
           "$NL" stop --home "$HOME_DIR" || kill "$AGENT"
           wait "$AGENT"
           [ -n "${XVFB:-}" ] && kill "$XVFB"
@@ -296,7 +298,7 @@ jobs:
         run: |
           EXE=""; [ "$RUNNER_OS" = Windows ] && EXE=".exe"
           UI="../../target/ui/release/nexa-link-ui$EXE"
-          for args in "--press 1" "--frames 1" "--frames 1 --hold-secs 1" "--frames 1 --settings"; do
+          for args in "--press 1" "--frames 1" "--frames 1 --hold-secs 1" "--frames 1 --settings" "--frames 1 --settings --height 300"; do
             # shellcheck disable=SC2086
             # 이 셸은 -e로 돈다 — 기대한 코드 2에 스크립트가 끝나지 않게 받는다.
             CODE=0; "$UI" $args > /dev/null 2>&1 || CODE=$?

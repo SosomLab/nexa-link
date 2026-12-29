@@ -58,4 +58,10 @@ case "$OS" in
   Windows|macOS)
     grep -q '^tray shown$' "$LOG" || { echo "the tray icon was not accepted by the OS"; exit 1; } ;;
 esac
+# 설정 화면을 연 채 띄웠으면(--settings) 마지막 그림에서 그것이 창 안에 다 들어갔어야 한다 — 낮게 띄운 창
+# (--height)은 스스로 커져야 한다. 창 프로그램이 끝날 때 적는 줄로 본다.
+if grep -q '^settings pane cut' "$LOG"; then
+  echo "the settings pane did not fit in the window"
+  exit 1
+fi
 exit 0

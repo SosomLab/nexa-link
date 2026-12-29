@@ -130,6 +130,10 @@ struct App {
     pane: Pane,
     /// 설정 화면에 맞추려고 마지막으로 청한 창 높이(px · 0 = 청한 적 없음).
     pane_asked: i32,
+    /// 마지막으로 그린 설정 화면이 바란 높이와 그때의 창 높이(px · 시험용 — 끝날 때 잘렸는지 적는다).
+    pane_fit: Option<(i32, i32)>,
+    /// 처음 창 높이(`--height` · 시험용 — 낮게 띄워 창이 스스로 커지는지 본다).
+    start_height: Option<u32>,
     scale: f32,
     home: PathBuf,
     proxy: EventLoopProxy<Msg>,
@@ -183,7 +187,10 @@ impl ApplicationHandler<Msg> for App {
         }
         let attrs = Window::default_attributes()
             .with_title(view::TITLE)
-            .with_inner_size(winit::dpi::LogicalSize::new(640.0, 560.0))
+            .with_inner_size(winit::dpi::LogicalSize::new(
+                640.0,
+                self.start_height.map_or(560.0, f64::from),
+            ))
             // 로그인할 때 띄운 창(`--hidden`)은 트레이 아이콘만 보인다 — 아이콘을 쓰지 않으면 그대로 연다.
             .with_visible(!(self.start_hidden && self.want_tray && self.frames_left.is_none()))
             // 밝게/어둡게를 골랐으면 제목 막대도 그렇게(`None` = OS를 따른다).
@@ -407,6 +414,16 @@ impl App {
             // Windows의 셸은 첫 등록을 거절하기도 하고, 그때는 잠시 뒤 다시 넣은 것이 오른다(T-84).
             let shown = self.tray.as_ref().is_some_and(|t| t.is_shown());
             eprintln!("tray {}", if shown { "shown" } else { "not shown" });
+            // 설정 화면을 연 시험이면 마지막 그림에서 그것이 창 안에 다 들어갔는지 적는다(스크립트가 본다).
+            match self.pane_fit {
+                Some((needed, height)) if needed > height => {
+                    eprintln!("settings pane cut (needs {needed}, the window has {height})");
+                }
+                Some((needed, height)) => {
+                    eprintln!("settings pane fits (needs {needed}, the window has {height})");
+                }
+                None => {}
+            }
             el.exit();
         } else {
             el.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(200)));
@@ -685,6 +702,8 @@ impl App {
         // 있으면 청한 기록을 지운다 — 사용자가 창을 줄인 뒤 다시 열면 또 맞춘다.
         if needed == 0 {
             self.pane_asked = 0;
+        } else {
+            self.pane_fit = Some((needed, i32::try_from(size.height).unwrap_or(i32::MAX)));
         }
         let fixed = win.is_maximized() || win.fullscreen().is_some();
         if !fixed
@@ -722,6 +741,8 @@ pub(crate) struct Trial {
     pub(crate) hold: Duration,
     /// 설정 화면을 연 채로 띄운다(설정 화면이 다 보이는지 화면 그림으로 본다).
     pub(crate) settings: bool,
+    /// 처음 창 높이(논리 px). 없으면 평소 높이.
+    pub(crate) height: Option<u32>,
 }
 
 /// 창을 띄우고 닫힐 때까지 돈다. `trial.frames` = 이만큼 그리고(그 뒤 `hold`만큼 띄워 둔 채) 스스로 끝낸다
@@ -776,6 +797,8 @@ pub(crate) fn run(
         controls: view::Controls::with_confirm_ms(prefs.confirm_ms),
         pane: Pane::new(&prefs, trial.settings),
         pane_asked: 0,
+        pane_fit: None,
+        start_height: trial.height,
         prefs,
         prefs_at,
         cursor: (0, 0),
