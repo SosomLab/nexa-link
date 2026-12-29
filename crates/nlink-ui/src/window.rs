@@ -25,6 +25,10 @@ use crate::view;
 
 /// 상태를 다시 묻는 간격. 창이 떠 있는 동안에만 돈다.
 const REFRESH: Duration = Duration::from_secs(2);
+/// Linux에서 창이 대는 앱 식별자(Wayland의 app_id · X11의 WM_CLASS) — 로그인 항목 `nexa-link-ui.desktop`의 이름.
+#[cfg(target_os = "linux")]
+const APP_ID: &str = "nexa-link-ui";
+
 /// 확인을 기다리는 버튼의 게이지를 옮기는 간격.
 const GAUGE_TICK: Duration = Duration::from_millis(33);
 
@@ -329,6 +333,15 @@ impl ApplicationHandler<Msg> for App {
                 ThemeMode::Light => Some(winit::window::Theme::Light),
                 ThemeMode::Dark => Some(winit::window::Theme::Dark),
             });
+        // Linux: 창에 앱 식별자를 준다 — 없으면 Dock · 작업 전환기가 창을 어느 프로그램의 것인지 모른다(형제
+        // 저장소에서 톱니바퀴 아이콘으로 겪은 것). 로그인 항목의 `.desktop` 이름과 같게 둔다.
+        #[cfg(target_os = "linux")]
+        let attrs = {
+            let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(
+                attrs, APP_ID, APP_ID,
+            );
+            winit::platform::x11::WindowAttributesExtX11::with_name(attrs, APP_ID, APP_ID)
+        };
         let win = match el.create_window(attrs) {
             Ok(win) => win,
             Err(e) => return self.fail(el, format!("cannot open a window: {e}")),
