@@ -595,8 +595,17 @@ impl ApplicationHandler<Msg> for App {
                             eprintln!("frames presented");
                             self.hold_until = Some(Instant::now() + self.hold);
                             if self.then_hide {
+                                // 여닫기를 되풀이한 뒤에 잰다 — 한 번만 숨기면 여닫을 때마다 쌓이는 것이 보이지 않는다.
+                                let mut drawn = 0;
+                                for _ in 0..HIDE_ROUNDS {
+                                    self.veil();
+                                    self.unveil();
+                                    drawn += u32::from(self.paint().is_ok());
+                                }
                                 self.veil();
-                                eprintln!("window hidden");
+                                eprintln!(
+                                    "window hidden after {drawn} of {HIDE_ROUNDS} rounds drawn"
+                                );
                             }
                         } else {
                             self.request_redraw();
@@ -608,6 +617,9 @@ impl ApplicationHandler<Msg> for App {
         }
     }
 }
+
+/// `--then-hide`(시험용)가 숨기기 전에 여닫기를 되풀이하는 횟수.
+const HIDE_ROUNDS: u32 = 20;
 
 /// 띄워 두는 동안 이 파일이 홈 폴더에 생기면 바로 끝낸다(시험 스크립트가 화면을 다 찍었다는 신호 —
 /// 시간으로 맞추면 찍기 전에 창이 닫힐 수 있다).
@@ -694,20 +706,34 @@ impl App {
         Ok(())
     }
 
-    /// 창을 숨긴다 — 그릴 면(창 넓이만큼의 픽셀)을 놓는다. 숨어 있는 동안에는 트레이 아이콘만 남는다(DR-17).
+    /// 창을 숨긴다 — 그릴 면의 픽셀(창 넓이만큼)을 놓는다. 숨어 있는 동안에는 트레이 아이콘만 남는다(DR-17).
+    ///
+    /// 면 자체는 버리지 않고 1×1로 줄여 한 장 올린다: softbuffer 0.4의 macOS 구현은 면을 만들 때 창에 층을
+    /// 붙이고 버릴 때 떼지 않아, 버렸다 다시 만들면 여닫을 때마다 층과 마지막 그림이 쌓인다(한 번에 3~4MB —
+    /// 협업 세션 실측). 줄이기는 세 OS에서 같은 코드이고, 다시 그릴 때 `paint`가 창 크기로 되돌린다.
     fn veil(&mut self) {
         if let Some(w) = &self.window {
             w.set_visible(false);
         }
-        self.surface = None;
+        if let Some(surface) = self.surface.as_mut() {
+            let one = NonZeroU32::MIN;
+            if surface.resize(one, one).is_ok() {
+                if let Ok(buf) = surface.buffer_mut() {
+                    let _ = buf.present();
+                }
+            }
+        }
         self.veiled = true;
     }
 
-    /// 숨겼던 창을 다시 그릴 수 있게 한다(보이게 하는 것은 부르는 쪽). 면을 못 잡으면 다음에 그릴 때 다시 해 본다.
+    /// 숨겼던 창을 다시 그릴 수 있게 한다(보이게 하는 것은 부르는 쪽). 숨겨서 뜬 창은 여기서 처음 면을 잡는다 —
+    /// 못 잡으면 다음에 그릴 때 다시 해 본다(`paint`).
     fn unveil(&mut self) {
         if self.veiled {
             self.veiled = false;
-            let _ = self.take_surface();
+            if self.surface.is_none() {
+                let _ = self.take_surface();
+            }
         }
     }
 

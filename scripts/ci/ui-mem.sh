@@ -11,7 +11,9 @@
 #
 # debug 빌드를 주면 "그린 뒤 숨긴 창"도 잰다(`--then-hide`는 debug 빌드에만 있다):
 # `ui_mem_debug_drawn_kb=`(다 그리고 떠 있는 창) · `ui_mem_debug_then_hidden_kb=`(다 그린 뒤 숨긴 창).
-# 숨길 때 그릴 면을 놓으므로 뒤의 값이 작아야 한다 — 이것도 판정하지 않는다.
+# 숨길 때 그릴 면의 픽셀을 놓으므로 뒤의 값이 작아야 한다 — 이것도 판정하지 않는다. `--then-hide`는 숨기기
+# 전에 여닫기를 20번 되풀이한다(여닫을 때마다 쌓이는 것이 있으면 뒤의 값이 오히려 커진다 · 로그의
+# "window hidden after N of 20 rounds drawn"도 함께 찍는다).
 set -u
 UI="$1"; HOME_DIR="$2"; DEBUG_UI="${3:-}"
 SETTLE="${NLINK_UI_MEM_SETTLE_SECS:-10}"
@@ -55,6 +57,7 @@ drawn() {
   sleep "$SETTLE"
   if kill -0 "$pid" 2>/dev/null && grep -q 'frames presented' "ui-mem-$name.log"; then
     echo "ui_mem_debug_${name}_kb=$(mem_kb "$pid")"
+    grep 'window hidden' "ui-mem-$name.log" || true
   else
     echo "ui_mem_debug_${name}_kb=  (the window did not get that far)"; cat "ui-mem-$name.log"
   fi
