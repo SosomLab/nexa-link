@@ -18,7 +18,8 @@ Usage:
   nexa-link revoke <peer-id> [<service>[,<service>...]]
   nexa-link allowed
   nexa-link alias <name> <peer-id>
-      (names a device on this PC, so that every <peer-id> below can be typed as that name;
+      (names a device on this PC, so that a <peer-id> in these commands can be typed as that
+       name (not in 'expose --allow');
        the name stays on this PC, and the whole device ID is what is sent, stored and compared.
        Without a name, the first characters of the ID (6 or more) work for a device this PC
        already knows: one in the allow list, a link, or a named one)

@@ -776,12 +776,16 @@ fn known_peers(home_dir: &Path) -> Result<Vec<PeerId>, String> {
     let mut known: Vec<PeerId> = acl_file(home_dir)?.iter().map(|(peer, _)| *peer).collect();
     let links = home::load_links_text(home_dir)
         .map_err(|e| format!("links in {}: {e}", home_dir.display()))?;
-    known.extend(
-        crate::links::parse_saved(&links)
-            .0
-            .iter()
-            .map(crate::links::Saved::peer),
-    );
+    let (saved, unread) = crate::links::parse_saved(&links);
+    // 읽지 못한 줄에 앞부분이 겹치는 기기가 있을 수 있다 — 모르는 채로 고르지 않는다.
+    if !unread.is_empty() {
+        return Err(format!(
+            "links in {}: {} line(s) cannot be read, so the start of a device ID is not looked up; give the whole ID or a name",
+            home_dir.display(),
+            unread.len()
+        ));
+    }
+    known.extend(saved.iter().map(crate::links::Saved::peer));
     Ok(known)
 }
 
@@ -794,7 +798,15 @@ pub(crate) fn peer(home_dir: &Path, peer: &PeerRef, note: bool) -> Result<PeerId
         return Ok(*id);
     }
     let aliases = alias_file(home_dir)?;
-    let id = alias::resolve(peer, &aliases, known_peers(home_dir)?).map_err(|e| e.to_string())?;
+    // 붙인 이름은 별칭 파일만으로 풀린다 — 아는 기기 목록(허용 목록 · 링크)은 앞부분일 때만 읽는다
+    // (그 파일이 깨져도 이름으로 가리킨 명령은 돌게).
+    let named = matches!(peer, PeerRef::Word(word) if aliases.get(word).is_some());
+    let known = if named {
+        Vec::new()
+    } else {
+        known_peers(home_dir)?
+    };
+    let id = alias::resolve(peer, &aliases, known).map_err(|e| e.to_string())?;
     if note {
         eprintln!("{peer} = {id}");
     }

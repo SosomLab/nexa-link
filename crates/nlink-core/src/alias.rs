@@ -49,6 +49,8 @@ pub enum NameError {
     BadChar,
     /// 기기 ID의 앞부분처럼 생겼다.
     LooksLikeId,
+    /// 이름이 이미 [`MAX_ALIASES`]개다(이름 자체는 멀쩡하다).
+    TooMany,
 }
 
 impl fmt::Display for NameError {
@@ -59,6 +61,7 @@ impl fmt::Display for NameError {
             Self::BadChar => {
                 f.write_str("a name has only a-z, 0-9 and '-', and does not end with '-'")
             }
+            Self::TooMany => write!(f, "there are already {MAX_ALIASES} names; remove one first"),
             Self::LooksLikeId => f.write_str(
                 "a name must not look like the start of a device ID (\"nl\" followed by ID characters)",
             ),
@@ -257,7 +260,7 @@ impl Aliases {
     pub fn set(&mut self, name: &str, id: PeerId) -> Result<Option<PeerId>, NameError> {
         check_name(name)?;
         if !self.0.contains_key(name) && self.0.len() >= MAX_ALIASES {
-            return Err(NameError::BadLength);
+            return Err(NameError::TooMany);
         }
         Ok(self.0.insert(name.to_owned(), id))
     }
@@ -421,6 +424,13 @@ mod tests {
             Err(ResolveError::UnknownName("office".to_owned()))
         );
         assert_eq!(aliases.set("nlab", id(1)), Err(NameError::LooksLikeId));
+        // 가득 차면 새 이름은 받지 않고(까닭을 바로 말한다) 있는 이름은 바꿀 수 있다.
+        let mut full = Aliases::new();
+        for n in 0..MAX_ALIASES {
+            assert_eq!(full.set(&format!("pc{n}"), id(1)), Ok(None));
+        }
+        assert_eq!(full.set("one-more", id(1)), Err(NameError::TooMany));
+        assert_eq!(full.set("pc0", id(2)), Ok(Some(id(1))));
     }
 
     #[test]

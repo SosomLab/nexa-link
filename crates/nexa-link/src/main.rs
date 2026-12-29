@@ -140,15 +140,14 @@ fn main() -> ExitCode {
             service,
             name,
             addrs,
-        } => home_dir(&common).and_then(|dir| {
-            run::ssh_config(
-                &common,
-                run::peer(&dir, &peer, true)?,
-                service,
-                name.as_deref(),
-                &addrs,
-            )
-        }),
+        } => match peer {
+            // 전체 ID는 홈 폴더 없이도 된다(앞 판과 같게 — 출력만 하는 명령이다).
+            PeerRef::Id(id) => run::ssh_config(&common, id, service, name.as_deref(), &addrs),
+            peer => home_dir(&common).and_then(|dir| {
+                let id = run::peer(&dir, &peer, true)?;
+                run::ssh_config(&common, id, service, name.as_deref(), &addrs)
+            }),
+        },
         Command::Id(common) => home_dir(&common).and_then(|dir| run::id(&dir)),
         Command::Expose {
             common,

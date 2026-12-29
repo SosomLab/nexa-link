@@ -361,6 +361,15 @@ fn a_name_or_the_start_of_an_id_stands_for_the_whole_id() {
     let (code, _, err) = run(&["connect", "nobody", "rdp"]);
     assert_eq!(code, Some(1));
     assert!(err.contains("no device is named"), "{err}");
+    // 링크 파일에 읽지 못한 줄이 있으면 앞부분은 풀지 않는다(그 줄의 기기와 겹치는지 알 수 없다) —
+    // 붙인 이름과 전체 ID는 그대로 된다.
+    std::fs::write(home.0.join("links.conf"), format!("link {other} rdp\n")).expect("links.conf");
+    let (code, _, err) = run(&["revoke", short, "rdp"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("cannot be read"), "{err}");
+    assert_eq!(run(&["allow", "office", "ssh"]).0, Some(0));
+    assert_eq!(run(&["revoke", &other, "rdp"]).0, Some(0));
+    std::fs::remove_file(home.0.join("links.conf")).expect("remove links.conf");
     // 이름을 떼도 허용은 그대로다(전체 ID로 적혀 있다) — 이름만 더는 풀리지 않는다.
     let (code, out, _) = run(&["unalias", "office"]);
     assert_eq!(code, Some(0));
