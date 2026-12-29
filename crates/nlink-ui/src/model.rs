@@ -54,8 +54,9 @@ pub(crate) enum Action {
     Open { service: Service, port: u16 },
 }
 
-/// 창이 "연결" 버튼을 내놓는 서비스들 — 기본 로컬 포트가 있는 것(그 밖의 것은 명령줄 `link --port`로).
-const LINKABLE: [Service; 3] = [Service::Rdp, Service::Vnc, Service::Ssh];
+/// 창이 "연결" 버튼을 내놓는 서비스들 — 기본 로컬 포트가 있는 것만(시험이 지킨다). 포트 없이 맡기면 에이전트가
+/// 거절한다 — ssh는 기본 포트가 없어 명령줄 `link <ID> ssh --port <포트>`나 `proxy`로 쓴다.
+const LINKABLE: [Service; 2] = [Service::Rdp, Service::Vnc];
 
 impl Action {
     /// 버튼에 적는 글.
@@ -747,8 +748,7 @@ mod tests {
         let n = if opens { 5 } else { 4 };
         assert!(
             dump.ends_with(&format!(
-                "# Connect to a device\n  vnc  {peer}  [{n} Connect]\n  ssh  {peer}  [{} Connect]\n",
-                n + 1
+                "# Connect to a device\n  vnc  {peer}  [{n} Connect]\n"
             )),
             "{dump}"
         );
@@ -758,9 +758,11 @@ mod tests {
             status.links[0].state = LinkState::Stopped;
         }
         assert!(!stopped.dump_at(0).contains("Open]"));
+        // 내놓는 서비스는 포트 없이 맡겨도 에이전트가 받는 것뿐이다(ssh를 내놓으면 누를 때마다 거절된다).
+        assert!(LINKABLE.iter().all(|s| s.default_local_port().is_some()));
         let link = Action::Link {
             peer,
-            service: Service::Ssh,
+            service: Service::Vnc,
         };
         let unlink = Action::Unlink {
             peer,
@@ -770,18 +772,18 @@ mod tests {
         assert!(unlink.confirms());
         let made = LinkInfo {
             peer,
-            service: Service::Ssh,
-            port: 10022,
+            service: Service::Vnc,
+            port: 15900,
             state: LinkState::Connecting,
         };
         let said = link.perform(|request| {
-            assert_eq!(request, format!("nlctl 1 link {peer} ssh\n"));
+            assert_eq!(request, format!("nlctl 1 link {peer} vnc\n"));
             Ok(control::encode_links(&[made]))
         });
         assert_eq!(
             said,
             Ok(format!(
-                "ssh of {} is at 127.0.0.1:10022 on this PC (connecting)",
+                "vnc of {} is at 127.0.0.1:15900 on this PC (connecting)",
                 peer.short()
             ))
         );
