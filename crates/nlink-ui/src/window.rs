@@ -346,6 +346,10 @@ impl ApplicationHandler<Msg> for App {
             Ok(win) => win,
             Err(e) => return self.fail(el, format!("cannot open a window: {e}")),
         };
+        // Windows: 작업 표시줄이 다시 만들어질 때 창이 영영 멈추는 것을 막는다(아래 `guard_taskbar`).
+        if !guard_taskbar(&win) && cfg!(windows) {
+            eprintln!("taskbar guard not installed");
+        }
         self.theme = theme_for(self.theme_mode, win.theme());
         let win = Rc::new(win);
         #[allow(clippy::cast_possible_truncation)]
@@ -1018,9 +1022,37 @@ pub(crate) fn run(
     app.error.map_or(Ok(()), Err)
 }
 
+/// winit 0.30.13은 작업 표시줄이 다시 만들어질 때(RDP 재접속 · 탐색기 재시작) 창 상태 잠금을 쥔 채 셸을 기다리다
+/// 스스로 교착해 창이 영영 "응답 없음"이 된다(형제 저장소 nexa-dir3 docs/27 · nexa-beep에서 겪고 확정한 것).
+/// 형제 `nexa-ui`의 우회를 창에 단다 — OS 호출은 그쪽에 있다. 이 창은 `skip_taskbar`를 쓰지 않으므로 동작 차이가 없다.
+/// Windows 밖에서는 `false`. winit을 그 결함이 고쳐진 판으로 올리면 지운다.
+fn guard_taskbar(win: &Window) -> bool {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match win.window_handle().map(|handle| handle.as_raw()) {
+        Ok(RawWindowHandle::Win32(handle)) => nexa_sys::taskbar_guard::install(handle.hwnd.get()),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 창을 만드는 자리는 하나이고 그 뒤에 작업 표시줄 우회를 단다 — 창을 만드는 자리가 늘면 우회를 빠뜨린 창이
+    /// Windows에서 멈출 수 있다. `skip_taskbar`를 쓰면 우회가 그 일까지 건너뛰므로 함께 쓰지 않는다.
+    #[test]
+    fn the_only_window_gets_the_taskbar_guard_right_after_it_is_made() {
+        let source = include_str!("window.rs");
+        let code = source.split("#[cfg(test)]").next().unwrap_or_default();
+        let make = concat!(".create_", "window(");
+        let guard = concat!("guard_", "taskbar(&win)");
+        assert_eq!(code.matches(make).count(), 1, "one place makes a window");
+        let made = code.find(make).unwrap_or_default();
+        let guarded = code.find(guard).unwrap_or_default();
+        assert!(guarded > made, "the guard follows the window");
+        assert!(guarded - made < 400, "and nothing comes between");
+        assert!(!code.contains(concat!("with_skip_", "taskbar(")));
+    }
 
     /// 설정 화면의 답: 읽기만 한 답은 적혀 있던 글을 건드리지 않고, 켜고 끈 답은 결과를 적는다(실패가 이긴다).
     #[test]
