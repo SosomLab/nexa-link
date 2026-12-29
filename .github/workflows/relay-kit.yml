@@ -1,0 +1,35 @@
+# 릴레이 운영 묶음(packaging/relay)을 클라이언트 릴리스와 따로 낸다(사용자 확정 2026-12-29).
+# 태그 = relay-v<iroh 판>-<묶음 차수>. `v*`로 시작하지 않으므로 release.yml · 패키지 게시 · apt/dnf 저장소
+# (정식 릴리스의 v 태그만 본다)는 이 태그에 움직이지 않는다. 최신(latest) 표시도 가져가지 않는다 —
+# 가져가면 "최신 릴리스"를 보는 쪽(패키지 저장소 생성기 · 내려받기 주소)이 클라이언트를 찾지 못한다.
+name: relay-kit
+
+on:
+  push:
+    tags: ['relay-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: bundle
+        run: |
+          bash scripts/relay-bundle.sh "${GITHUB_REF_NAME}" dist
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      - name: create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --verify-tag --latest=false \
+            --title "Nexa Link relay kit ${GITHUB_REF_NAME#relay-v}" \
+            --notes-file packaging/relay/RELEASE-NOTES.md
