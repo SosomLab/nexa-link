@@ -11,6 +11,7 @@ use nlink_agent::tunnel::{
     DialBacks, ForwardConfig, Listeners, ServeConfig, StreamReport, TunnelEnd,
 };
 use nlink_core::acl::AccessList;
+use nlink_core::alias::{self, Aliases, PeerRef};
 use nlink_core::control;
 use nlink_core::id::PeerId;
 use nlink_core::policy::{EndReason, PathState, Route};
@@ -761,6 +762,86 @@ pub(crate) fn revoke(home_dir: &Path, peer: PeerId, services: &[Service]) -> Res
     }
     for service in &changes.services {
         println!("revoked {} {service}", peer.short());
+    }
+    Ok(())
+}
+
+fn alias_file(home_dir: &Path) -> Result<Aliases, String> {
+    home::load_aliases(home_dir).map_err(|e| format!("names in {}: {e}", home_dir.display()))
+}
+
+/// 이 PC가 이미 아는 기기 — 허용 목록과 맡긴 나가는 연결. ID 앞부분은 이 안에서만 풀린다.
+/// 파일을 읽지 못하면 멈춘다: 후보가 줄어든 채 풀면 둘에 맞아 거절돼야 할 앞부분이 하나로 풀릴 수 있다.
+fn known_peers(home_dir: &Path) -> Result<Vec<PeerId>, String> {
+    let mut known: Vec<PeerId> = acl_file(home_dir)?.iter().map(|(peer, _)| *peer).collect();
+    let links = home::load_links_text(home_dir)
+        .map_err(|e| format!("links in {}: {e}", home_dir.display()))?;
+    known.extend(
+        crate::links::parse_saved(&links)
+            .0
+            .iter()
+            .map(crate::links::Saved::peer),
+    );
+    Ok(known)
+}
+
+/// 명령줄에서 가리킨 말(전체 ID · 붙인 이름 · ID 앞부분)을 **전체 ID로 푼다**. 이 함수가 별칭이 닿는 마지막
+/// 자리다 — 이 뒤의 송신 · 수신 · 허용 판정 · 저장 · 기록은 전체 ID만 쓴다(사용자 확정 2026-12-29).
+/// `note` = 이름이나 앞부분으로 가리켰을 때 실제 기기를 표준 오류로 한 줄 보인다(별칭 파일이 바뀌었으면
+/// 눈에 띄게) — `proxy`만 조용하다(ssh가 접속할 때마다 그 줄을 화면에 내보낸다).
+pub(crate) fn peer(home_dir: &Path, peer: &PeerRef, note: bool) -> Result<PeerId, String> {
+    if let PeerRef::Id(id) = peer {
+        return Ok(*id);
+    }
+    let aliases = alias_file(home_dir)?;
+    let id = alias::resolve(peer, &aliases, known_peers(home_dir)?).map_err(|e| e.to_string())?;
+    if note {
+        eprintln!("{peer} = {id}");
+    }
+    Ok(id)
+}
+
+/// `alias` — 기기에 이름을 붙인다(같은 이름이 있으면 바꾼다). 기기는 전체 ID로 적어 둔다.
+pub(crate) fn alias(home_dir: &Path, name: &str, target: &PeerRef) -> Result<(), String> {
+    let _lock = edit_lock(home_dir, true)?;
+    let id = peer(home_dir, target, false)?;
+    let mut aliases = alias_file(home_dir)?;
+    let before = aliases.set(name, id).map_err(|e| format!("name: {e}"))?;
+    home::save_aliases(home_dir, &aliases)
+        .map_err(|e| format!("names in {}: {e}", home_dir.display()))?;
+    match before {
+        Some(old) if old != id => println!("{name} = {id} (was {old})"),
+        _ => println!("{name} = {id}"),
+    }
+    Ok(())
+}
+
+/// `unalias` — 이름을 뗀다. 허용 목록과 나가는 연결은 그대로다(그것들은 전체 ID로 적혀 있다).
+pub(crate) fn unalias(home_dir: &Path, name: &str) -> Result<(), String> {
+    let _lock = edit_lock(home_dir, true)?;
+    let mut aliases = alias_file(home_dir)?;
+    let Some(id) = aliases.remove(name) else {
+        return Err(format!("no device is named \"{name}\" on this PC"));
+    };
+    home::save_aliases(home_dir, &aliases)
+        .map_err(|e| format!("names in {}: {e}", home_dir.display()))?;
+    println!("removed the name {name} (it was {id})");
+    Ok(())
+}
+
+/// `aliases` — 붙인 이름을 파일 형식 그대로 보여 주고, 이름이 없는 아는 기기는 주석으로 보인다
+/// (그 기기는 ID 앞부분으로 칠 수 있다).
+pub(crate) fn aliases(home_dir: &Path) -> Result<(), String> {
+    let aliases = alias_file(home_dir)?;
+    print!("{}", aliases.to_text());
+    let mut unnamed = known_peers(home_dir)?;
+    unnamed.sort_unstable();
+    unnamed.dedup();
+    for id in unnamed.iter().filter(|id| aliases.name_of(id).is_none()) {
+        println!(
+            "# no name: {id}  (type its first characters, e.g. {})",
+            id.short()
+        );
     }
     Ok(())
 }

@@ -8,6 +8,7 @@ This notice lists everything the program sends over the network, to whom, and ho
 
 - **Your device identity** (a private key) is created on the device and never leaves it. Only the public half, the device ID, is shown to others.
 - **Your allow list, settings and audit log** are files in the settings folder on your device. Nothing uploads them.
+- **Names you give devices** (`nexa-link alias`) are kept in `aliases.conf` in the same folder: the name and the device's ID. A name is never sent to another device or to a relay; commands turn it into the device ID before anything else happens.
 - **Your links** (`nexa-link link`) are kept in `links.conf` in the same folder: the other device's ID, the service, the local port, and any address you gave for that device.
 - **The audit log is off by default.** If you turn it on (`audit.file`), it records connection attempts with the time, the other device's ID, the service and the byte count. It does not record what was sent in a session, and it does not record IP addresses.
 

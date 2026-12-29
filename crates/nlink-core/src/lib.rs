@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod acl;
+pub mod alias;
 pub mod class;
 pub mod control;
 pub mod diag;

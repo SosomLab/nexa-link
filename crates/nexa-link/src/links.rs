@@ -114,6 +114,11 @@ pub(crate) struct Saved {
 }
 
 impl Saved {
+    /// 이 링크가 가리키는 기기.
+    pub(crate) fn peer(&self) -> PeerId {
+        self.peer
+    }
+
     /// 돌지 않는 채 저장만 돼 있는 링크의 모습.
     fn info(&self) -> LinkInfo {
         LinkInfo {

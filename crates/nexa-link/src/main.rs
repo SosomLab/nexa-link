@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use cli::Command;
+use nlink_core::alias::PeerRef;
 use nlink_plat::{autostart, home, platform};
 
 fn home_dir(common: &cli::Common) -> Result<PathBuf, String> {
@@ -73,13 +74,17 @@ fn main() -> ExitCode {
             login,
         } => run::autostart(&common, program.as_deref(), login),
         Command::Verify { common, peer } => {
-            home_dir(&common).and_then(|dir| run::verify(&dir, peer))
+            home_dir(&common).and_then(|dir| run::verify(&dir, run::peer(&dir, &peer, true)?))
         }
         Command::Status(common) => home_dir(&common).and_then(|dir| run::status(&dir)),
         Command::Stop(common) => home_dir(&common).and_then(|dir| run::stop(&dir)),
         Command::Doctor(common) => home_dir(&common).and_then(|dir| run::doctor(&dir, &common)),
         Command::RelayId { common, peer } => match peer {
-            Some(peer) => run::relay_id(peer),
+            // 전체 ID는 홈 폴더 없이도 된다(릴레이 서버에서 남의 ID를 옮겨 적을 때).
+            Some(PeerRef::Id(id)) => run::relay_id(id),
+            Some(peer) => {
+                home_dir(&common).and_then(|dir| run::relay_id(run::peer(&dir, &peer, true)?))
+            }
             None => home_dir(&common)
                 .and_then(|dir| run::id_of(&dir))
                 .and_then(run::relay_id),
@@ -93,37 +98,57 @@ fn main() -> ExitCode {
             peer,
             services,
             for_secs,
-        } => home_dir(&common).and_then(|dir| run::allow(&dir, peer, &services, for_secs)),
+        } => home_dir(&common)
+            .and_then(|dir| run::allow(&dir, run::peer(&dir, &peer, true)?, &services, for_secs)),
         Command::Revoke {
             common,
             peer,
             services,
-        } => home_dir(&common).and_then(|dir| run::revoke(&dir, peer, &services)),
+        } => home_dir(&common)
+            .and_then(|dir| run::revoke(&dir, run::peer(&dir, &peer, true)?, &services)),
         Command::Allowed(common) => home_dir(&common).and_then(|dir| run::allowed(&dir)),
+        Command::Alias { common, name, peer } => {
+            home_dir(&common).and_then(|dir| run::alias(&dir, &name, &peer))
+        }
+        Command::Unalias { common, name } => {
+            home_dir(&common).and_then(|dir| run::unalias(&dir, &name))
+        }
+        Command::Aliases(common) => home_dir(&common).and_then(|dir| run::aliases(&dir)),
         Command::Link {
             common,
             peer,
             service,
             port,
             addrs,
-        } => home_dir(&common).and_then(|dir| run::link(&dir, peer, service, port, addrs)),
+        } => home_dir(&common)
+            .and_then(|dir| run::link(&dir, run::peer(&dir, &peer, true)?, service, port, addrs)),
         Command::Unlink {
             common,
             peer,
             service,
-        } => home_dir(&common).and_then(|dir| run::unlink(&dir, peer, service)),
+        } => home_dir(&common)
+            .and_then(|dir| run::unlink(&dir, run::peer(&dir, &peer, true)?, service)),
         Command::Open {
             common,
             peer,
             service,
-        } => home_dir(&common).and_then(|dir| run::open(&dir, peer, service)),
+        } => home_dir(&common)
+            .and_then(|dir| run::open(&dir, run::peer(&dir, &peer, true)?, service)),
         Command::SshConfig {
             common,
             peer,
             service,
             name,
             addrs,
-        } => run::ssh_config(&common, peer, service, name.as_deref(), &addrs),
+        } => home_dir(&common).and_then(|dir| {
+            run::ssh_config(
+                &common,
+                run::peer(&dir, &peer, true)?,
+                service,
+                name.as_deref(),
+                &addrs,
+            )
+        }),
         Command::Id(common) => home_dir(&common).and_then(|dir| run::id(&dir)),
         Command::Expose {
             common,
@@ -146,7 +171,7 @@ fn main() -> ExitCode {
             run::connect(
                 &dir,
                 &common,
-                peer,
+                run::peer(&dir, &peer, true)?,
                 service,
                 port,
                 addrs,
@@ -158,8 +183,15 @@ fn main() -> ExitCode {
             peer,
             service,
             addrs,
-        } => home_dir_noted(&common, false)
-            .and_then(|dir| run::proxy(&dir, &common, peer, service, addrs)),
+        } => home_dir_noted(&common, false).and_then(|dir| {
+            run::proxy(
+                &dir,
+                &common,
+                run::peer(&dir, &peer, false)?,
+                service,
+                addrs,
+            )
+        }),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

@@ -295,11 +295,79 @@ fn two_agents_carry_a_tcp_service_both_ways() {
 
 #[test]
 fn usage_errors_exit_with_2() {
-    for args in [&["frobnicate"][..], &[], &["connect", "nope", "rdp"]] {
+    for args in [&["frobnicate"][..], &[], &["connect", "no_pe", "rdp"]] {
         let out = Command::new(BIN).args(args).output().expect("run");
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("Usage:"));
     }
+}
+
+/// 별칭: 이름과 ID 앞부분은 명령을 받는 입구에서 전체 ID로 풀리고, 파일에는 전체 ID만 남는다.
+/// 모르는 기기는 앞부분으로 가리킬 수 없다. 에이전트 없이 파일만 다룬다(망을 건드리지 않는다).
+#[test]
+fn a_name_or_the_start_of_an_id_stands_for_the_whole_id() {
+    let home = TempHome::new("alias");
+    let (office, other) = (TempHome::new("alias-b"), TempHome::new("alias-c"));
+    let (office, other) = (agent_id(&office), agent_id(&other));
+    let run = |args: &[&str]| {
+        let out = Command::new(BIN)
+            .args(args)
+            .args(["--home", home.path()])
+            .env_remove("NLINK_HOME")
+            .output()
+            .expect("run");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    // 이름을 붙이고, 그 이름으로 허용한다 — 실제 기기를 한 줄 보이고 파일에는 전체 ID가 남는다.
+    let (code, out, _) = run(&["alias", "Office", &office]);
+    assert_eq!(
+        (code, out.trim()),
+        (Some(0), format!("office = {office}").as_str())
+    );
+    let (code, _, err) = run(&["allow", "office", "ssh"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(err.contains(&format!("office = {office}")), "{err}");
+    let allow_file = std::fs::read_to_string(home.0.join("allow.conf")).expect("allow.conf");
+    assert!(
+        allow_file.contains(&format!("allow {office} ssh")),
+        "{allow_file}"
+    );
+    assert!(
+        !allow_file.contains("office"),
+        "names never reach the allow list"
+    );
+    // 모르는 기기는 앞부분으로 찾지 않는다 — 전체 ID로 한 번 알려 준 뒤에는 앞부분이 그 기기다.
+    let short = &other[..10];
+    let (code, _, err) = run(&["allow", short, "rdp"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("no device this PC knows starts with"), "{err}");
+    assert_eq!(run(&["allow", &other, "rdp"]).0, Some(0));
+    let (code, out, err) = run(&["revoke", short, "rdp"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains("revoked"), "{out}");
+    assert!(err.contains(&format!("{short} = {other}")), "{err}");
+    // 목록: 붙인 이름은 파일 형식으로, 이름 없는 아는 기기는 주석으로.
+    assert_eq!(run(&["allow", &other, "rdp"]).0, Some(0));
+    let (_, out, _) = run(&["aliases"]);
+    assert!(out.contains(&format!("alias office {office}\n")), "{out}");
+    assert!(out.contains(&format!("# no name: {other}")), "{out}");
+    // 너무 짧은 앞부분 · ID처럼 생긴 이름 · 없는 이름.
+    assert!(run(&["allow", &other[..5], "rdp"]).2.contains("too short"));
+    assert_eq!(run(&["alias", "nlab", &office]).0, Some(2));
+    let (code, _, err) = run(&["connect", "nobody", "rdp"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("no device is named"), "{err}");
+    // 이름을 떼도 허용은 그대로다(전체 ID로 적혀 있다) — 이름만 더는 풀리지 않는다.
+    let (code, out, _) = run(&["unalias", "office"]);
+    assert_eq!(code, Some(0));
+    assert!(out.contains(&office), "{out}");
+    assert_eq!(run(&["allow", "office", "rdp"]).0, Some(1));
+    let (_, out, _) = run(&["allowed"]);
+    assert!(out.contains(&format!("allow {office} ssh")), "{out}");
 }
 
 #[test]

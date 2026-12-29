@@ -8,6 +8,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use nlink_core::acl::AccessList;
+use nlink_core::alias::Aliases;
 
 use crate::platform;
 
@@ -21,6 +22,8 @@ pub const SETTINGS_FILE: &str = "settings.conf";
 const ALLOW_FILE: &str = "allow.conf";
 /// 에이전트가 맡은 나가는 접속 목록 파일 이름(한 줄 = `link <기기 ID> <서비스> <로컬 포트> [<주소>...]`).
 const LINKS_FILE: &str = "links.conf";
+/// 기기 별칭 파일 이름(한 줄 = `alias <이름> <기기 ID>`). 이 PC에서만 쓰는 이름표다.
+const ALIAS_FILE: &str = "aliases.conf";
 
 /// 사용자 설정 폴더 규칙이 갈리는 OS 갈래.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +174,24 @@ pub fn load_links_text(home: &Path) -> io::Result<String> {
 /// 링크 목록 파일을 통째로 바꿔 쓴다(쓰는 쪽은 떠 있는 에이전트 하나뿐이다 — 에이전트 잠금).
 pub fn save_links_text(home: &Path, text: &str) -> io::Result<()> {
     save_private_text(home, LINKS_FILE, text)
+}
+
+/// 별칭 파일을 읽는다. 없으면 빈 목록. 남이 쓸 수 있는 파일은 읽지 않는다 — 그 파일은 "이 이름이 어느 기기인가"를
+/// 정하므로, 남이 고치면 사용자가 엉뚱한 기기에 접속을 걸거나 엉뚱한 기기를 허용하게 된다.
+/// 한 줄이라도 틀리면 통째로 거부한다.
+pub fn load_aliases(home: &Path) -> io::Result<Aliases> {
+    platform::check_guarded(&home.join(ALIAS_FILE), platform::Guard::Ours)?;
+    match fs::read_to_string(home.join(ALIAS_FILE)) {
+        Ok(text) => Aliases::parse(&text)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Aliases::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// 별칭 파일을 통째로 바꿔 쓴다(허용 목록과 같은 방식 · 부르는 쪽이 수정 잠금을 쥔다).
+pub fn save_aliases(home: &Path, aliases: &Aliases) -> io::Result<()> {
+    save_private_text(home, ALIAS_FILE, &aliases.to_text())
 }
 
 /// 홈 폴더의 글 파일 하나를 통째로 바꿔 쓴다 — 본인만 읽는 임시 파일에 다 쓴 뒤 이름을 바꾼다.

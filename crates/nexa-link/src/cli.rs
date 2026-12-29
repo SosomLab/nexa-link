@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 
 use nlink_core::acl::AccessList;
-use nlink_core::id::PeerId;
+use nlink_core::alias::PeerRef;
 use nlink_core::service::Service;
 
 /// 사용법(영어 — 프로그램 안에 박히는 글).
@@ -17,6 +17,13 @@ Usage:
       (--for 30m, 2h, 7d ...: the permission expires after that time; open sessions are cut then)
   nexa-link revoke <peer-id> [<service>[,<service>...]]
   nexa-link allowed
+  nexa-link alias <name> <peer-id>
+      (names a device on this PC, so that every <peer-id> below can be typed as that name;
+       the name stays on this PC, and the whole device ID is what is sent, stored and compared.
+       Without a name, the first characters of the ID (6 or more) work for a device this PC
+       already knows: one in the allow list, a link, or a named one)
+  nexa-link unalias <name>
+  nexa-link aliases
   nexa-link expose [--background] [--allow <peer-id>=<service>[,<service>...]]...
       (--background starts it without a console window and returns once it answers;
        it keeps running after this terminal is closed. See 'status' and 'stop'.)
@@ -111,7 +118,7 @@ pub(crate) enum Command {
     /// 허용 목록 파일에 더한다.
     Allow {
         common: Common,
-        peer: PeerId,
+        peer: PeerRef,
         services: Vec<Service>,
         /// 지금부터 이 초만큼만 허용한다(`--for`). 없으면 기한 없음.
         for_secs: Option<u64>,
@@ -119,15 +126,28 @@ pub(crate) enum Command {
     /// 허용 목록 파일에서 뺀다. `services`가 비면 그 기기를 통째로.
     Revoke {
         common: Common,
-        peer: PeerId,
+        peer: PeerRef,
         services: Vec<Service>,
     },
     /// 허용 목록 파일을 보여 준다.
     Allowed(Common),
+    /// 기기에 이 PC에서만 쓰는 이름을 붙인다.
+    Alias {
+        common: Common,
+        name: String,
+        peer: PeerRef,
+    },
+    /// 이름을 뗀다.
+    Unalias {
+        common: Common,
+        name: String,
+    },
+    /// 붙인 이름과, 이름 없이 앞부분으로 칠 수 있는 기기를 보여 준다.
+    Aliases(Common),
     /// 떠 있는 `expose`에게 나가는 접속을 맡긴다.
     Link {
         common: Common,
-        peer: PeerId,
+        peer: PeerRef,
         service: Service,
         port: Option<u16>,
         addrs: Vec<SocketAddr>,
@@ -135,13 +155,13 @@ pub(crate) enum Command {
     /// 맡긴 접속을 거둔다(`service`가 없으면 그 기기로 가는 것 모두).
     Unlink {
         common: Common,
-        peer: PeerId,
+        peer: PeerRef,
         service: Option<Service>,
     },
     /// 맡긴 접속을 OS의 기본 원격 프로그램으로 연다.
     Open {
         common: Common,
-        peer: PeerId,
+        peer: PeerRef,
         service: Service,
     },
     /// 떠 있는 `expose`의 상태를 보여 준다.
@@ -152,12 +172,12 @@ pub(crate) enum Command {
     /// 상대 기기와의 안전번호를 출력한다.
     Verify {
         common: Common,
-        peer: PeerId,
+        peer: PeerRef,
     },
     /// 기기 ID를 릴레이 서버 설정이 받는 표기로 출력한다(`peer`가 없으면 이 기기).
     RelayId {
         common: Common,
-        peer: Option<PeerId>,
+        peer: Option<PeerRef>,
     },
     Expose {
         common: Common,
@@ -167,7 +187,7 @@ pub(crate) enum Command {
     },
     Connect {
         common: Common,
-        peer: PeerId,
+        peer: PeerRef,
         service: Service,
         port: Option<u16>,
         addrs: Vec<SocketAddr>,
@@ -177,14 +197,14 @@ pub(crate) enum Command {
     /// ssh 설정 블록을 출력한다.
     SshConfig {
         common: Common,
-        peer: PeerId,
+        peer: PeerRef,
         service: Service,
         name: Option<String>,
         addrs: Vec<SocketAddr>,
     },
     Proxy {
         common: Common,
-        peer: PeerId,
+        peer: PeerRef,
         service: Service,
         addrs: Vec<SocketAddr>,
     },
@@ -435,6 +455,24 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
             no_extra("allowed")?;
             Ok(Command::Allowed(common))
         }
+        ["alias", name, peer] => {
+            no_extra("alias")?;
+            let name = name.to_ascii_lowercase();
+            nlink_core::alias::check_name(&name).map_err(|e| format!("name: {e}"))?;
+            let peer = peer.parse().map_err(|e| format!("peer id: {e}"))?;
+            Ok(Command::Alias { common, name, peer })
+        }
+        ["unalias", name] => {
+            no_extra("unalias")?;
+            Ok(Command::Unalias {
+                common,
+                name: name.to_ascii_lowercase(),
+            })
+        }
+        ["aliases"] => {
+            no_extra("aliases")?;
+            Ok(Command::Aliases(common))
+        }
         ["link", peer, service] => {
             only_for("link", "--allow", !allow_lines.is_empty())?;
             if addrs.len() > nlink_core::control::MAX_LINK_ADDRS {
@@ -558,6 +596,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Command, String> {
 mod tests {
     use super::*;
     use nlink_core::acl::Decision;
+    use nlink_core::id::PeerId;
 
     fn id_text(b: u8) -> String {
         PeerId::from_bytes([b; 32]).to_string()
@@ -668,7 +707,7 @@ mod tests {
             "[::1]:4001",
         ]);
         let Ok(Command::Connect {
-            peer,
+            peer: PeerRef::Id(peer),
             service,
             port,
             addrs,
@@ -688,7 +727,7 @@ mod tests {
         let a = id_text(7);
         let got = parse(&["proxy", &a, "ssh", "--addr", "127.0.0.1:4000"]);
         let Ok(Command::Proxy {
-            peer,
+            peer: PeerRef::Id(peer),
             service,
             addrs,
             ..
@@ -732,7 +771,7 @@ mod tests {
             parse(&["link", &id, "rdp", "--port", "13400"]),
             Ok(Command::Link {
                 common: Common::default(),
-                peer,
+                peer: PeerRef::Id(peer),
                 service: "rdp".parse().unwrap(),
                 port: Some(13400),
                 addrs: Vec::new(),
@@ -742,7 +781,7 @@ mod tests {
             parse(&["unlink", &id]),
             Ok(Command::Unlink {
                 common: Common::default(),
-                peer,
+                peer: PeerRef::Id(peer),
                 service: None,
             })
         );
@@ -750,7 +789,7 @@ mod tests {
             parse(&["unlink", &id, "ssh"]),
             Ok(Command::Unlink {
                 common: Common::default(),
-                peer,
+                peer: PeerRef::Id(peer),
                 service: Some("ssh".parse().unwrap()),
             })
         );
@@ -758,7 +797,7 @@ mod tests {
             parse(&["open", &id, "vnc"]),
             Ok(Command::Open {
                 common: Common::default(),
-                peer,
+                peer: PeerRef::Id(peer),
                 service: "vnc".parse().unwrap(),
             })
         );
@@ -778,7 +817,7 @@ mod tests {
             parse(&["allow", &a, "rdp, tcp:8080"]),
             Ok(Command::Allow {
                 common: Common::default(),
-                peer,
+                peer: PeerRef::Id(peer),
                 services: vec![Service::Rdp, Service::Port(8080)],
                 for_secs: None,
             })
@@ -787,7 +826,7 @@ mod tests {
             parse(&["revoke", &a, "ssh"]),
             Ok(Command::Revoke {
                 common: Common::default(),
-                peer,
+                peer: PeerRef::Id(peer),
                 services: vec![Service::Ssh]
             })
         );
@@ -795,7 +834,7 @@ mod tests {
             parse(&["revoke", &a]),
             Ok(Command::Revoke {
                 common: Common::default(),
-                peer,
+                peer: PeerRef::Id(peer),
                 services: Vec::new()
             })
         );
@@ -818,7 +857,7 @@ mod tests {
             "127.0.0.1:4000",
         ]);
         let Ok(Command::SshConfig {
-            peer,
+            peer: PeerRef::Id(peer),
             service,
             name,
             addrs,
@@ -926,15 +965,72 @@ mod tests {
         ));
         assert!(parse(&["status", "--state"]).is_err());
     }
+    /// 기기를 가리키는 자리는 전체 ID · 이름 · ID 앞부분을 받는다(푸는 것은 홈 폴더를 아는 `run::peer`).
+    /// 이름을 붙이는 명령은 이름 규칙을 여기서 본다.
+    #[test]
+    fn a_peer_may_be_typed_as_a_name_or_the_start_of_its_id() {
+        let whole = PeerId::from_bytes([7; 32]).to_string();
+        let word = |w: &str| PeerRef::Word(w.to_owned());
+        assert!(matches!(
+            parse(&["connect", "Office", "rdp"]),
+            Ok(Command::Connect { peer, .. }) if peer == word("office")
+        ));
+        assert!(matches!(
+            parse(&["allow", &whole[..10], "ssh"]),
+            Ok(Command::Allow { peer, .. }) if peer == word(&whole[..10])
+        ));
+        for command in ["revoke", "verify", "relay-id", "unlink"] {
+            assert!(parse(&[command, "office"]).is_ok(), "{command}");
+        }
+        for command in ["link", "open", "proxy", "ssh-config"] {
+            assert!(
+                parse(&[command, "office", "ssh", "--port", "1"]).is_ok()
+                    || parse(&[command, "office", "ssh"]).is_ok(),
+                "{command}"
+            );
+        }
+        // 다 친 전체 ID의 오타는 앞부분으로 넘어가지 않는다.
+        let typo = format!(
+            "{}{}",
+            &whole[..56],
+            if whole.ends_with('a') { 'b' } else { 'a' }
+        );
+        assert!(parse(&["connect", &typo, "rdp"]).is_err());
+        assert!(matches!(
+            parse(&["alias", "Office", &whole]),
+            Ok(Command::Alias { name, peer, .. })
+                if name == "office" && peer == PeerRef::Id(PeerId::from_bytes([7; 32]))
+        ));
+        assert!(matches!(
+            parse(&["alias", "office", &whole[..10]]),
+            Ok(Command::Alias { peer, .. }) if peer == word(&whole[..10])
+        ));
+        for bad in [
+            &["alias", "office"][..],
+            &["alias", "nlab", &whole],
+            &["alias", "my_pc", &whole],
+            &["alias", "office", &whole, "extra"],
+            &["unalias"],
+            &["aliases", "extra"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+        assert!(matches!(
+            parse(&["unalias", "office"]),
+            Ok(Command::Unalias { name, .. }) if name == "office"
+        ));
+        assert!(matches!(parse(&["aliases"]), Ok(Command::Aliases(_))));
+    }
+
     #[test]
     fn verify_needs_exactly_one_peer() {
         let a = PeerId::from_bytes([7; 32]).to_string();
         assert!(matches!(
             parse(&["verify", &a]),
-            Ok(Command::Verify { peer, .. }) if peer == PeerId::from_bytes([7; 32])
+            Ok(Command::Verify { peer, .. }) if peer == PeerRef::Id(PeerId::from_bytes([7; 32]))
         ));
         assert!(parse(&["verify"]).is_err());
-        assert!(parse(&["verify", "nope"]).is_err());
+        assert!(parse(&["verify", "no_pe"]).is_err());
         assert!(parse(&["verify", &a, &a]).is_err());
     }
 
@@ -958,9 +1054,9 @@ mod tests {
         ));
         assert!(matches!(
             parse(&["relay-id", &a]),
-            Ok(Command::RelayId { peer: Some(p), .. }) if p == PeerId::from_bytes([7; 32])
+            Ok(Command::RelayId { peer: Some(p), .. }) if p == PeerRef::Id(PeerId::from_bytes([7; 32]))
         ));
-        assert!(parse(&["relay-id", "not-an-id"]).is_err());
+        assert!(parse(&["relay-id", "not_an_id"]).is_err());
         assert!(parse(&["relay-id", &a, "extra"]).is_err());
     }
 
@@ -972,7 +1068,7 @@ mod tests {
             &["frobnicate"],
             &["expose", "extra"],
             &["connect", &a],
-            &["connect", "not-an-id", "rdp"],
+            &["connect", "not_an_id", "rdp"],
             &["connect", &a, "telnet"],
             &["connect", &a, "rdp", "--port", "70000"],
             &["connect", &a, "rdp", "--allow", "x=rdp"],
