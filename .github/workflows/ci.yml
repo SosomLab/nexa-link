@@ -292,6 +292,20 @@ jobs:
           cargo build --release
           EXE=""; [ "$RUNNER_OS" = Windows ] && EXE=".exe"
           echo "ui_size_bytes=$(wc -c < ../../target/ui/release/nexa-link-ui$EXE | tr -d ' ')"
+      # 숨긴 창이 메모리를 얼마나 쥐고 있는지 잰다(T-92 ⑤ · 판정하지 않는다 — 수치만 남긴다).
+      - name: window memory, shown and hidden (not judged)
+        run: |
+          EXE=""; [ "$RUNNER_OS" = Windows ] && EXE=".exe"
+          HOME_DIR="${RUNNER_TEMP:-/tmp}/nlink-ui-mem"; mkdir -p "$HOME_DIR"
+          if [ "$RUNNER_OS" = Linux ]; then
+            Xvfb :98 -screen 0 1280x800x24 >/dev/null 2>&1 &
+            XVFB=$!
+            export DISPLAY=:98
+            sleep 2
+          fi
+          bash ../../scripts/ci/ui-mem.sh "../../target/ui/release/nexa-link-ui$EXE" "$HOME_DIR"
+          [ -n "${XVFB:-}" ] && kill "$XVFB"
+          exit 0
       # 시험용 옵션(확인 단계 없는 --press · --frames · --hold-secs · --settings)은 배포 빌드에 없어야 한다 — 모르는 인자로
       # 거절(코드 2)되는지 본다. 막는 것이 cfg!(debug_assertions) 하나라, 릴리스 프로필이 바뀌면 조용히 들어온다.
       - name: test-only options are not in the release build
