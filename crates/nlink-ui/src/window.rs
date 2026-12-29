@@ -712,6 +712,10 @@ impl App {
             );
         } else {
             win.set_window_icon(icon(ICON_SMALL));
+            // 열려 있는 설정 창도 같은 그림으로.
+            if let Some(set) = &self.set_win {
+                set.window.set_window_icon(icon(ICON_SMALL));
+            }
             #[cfg(windows)]
             winit::platform::windows::WindowExtWindows::set_taskbar_icon(
                 win.as_ref(),
