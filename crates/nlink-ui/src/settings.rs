@@ -46,6 +46,31 @@ pub(crate) struct Pane {
     service: Option<bool>,
     /// 알릴 것(실패는 아니다 — 예: 다른 정의를 덮었다). `problem`이 없을 때 안내 줄 자리에 보인다.
     remark: Option<String>,
+    /// 위로 밀어 올린 만큼(px) — 창이 모니터보다 커질 수 없어 몸통이 잘릴 때 휠로 민다(평소 0).
+    shift: i32,
+    /// 마지막으로 그렸을 때 창 아래로 넘친 만큼(px) = 밀 수 있는 끝.
+    over: i32,
+    /// 그리고 보니 민 것이 끝을 넘어 있었다(창이 커졌다) — 한 장 더 그려야 한다.
+    stale: bool,
+}
+
+/// 머리띠 아래(`top`)에 온전히 놓이는 글만 그린다 — 밀려 올라간 줄이 머리띠 위에 겹쳐 그려지지 않게.
+fn text_below(
+    dc: &mut dyn DrawCtx,
+    top: i32,
+    (x, y): (i32, i32),
+    clip: Rect,
+    text: &str,
+    color: nexa_ctl::theme::Color,
+) {
+    if y >= top {
+        dc.text(x, y, clip, text, color);
+    }
+}
+
+/// 밀려 올라가 머리띠에 걸린 컨트롤의 자리 — 넓이가 없어 눌리지 않는다.
+fn gone() -> Rect {
+    Rect::new(0, 0, 0, 0)
 }
 
 /// 긴 글을 폭에 맞춰 낱말 단위로 나눈다(많아야 `max_lines`줄 — 넘는 것은 마지막 줄에 이어 붙어 잘린다).
@@ -156,6 +181,9 @@ impl Pane {
             problem: None,
             service: None,
             remark: None,
+            shift: 0,
+            over: 0,
+            stale: false,
         }
     }
 
@@ -209,7 +237,23 @@ impl Pane {
 
     fn set_open(&mut self, open: bool) {
         self.open = open;
+        self.shift = 0;
         self.toggle.set_label(toggle_label(open));
+    }
+
+    /// 휠을 굴렸다(`dy` px · 아래로 = 양수). 몸통이 창에 다 들어가 있으면 아무 일도 없다. `true` = 다시 그린다.
+    pub(crate) fn wheel(&mut self, dy: i32) -> bool {
+        let to = self.shift.saturating_add(dy).clamp(0, self.over);
+        let moved = self.open && to != self.shift;
+        if moved {
+            self.shift = to;
+        }
+        moved
+    }
+
+    /// 방금 그린 장이 낡았는가(민 것이 끝을 넘어 있어 고쳤다) — 한 번 묻고 나면 지운다.
+    pub(crate) fn take_stale(&mut self) -> bool {
+        std::mem::take(&mut self.stale)
     }
 
     /// 입력을 넘긴다.
@@ -280,6 +324,7 @@ impl Pane {
 
     /// 설정 화면의 몸통을 그린다(머리띠 아래 — 머리띠와 바탕은 `view::paint`가 그린 것 위에).
     /// 돌려주는 값 = 그린 것의 아래 끝(px) — 창이 그보다 낮으면 창이 스스로 키운다(구역이 늘어도 잘리지 않게).
+    /// 창이 더 커질 수 없으면(모니터보다 길다) 넘친 만큼을 휠로 민다(`wheel`).
     pub(crate) fn paint_body(
         &mut self,
         dc: &mut dyn DrawCtx,
@@ -293,8 +338,10 @@ impl Pane {
         let pad = px(14.0);
         let line_h = dc.text_height() + px(6.0);
         let full = Rect::new(0, 0, w, h);
-        let mut y = line_h + px(10.0) + px(10.0);
-        dc.text(pad, y, full, t(Msg::Settings), theme.accent);
+        // 머리띠의 아래 끝 — 밀려 이 위로 올라간 것은 그리지 않는다(줄 단위로 사라진다).
+        let top = line_h + px(10.0);
+        let mut y = top + px(10.0) - self.shift;
+        text_below(dc, top, (pad, y), full, t(Msg::Settings), theme.accent);
         y += line_h + px(4.0);
         let mut inv = Invalidations::default();
         for (label, group) in [
@@ -302,19 +349,30 @@ impl Pane {
             (Msg::Language, &mut self.lang),
             (Msg::ConfirmTime, &mut self.confirm),
         ] {
-            dc.text(pad + px(10.0), y, full, t(label), theme.text_dim);
+            text_below(dc, top, (pad + px(10.0), y), full, t(label), theme.text_dim);
             y += line_h;
             group.set_scale(scale);
             group.set_horizontal(Some(132));
             let height = group.preferred_height();
-            group.set_bounds(
-                Rect::new(pad + px(10.0), y, w - 2 * pad - px(10.0), height),
-                &mut inv,
-            );
-            group.paint(dc, theme);
+            if y >= top {
+                group.set_bounds(
+                    Rect::new(pad + px(10.0), y, w - 2 * pad - px(10.0), height),
+                    &mut inv,
+                );
+                group.paint(dc, theme);
+            } else {
+                group.set_bounds(gone(), &mut inv);
+            }
             y += height + px(12.0);
         }
-        dc.text(pad + px(10.0), y, full, t(Msg::AtLogin), theme.text_dim);
+        text_below(
+            dc,
+            top,
+            (pad + px(10.0), y),
+            full,
+            t(Msg::AtLogin),
+            theme.text_dim,
+        );
         y += line_h;
         let mut switches = vec![&mut self.window_login];
         if self.agent_switch {
@@ -323,15 +381,20 @@ impl Pane {
         for switch in switches {
             switch.set_scale(scale);
             let width = switch.wanted_width(dc);
-            switch.set_bounds(Rect::new(pad + px(10.0), y, width, line_h), &mut inv);
-            switch.paint(dc, theme);
+            if y >= top {
+                switch.set_bounds(Rect::new(pad + px(10.0), y, width, line_h), &mut inv);
+                switch.paint(dc, theme);
+            } else {
+                switch.set_bounds(gone(), &mut inv);
+            }
             y += line_h + px(4.0);
         }
         if self.relay_switch {
             y += px(8.0);
-            dc.text(
-                pad + px(10.0),
-                y,
+            text_below(
+                dc,
+                top,
+                (pad + px(10.0), y),
                 full,
                 t(Msg::FindingPeers),
                 theme.text_dim,
@@ -339,9 +402,13 @@ impl Pane {
             y += line_h;
             self.relay.set_scale(scale);
             let width = self.relay.wanted_width(dc);
-            self.relay
-                .set_bounds(Rect::new(pad + px(10.0), y, width, line_h), &mut inv);
-            self.relay.paint(dc, theme);
+            if y >= top {
+                self.relay
+                    .set_bounds(Rect::new(pad + px(10.0), y, width, line_h), &mut inv);
+                self.relay.paint(dc, theme);
+            } else {
+                self.relay.set_bounds(gone(), &mut inv);
+            }
             y += line_h + px(4.0);
         }
         let room = w - 2 * pad - px(10.0);
@@ -349,10 +416,10 @@ impl Pane {
             y += px(8.0);
             // 창이 낮다 — 구역 이름과 상태를 한 줄에 적는다.
             let [state, how] = service_lines(registered, cfg!(windows));
-            dc.text(pad + px(10.0), y, full, &state, theme.text_dim);
+            text_below(dc, top, (pad + px(10.0), y), full, &state, theme.text_dim);
             y += line_h;
             for line in wrap(&how, room, 2, &mut |s| dc.text_width(s)) {
-                dc.text(pad + px(10.0), y, full, &line, theme.text_dim);
+                text_below(dc, top, (pad + px(10.0), y), full, &line, theme.text_dim);
                 y += line_h;
             }
         }
@@ -363,10 +430,17 @@ impl Pane {
             (None, None) => (t(Msg::SettingsNote), theme.text_dim),
         };
         for line in wrap(note, room, 4, &mut |s| dc.text_width(s)) {
-            dc.text(pad + px(10.0), y, full, &line, color);
+            text_below(dc, top, (pad + px(10.0), y), full, &line, color);
             y += line_h;
         }
-        y + pad
+        // 알리는 아래 끝은 밀기 전의 것이다(창은 이 값으로 높이를 맞춘다).
+        let bottom = y + self.shift + pad;
+        self.over = (bottom - h).max(0);
+        if self.shift > self.over {
+            self.shift = self.over;
+            self.stale = true;
+        }
+        bottom
     }
 }
 
@@ -412,6 +486,7 @@ mod tests {
     #[derive(Default)]
     struct Probe {
         lowest: i32,
+        highest: i32,
     }
 
     impl DrawCtx for Probe {
@@ -429,6 +504,7 @@ mod tests {
         }
         fn text(&mut self, _x: i32, y: i32, _c: Rect, _t: &str, _fg: nexa_ctl::theme::Color) {
             self.lowest = self.lowest.max(y);
+            self.highest = self.highest.min(y);
         }
         fn text_width(&mut self, text: &str) -> i32 {
             i32::try_from(text.chars().count()).unwrap_or(i32::MAX) * 7
@@ -458,6 +534,44 @@ mod tests {
         assert!(full > dc.lowest + dc.text_height(), "{full} {}", dc.lowest);
         // 배율이 커지면 함께 커진다.
         assert!(pane.paint_body(&mut Probe::default(), &theme, 1280, 1120, 2.0) > full);
+    }
+
+    /// 창이 몸통보다 낮으면(모니터가 작아 더 커지지 못한다) 넘친 만큼만 밀 수 있고, 밀어도 머리띠 위로는
+    /// 아무것도 그리지 않으며 알리는 아래 끝은 그대로다. 창이 넉넉하면 밀리지 않고, 커지면 민 것이 풀린다.
+    #[test]
+    fn a_body_taller_than_the_window_scrolls_by_what_is_cut_and_no_further() {
+        let mut pane = Pane::new(&Prefs::default(), true);
+        pane.set_logins(Some(true), true);
+        pane.set_relay(Some(false));
+        pane.set_service(Some(false));
+        let theme = Theme::dark();
+        let mut dc = Probe::default();
+        let needed = pane.paint_body(&mut dc, &theme, 640, 2000, 1.0);
+        assert!(!pane.wheel(40), "a body that fits does not move");
+        let low = needed - 150;
+        assert_eq!(pane.paint_body(&mut dc, &theme, 640, low, 1.0), needed);
+        assert!(pane.wheel(60));
+        assert!(pane.wheel(10_000));
+        assert!(!pane.wheel(1), "it stops at the end");
+        let mut dc = Probe {
+            lowest: 0,
+            highest: i32::MAX,
+        };
+        assert_eq!(pane.paint_body(&mut dc, &theme, 640, low, 1.0), needed);
+        let top = dc.text_height() + 6 + 10;
+        assert!(dc.highest >= top, "{} above the header {top}", dc.highest);
+        // 밀린 끝에서는 맨 아래 줄이 창 안에 있다.
+        assert!(dc.lowest + dc.text_height() < low, "{} {low}", dc.lowest);
+        assert!(!pane.take_stale());
+        // 창이 커지면 민 것이 풀리고 한 장 더 그리라고 알린다.
+        pane.paint_body(&mut dc, &theme, 640, 2000, 1.0);
+        assert!(pane.take_stale());
+        assert!(!pane.wheel(-1) && !pane.wheel(40));
+        // 닫았다 열면 처음부터 본다.
+        pane.paint_body(&mut dc, &theme, 640, low, 1.0);
+        assert!(pane.wheel(60));
+        pane.close();
+        assert!(!pane.wheel(-60));
     }
 
     #[test]

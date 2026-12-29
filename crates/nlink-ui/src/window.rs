@@ -543,7 +543,14 @@ impl ApplicationHandler<Msg> for App {
                     MouseScrollDelta::LineDelta(_, y) => f64::from(-y) * 3.0,
                     MouseScrollDelta::PixelDelta(p) => -p.y / (20.0 * f64::from(self.scale)),
                 };
-                if self.scroll.wheel(lines) {
+                if self.pane.is_open() {
+                    // 설정 화면은 창이 모니터보다 길어지지 못해 잘렸을 때만 밀린다(줄 높이 어림 = 20 논리 픽셀).
+                    #[allow(clippy::cast_possible_truncation)]
+                    let dy = (lines * 20.0 * f64::from(self.scale)).round() as i32;
+                    if self.pane.wheel(dy) {
+                        self.request_redraw();
+                    }
+                } else if self.scroll.wheel(lines) {
                     // 굴리면 버튼의 자리가 바뀐다 — 확인을 기다리던 것은 물린다.
                     self.controls.disarm();
                     self.request_redraw();
@@ -888,6 +895,9 @@ impl App {
             self.pane_asked = 0;
         } else {
             self.pane_fit = Some((needed, i32::try_from(size.height).unwrap_or(i32::MAX)));
+        }
+        if self.pane.take_stale() {
+            win.request_redraw();
         }
         let fixed = win.is_maximized() || win.fullscreen().is_some();
         if !fixed
