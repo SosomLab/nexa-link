@@ -121,6 +121,17 @@ fn icon(side: u32, look: Look) -> Vec<u8> {
     out
 }
 
+/// 지금 상태의 앱 아이콘(창 · 작업 표시줄 · Dock) — 트레이와 같은 그림이다. RGBA · straight alpha.
+pub(crate) fn app_icon(agent: &Agent, side: u32) -> Vec<u8> {
+    icon(side, summary(agent).1)
+}
+
+/// 메뉴 머리줄: 앱 이름과 지금 도는 판 — 설치본을 바꾼 뒤 어느 판이 떠 있는지 아이콘에서 바로 보인다
+/// (형제 `nexa-clip`의 트레이 머리줄과 같다).
+pub(crate) fn version_line() -> String {
+    format!("{} v{}", crate::view::TITLE, env!("CARGO_PKG_VERSION"))
+}
+
 /// 지금 상태로 트레이에 올릴 것.
 pub(crate) fn content(agent: &Agent) -> TrayContent {
     let (state, look) = summary(agent);
@@ -132,7 +143,12 @@ pub(crate) fn content(agent: &Agent) -> TrayContent {
         items: vec![
             TrayItem::Action {
                 id: 0,
-                label: format!("{}: {state}", crate::view::TITLE),
+                label: version_line(),
+                enabled: false,
+            },
+            TrayItem::Action {
+                id: 0,
+                label: state.to_owned(),
                 enabled: false,
             },
             TrayItem::Separator,
@@ -164,9 +180,11 @@ mod tests {
             Agent::Unknown("?".to_owned()),
         ];
         let tips: Vec<String> = states.iter().map(|a| content(a).tooltip).collect();
-        assert_eq!(tips[0], "Nexa Link - asking the agent...");
-        assert_eq!(tips[1], "Nexa Link - the agent is not running");
-        assert_eq!(tips[2], "Nexa Link - the agent's state is unknown");
+        let title = crate::view::TITLE;
+        assert_eq!(tips[0], format!("{title} - asking the agent..."));
+        assert_eq!(tips[1], format!("{title} - the agent is not running"));
+        assert_eq!(tips[2], format!("{title} - the agent's state is unknown"));
+        assert_eq!(title.ends_with("(Debug)"), cfg!(debug_assertions));
         // 모름은 꺼짐과 다른 색이다("떠 있지 않다"고 말하지 않는다).
         assert_ne!(content(&states[1]).rgba, content(&states[2]).rgba);
     }
@@ -185,6 +203,28 @@ mod tests {
             })
             .collect();
         assert_eq!(enabled, [OPEN, QUIT], "nothing that changes the agent");
+        // 맨 윗줄 = 앱 이름과 판, 그 아래 = 상태(둘 다 고를 수 없는 머리줄).
+        let heads: Vec<&str> = c
+            .items
+            .iter()
+            .map_while(|it| match it {
+                TrayItem::Action {
+                    label,
+                    enabled: false,
+                    ..
+                } => Some(label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(heads.len(), 2);
+        assert!(heads[0].ends_with(concat!(" v", env!("CARGO_PKG_VERSION"))));
+        assert_eq!(heads[1], "asking the agent...");
+        // 앱 아이콘은 트레이와 같은 그림이고 상태를 따라 바뀐다.
+        assert_eq!(app_icon(&Agent::Loading, SIDE), c.rgba);
+        assert_ne!(
+            app_icon(&Agent::Loading, 64),
+            app_icon(&Agent::Unknown("?".to_owned()), 64)
+        );
     }
 
     #[test]

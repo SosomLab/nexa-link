@@ -260,7 +260,13 @@ impl Controls {
 }
 
 /// 창 제목.
-pub(crate) const TITLE: &str = "Nexa Link";
+/// 창 제목 · 트레이의 앱 이름. debug 빌드는 "(Debug)"를 붙인다 — 설치본과 개발 빌드를 제목으로 가른다
+/// (형제 저장소 `nexa-clip` · `nexa-dir3` · `nexa-beep`의 `APP_TITLE`과 같은 규칙).
+pub(crate) const TITLE: &str = if cfg!(debug_assertions) {
+    "Nexa Link (Debug)"
+} else {
+    "Nexa Link"
+};
 
 /// 넓이 `max_w`에 들어가지 않는 글은 가운데를 `...`으로 줄인다 — 앞(무슨 줄인지)과 뒤(경로의 마지막
 /// 폴더 · 기기 ID의 끝)가 함께 남게 뒤쪽을 더 많이 남긴다.

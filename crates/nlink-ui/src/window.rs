@@ -310,6 +310,8 @@ struct App {
     hidden_since: Option<Instant>,
     tray: Option<nexa_tray::TrayHandle>,
     tray_shown: Option<nexa_tray::TrayContent>,
+    /// 창 · 작업 표시줄 · Dock에 올려 둔 앱 아이콘(32px 그림으로 견준다) — 상태가 바뀔 때만 다시 올린다.
+    icon_shown: Option<Vec<u8>>,
 }
 
 impl std::fmt::Debug for App {
@@ -320,6 +322,12 @@ impl std::fmt::Debug for App {
             .finish_non_exhaustive()
     }
 }
+
+/// 앱 아이콘의 한 변(픽셀): 제목 막대 · 창 전환기 / Windows 작업 표시줄 / macOS Dock(128pt@2x까지 다시 줄이지 않게).
+const ICON_SMALL: u32 = 32;
+#[cfg(windows)]
+const ICON_TASKBAR: u32 = 64;
+const ICON_DOCK: u32 = 256;
 
 impl ApplicationHandler<Msg> for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
@@ -379,6 +387,7 @@ impl ApplicationHandler<Msg> for App {
             }
         }
         self.request_redraw();
+        self.sync_icon();
         self.start_tray();
         // 숨긴 채 떴는데 아이콘을 올리지 못했으면 연다(다시 열 길이 없는 창이 남지 않게).
         if self.start_hidden {
@@ -669,7 +678,41 @@ impl App {
     }
 
     /// 상태가 바뀌었으면 트레이의 그림 · 글을 맞춘다(같으면 OS를 부르지 않는다).
+    /// 앱 아이콘을 지금 상태의 그림으로 — 트레이가 없는 곳(Linux · `--no-tray`)에서도 상태가 아이콘에 보인다.
+    /// Windows = 제목 막대(32)와 작업 표시줄(64) · Linux X11 = 창 아이콘(Wayland는 `.desktop`의 몫이라 바뀌지
+    /// 않는다) · macOS = Dock(`nexa-tray`가 한다 — 묶음 없이 띄운 실행 파일도 제 그림을 갖는다).
+    fn sync_icon(&mut self) {
+        let Some(win) = &self.window else { return };
+        let small = crate::tray::app_icon(&self.model.agent, ICON_SMALL);
+        if self.icon_shown.as_ref() == Some(&small) {
+            return;
+        }
+        let icon = |side: u32| {
+            winit::window::Icon::from_rgba(
+                crate::tray::app_icon(&self.model.agent, side),
+                side,
+                side,
+            )
+            .ok()
+        };
+        if cfg!(target_os = "macos") {
+            nexa_tray::set_app_icon(
+                &crate::tray::app_icon(&self.model.agent, ICON_DOCK),
+                ICON_DOCK,
+            );
+        } else {
+            win.set_window_icon(icon(ICON_SMALL));
+            #[cfg(windows)]
+            winit::platform::windows::WindowExtWindows::set_taskbar_icon(
+                win.as_ref(),
+                icon(ICON_TASKBAR),
+            );
+        }
+        self.icon_shown = Some(small);
+    }
+
     fn sync_tray(&mut self) {
+        self.sync_icon();
         let Some(tray) = &self.tray else { return };
         let content = crate::tray::content(&self.model.agent);
         if self.tray_shown.as_ref() != Some(&content) {
@@ -1101,6 +1144,7 @@ pub(crate) fn run(
         hidden_since: None,
         tray: None,
         tray_shown: None,
+        icon_shown: None,
     };
     // 뜰 때 한 번 미리 읽어 둔다(뒤에서) — 설정 화면을 처음 열 때 스위치가 기본값으로 잠깐 보이지 않게.
     // 열 때마다 다시 묻는다(`input`). 로그인 때 숨겨서 뜨는 창은 건너뛴다 — 보지도 않을 것을 읽으려고
