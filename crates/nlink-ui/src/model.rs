@@ -207,12 +207,12 @@ impl Action {
                             service,
                             &who,
                             &format!("127.0.0.1:{}", link.port),
-                            &link.state.word(),
+                            &crate::i18n::link_word(link.state),
                         ],
                     ),
                     // 맡았다는 답에 줄이 없다 — 됐는지 알 수 없다.
                     (Self::Link { .. }, None) => {
-                        return Err(tf(Msg::NotConfirmed, &[&"no link line", &where_]))
+                        return Err(tf(Msg::NotConfirmed, &[&t(Msg::NoLinkLine), &where_]))
                     }
                     (_, Some(_)) => tf(Msg::Unlinked, &[service, &who]),
                     (_, None) => tf(Msg::NothingToUnlink, &[&who]),
@@ -472,7 +472,10 @@ impl Model {
                         control::RelayHealth::Connecting => Tone::Dim,
                         _ => Tone::Bad,
                     };
-                    out.push((tone, format!("{}  {}", r.health.word(), r.url)));
+                    out.push((
+                        tone,
+                        format!("{}  {}", crate::i18n::relay_word(r.health), r.url),
+                    ));
                 }
                 out.push((Tone::Head, tf(Msg::Sessions, &[&status.sessions.len()])));
                 if status.sessions.is_empty() {
@@ -527,7 +530,7 @@ impl Model {
                             "{}  127.0.0.1:{}  {}  {}",
                             link.service,
                             link.port,
-                            link.state.word(),
+                            crate::i18n::link_word(link.state),
                             peer_label(&self.names, &link.peer)
                         ),
                     ));

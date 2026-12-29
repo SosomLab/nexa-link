@@ -17,22 +17,14 @@ pub(crate) const KEY_CONFIRM_MS: &str = "ui.confirm_ms";
 pub(crate) const KEY_COPY_MS: &str = "ui.copy_feedback_ms";
 pub(crate) const KEY_FLASH_HOLD_MS: &str = "ui.flash_hold_ms";
 pub(crate) const KEY_FLASH_MS: &str = "ui.flash_ms";
+pub(crate) const KEY_DOCK_ICON: &str = "ui.dock_icon";
 
-/// 복사 버튼이 체크 표시에서 복사 아이콘으로 돌아오는 시간(ms · 형제 저장소의 `ui.copy_feedback_ms`와 같은 범위 · 기본).
-pub(crate) const COPY_MS_MIN: u64 = nexa_ctl::controls::COPY_FEEDBACK_MS_MIN;
-pub(crate) const COPY_MS_MAX: u64 = nexa_ctl::controls::COPY_FEEDBACK_MS_MAX;
+/// 기본값(범위와 기본값의 원천은 항목 표 `registry` — 시험이 둘을 대조한다).
 pub(crate) const COPY_MS_DEFAULT: u64 = nexa_ctl::controls::COPY_FEEDBACK_MS;
 /// "복사했습니다" 알림이 그대로 보이는 시간과 사라지는 데 걸리는 시간(ms).
-pub(crate) const FLASH_MS_MIN: u64 = 200;
-pub(crate) const FLASH_MS_MAX: u64 = 10_000;
 pub(crate) const FLASH_HOLD_MS_DEFAULT: u64 = 1200;
 pub(crate) const FLASH_MS_DEFAULT: u64 = 600;
-
-/// 확인 대기 시간의 범위(ms). 아래쪽은 버튼이 빠른 두 번 누름을 버리는 시간(350ms)보다 넉넉히 길어야 한다 —
-/// 짧으면 두 번째 누름이 닿기 전에 물려 Stop · Revoke가 동작할 수 없다.
-pub(crate) const CONFIRM_MS_MIN: u64 = 1000;
-pub(crate) const CONFIRM_MS_MAX: u64 = 30_000;
-/// 기본값(사용자 2026-12-27: 10초는 길다 · 3000ms).
+/// 확인 대기 시간(사용자 2026-12-27: 10초는 길다 · 3000ms).
 pub(crate) const CONFIRM_MS_DEFAULT: u64 = 3000;
 
 /// 테마 고르기.
@@ -87,15 +79,6 @@ impl LangMode {
     }
 }
 
-/// `min`~`max`의 밀리초 값을 읽는다.
-fn millis(key: &str, value: &str, min: u64, max: u64) -> Result<u64, String> {
-    value
-        .parse::<u64>()
-        .ok()
-        .filter(|ms| (min..=max).contains(ms))
-        .ok_or_else(|| format!("{key}: '{value}' is not a number from {min} to {max}"))
-}
-
 /// 창의 설정 값.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Prefs {
@@ -105,6 +88,8 @@ pub(crate) struct Prefs {
     pub(crate) copy_ms: u64,
     pub(crate) flash_hold_ms: u64,
     pub(crate) flash_ms: u64,
+    /// Dock 아이콘을 보일 것인가(macOS · 끄면 트레이 아이콘이 있는 동안 Dock과 ⌘Tab에서 사라진다).
+    pub(crate) dock_icon: bool,
     /// 이 판이 모르는 키 — 그대로 되쓴다.
     unknown: Vec<(String, String)>,
     /// 읽으면서 쓰지 못한 것(틀린 값 · 읽지 못한 파일) — 창이 알린다. 파일에 쓰이지 않는다.
@@ -120,6 +105,7 @@ impl Default for Prefs {
             copy_ms: COPY_MS_DEFAULT,
             flash_hold_ms: FLASH_HOLD_MS_DEFAULT,
             flash_ms: FLASH_MS_DEFAULT,
+            dock_icon: true,
             unknown: Vec::new(),
             problems: Vec::new(),
         }
@@ -142,54 +128,51 @@ impl Prefs {
     }
 
     fn knows(key: &str) -> bool {
-        matches!(
-            key,
-            KEY_THEME | KEY_LANG | KEY_CONFIRM_MS | KEY_COPY_MS | KEY_FLASH_HOLD_MS | KEY_FLASH_MS
-        )
+        crate::registry::find(key).is_some()
     }
 
-    /// 키 하나를 정한다. 모르는 키나 틀린 값이면 까닭(영어 — 로그용)을 돌려준다.
+    /// 키 하나를 정한다. 모르는 키나 틀린 값이면 까닭(영어 — 로그용). 무엇이 맞는 값인지는 항목 표
+    /// (`registry`)가 정한다 — 여기는 맞다고 본 값을 제 자리에 넣기만 한다.
     pub(crate) fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
         let value = value.trim();
+        crate::registry::check(key, value)?;
+        let number = || value.parse::<u64>().unwrap_or_default();
         match key {
-            KEY_THEME => {
-                self.theme = ThemeMode::from_code(value)
-                    .ok_or_else(|| format!("{key}: '{value}' is not system, light or dark"))?;
-            }
-            KEY_LANG => {
-                self.lang = LangMode::from_code(value)
-                    .ok_or_else(|| format!("{key}: '{value}' is not system, en or ko"))?;
-            }
-            KEY_CONFIRM_MS => {
-                self.confirm_ms = millis(key, value, CONFIRM_MS_MIN, CONFIRM_MS_MAX)?;
-            }
-            KEY_COPY_MS => self.copy_ms = millis(key, value, COPY_MS_MIN, COPY_MS_MAX)?,
-            KEY_FLASH_HOLD_MS => {
-                self.flash_hold_ms = millis(key, value, FLASH_MS_MIN, FLASH_MS_MAX)?;
-            }
-            KEY_FLASH_MS => self.flash_ms = millis(key, value, FLASH_MS_MIN, FLASH_MS_MAX)?,
+            KEY_THEME => self.theme = ThemeMode::from_code(value).unwrap_or_default(),
+            KEY_LANG => self.lang = LangMode::from_code(value).unwrap_or_default(),
+            KEY_CONFIRM_MS => self.confirm_ms = number(),
+            KEY_COPY_MS => self.copy_ms = number(),
+            KEY_FLASH_HOLD_MS => self.flash_hold_ms = number(),
+            KEY_FLASH_MS => self.flash_ms = number(),
+            KEY_DOCK_ICON => self.dock_icon = value == "on",
             _ => return Err(format!("unknown setting '{key}'")),
         }
         Ok(())
     }
 
-    /// 파일에 쓸 글.
+    /// 키의 지금 값(파일에 적는 꼴). 모르는 키면 `None`.
+    pub(crate) fn get(&self, key: &str) -> Option<String> {
+        Some(match key {
+            KEY_THEME => self.theme.code().to_owned(),
+            KEY_LANG => self.lang.code().to_owned(),
+            KEY_CONFIRM_MS => self.confirm_ms.to_string(),
+            KEY_COPY_MS => self.copy_ms.to_string(),
+            KEY_FLASH_HOLD_MS => self.flash_hold_ms.to_string(),
+            KEY_FLASH_MS => self.flash_ms.to_string(),
+            KEY_DOCK_ICON => if self.dock_icon { "on" } else { "off" }.to_owned(),
+            _ => return None,
+        })
+    }
+
+    /// 파일에 쓸 글 — 기본값과 다른 키만 적는다(형제 nexa-sql과 같다: 기본값이 바뀌는 판으로 올려도 사용자가
+    /// 고르지 않은 값이 옛 기본값으로 굳지 않는다).
     pub(crate) fn serialize(&self) -> String {
-        let confirm = self.confirm_ms.to_string();
-        let copy = self.copy_ms.to_string();
-        let hold = self.flash_hold_ms.to_string();
-        let fade = self.flash_ms.to_string();
-        nexa_conf::serialize(
-            &[
-                (KEY_THEME, self.theme.code()),
-                (KEY_LANG, self.lang.code()),
-                (KEY_CONFIRM_MS, &confirm),
-                (KEY_COPY_MS, &copy),
-                (KEY_FLASH_HOLD_MS, &hold),
-                (KEY_FLASH_MS, &fade),
-            ],
-            &self.unknown,
-        )
+        let changed: Vec<(&str, String)> = crate::registry::stored_entries()
+            .filter_map(|e| Some((e.key, self.get(e.key)?)))
+            .filter(|(key, value)| crate::registry::find(key).is_some_and(|e| e.default != value))
+            .collect();
+        let pairs: Vec<(&str, &str)> = changed.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        nexa_conf::serialize(&pairs, &self.unknown)
     }
 
     /// 파일에서 읽는다 — 없거나 읽을 수 없으면 기본값(창을 띄울 때 — 보여 주기만 한다).
@@ -276,8 +259,23 @@ mod tests {
         changed.set(KEY_THEME, "light").expect("theme");
         changed.set(KEY_LANG, " ko ").expect("lang");
         changed.set(KEY_CONFIRM_MS, "5000").expect("confirm");
+        changed.set(KEY_DOCK_ICON, "off").expect("dock");
         assert_eq!(Prefs::parse(&changed.serialize()), changed);
         assert_ne!(changed, prefs);
+        // 기본값과 같은 키는 적지 않는다 — 고른 것만 남는다.
+        assert_eq!(prefs.serialize(), "_schema=1\n");
+        let text = changed.serialize();
+        assert_eq!(
+            text,
+            "_schema=1\nui.lang=ko\nui.theme=light\nui.dock_icon=off\nui.confirm_ms=5000\n"
+        );
+        // 기본값으로 되돌리면 그 줄이 사라진다.
+        changed.set(KEY_THEME, "system").expect("back");
+        assert!(!changed.serialize().contains("ui.theme"));
+        // 항목 표의 기본값이 이 구조체의 기본값이다.
+        for e in crate::registry::stored_entries() {
+            assert_eq!(prefs.get(e.key).as_deref(), Some(e.default), "{}", e.key);
+        }
     }
 
     #[test]
@@ -289,8 +287,8 @@ mod tests {
         assert_eq!(prefs.lang, LangMode::System);
         assert_eq!(prefs.confirm_ms, CONFIRM_MS_DEFAULT);
         assert!(prefs.serialize().contains("ui.later=kept\n"));
-        // 틀린 값의 줄은 되쓸 때 아는 키의 기본값 한 줄만 남는다(같은 키 두 줄 금지).
-        assert_eq!(prefs.serialize().matches("ui.theme=").count(), 1);
+        // 틀린 값의 줄은 되쓸 때 사라진다(기본값이라 적지 않는다).
+        assert_eq!(prefs.serialize().matches("ui.theme=").count(), 0);
         // 틀린 값 셋은 알릴 것으로 남는다(모르는 키와 줄이 아닌 것은 아니다) · 파일에는 쓰이지 않는다.
         assert_eq!(prefs.problems.len(), 3, "{:?}", prefs.problems);
         assert!(prefs.problems[0].contains("ui.theme") && prefs.problems[0].contains("purple"));

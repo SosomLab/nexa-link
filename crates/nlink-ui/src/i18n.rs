@@ -3,7 +3,8 @@
 //! 한 키 = 한 줄 두 언어([`catalog!`])라 빠진 글과 어긋난 글이 한눈에 보인다. 새 글 = 줄 하나.
 //! 언어는 프로세스에 하나다([`set_lang`]) — 창을 띄울 때만 정한다. `--dump` · `--press`는 정하지 않으므로
 //! 언제나 영어로 찍는다(스크립트와 시험이 읽는 글이 OS 언어에 따라 바뀌지 않게).
-//! 에이전트 · OS가 준 글(오류 원문 · 릴레이 상태 낱말 · 서비스 이름)은 옮기지 않는다.
+//! 에이전트 · OS가 준 글(오류 원문 · 서비스 이름)은 옮기지 않는다. 연결 · 릴레이의 상태는 낱말이 아니라 값으로
+//! 오므로 창이 제 글로 적는다([`link_word`] · [`relay_word`]).
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -75,6 +76,18 @@ catalog! {
     Linked => "{} of {} is at {} on this PC ({})", "{} · 기기 {} — 이 PC의 {}로 접속합니다({})";
     Unlinked => "disconnected {} of {}", "끊었습니다: {} · 기기 {}";
     NothingToUnlink => "nothing to disconnect for {} (it was already gone)", "기기 {}에서 끊을 것이 없습니다(이미 없습니다)";
+    LinkConnecting => "connecting", "연결 중";
+    LinkOpening => "opening", "여는 중";
+    LinkDirect => "direct", "직접 연결";
+    LinkRefused => "refused", "거절됨";
+    LinkUnavailable => "unavailable", "서비스에 닿지 못함";
+    LinkRetrying => "retrying", "다시 시도 중";
+    LinkStopped => "stopped", "멈춤";
+    NoLinkLine => "no link line", "연결 줄이 없음";
+    RelayConnecting => "connecting", "연결 중";
+    RelayConnected => "connected", "연결됨";
+    RelayRefused => "refused", "거절됨";
+    RelayFailing => "failing", "실패 · 다시 시도 중";
     Links => "Outgoing connections ({})", "나가는 연결 ({})";
     ConnectTo => "Connect to a device", "기기에 연결";
     // 시킨 일의 결과.
@@ -130,36 +143,70 @@ catalog! {
     LinesBelow => "... {} more lines (scroll down)", "... 아래로 {}줄 (아래로 스크롤)";
     // 설정 화면.
     Settings => "Settings", "설정";
-    Back => "Back", "돌아가기";
     Theme => "Theme", "테마";
     Language => "Language", "언어";
     ConfirmTime => "Time to press Stop or Revoke again", "중지 · 회수를 다시 누를 시간";
-    FollowOs => "Follow the OS", "OS를 따름";
     Light => "Light", "밝게";
     Dark => "Dark", "어둡게";
-    SettingsNote => "Saved as you choose (ui.conf in the settings folder).", "고르는 대로 저장됩니다(설정 폴더의 ui.conf).";
     SettingsNotSaved => "Not saved: {}", "저장하지 못했습니다: {}";
     SettingsNowhere => "no settings folder for this user", "이 사용자의 설정 폴더가 없습니다";
     SettingsFileProblem => "ui.conf - not used: {}", "ui.conf - 쓰지 못했습니다: {}";
     SettingsFileProblems => "ui.conf - not used: {} (and {} more)", "ui.conf - 쓰지 못했습니다: {} (외 {}개)";
-    AtLogin => "When I log in", "로그인할 때";
+    CatGeneral => "General", "일반";
+    CatBehavior => "Behavior", "동작";
+    CatStartup => "Startup", "시작";
+    CatNetwork => "Network", "네트워크";
+    SearchSettings => "Search settings", "설정 검색";
+    NoSettingMatches => "No setting matches '{}'", "'{}'에 맞는 설정이 없습니다";
+    LanguageDesc => "Language of this window", "이 창의 언어";
+    ThemeDesc => "Follow the system or pick one", "시스템을 따르거나 하나를 고릅니다";
+    SystemChoice => "System ({})", "시스템 ({})";
+    LangEnglish => "English", "English";
+    LangKorean => "Korean", "한국어";
+    DockIcon => "Show Dock icon", "Dock 아이콘 표시";
+    DockIconDesc => "macOS only: off hides the app from the Dock and Cmd+Tab while its menu bar icon is there. Open the window from that icon.", "macOS 전용: 끄면 메뉴 막대 아이콘이 있는 동안 Dock과 Cmd+Tab에서 앱이 사라집니다. 창은 그 아이콘에서 엽니다.";
+    DockNoTray => "The menu bar icon is not there, so the Dock icon stays.", "메뉴 막대 아이콘이 없어 Dock 아이콘을 그대로 둡니다.";
+    ConfirmDesc => "How long Stop, Revoke and Disconnect wait for the second press, in milliseconds", "중지 · 회수 · 끊기가 두 번째 누름을 기다리는 시간(ms)";
+    CopyTime => "Copy check mark time", "복사 체크 표시 시간";
+    CopyTimeDesc => "How long a copy button shows its check mark, in milliseconds", "복사 버튼이 체크 표시를 보이는 시간(ms)";
+    FlashHold => "Notice time", "알림 표시 시간";
+    FlashHoldDesc => "How long a notice such as 'Copied' stays before it fades, in milliseconds", "'복사했습니다' 같은 알림이 사라지기 전에 머무는 시간(ms)";
+    FlashFade => "Notice fade time", "알림이 사라지는 시간";
+    FlashFadeDesc => "How long a notice takes to fade out, in milliseconds", "알림이 사라지는 데 걸리는 시간(ms)";
+    OpenWindowDesc => "Starts this window hidden, with only its tray icon, when you log in", "로그인할 때 이 창을 숨긴 채(트레이 아이콘만) 띄웁니다";
+    StartAgentDesc => "Starts 'nexa-link expose' for this folder when you log in", "로그인할 때 이 폴더로 'nexa-link expose'를 띄웁니다";
+    ServiceTitle => "System service", "시스템 서비스";
+    ServiceDesc => "Starts at boot, before anyone logs in. It is registered from the command line.", "부팅할 때 · 로그인 전부터 뜹니다. 등록은 명령줄에서 합니다.";
+    RelayServer => "Relay server", "릴레이 서버";
+    RelayServerDesc => "Where this device and its peers find each other. Sessions go directly between the PCs. A relay sees this device's ID and IP address and which device it looks for; it cannot read your sessions.", "이 기기와 상대가 서로를 찾는 곳입니다. 세션은 PC끼리 직접 오갑니다. 릴레이는 이 기기의 ID와 IP 주소, 찾는 기기를 보지만 세션 내용은 읽지 못합니다.";
+    RelayNone => "None", "없음";
+    RelayEnter => "Enter an address...", "직접 입력...";
+    RelayUnread => "Could not read the tunnel's settings (nexa-link config).", "터널의 설정을 읽지 못했습니다(nexa-link config).";
+    RelaySaved => "Saved.", "저장했습니다.";
+    RelayNow => "The running agent uses: {}", "지금 떠 있는 에이전트가 쓰는 것: {}";
+    RelayNowNone => "The running agent uses no relay.", "지금 떠 있는 에이전트는 릴레이를 쓰지 않습니다.";
+    RelayToken => "A relay that asks for a token: set net.relay_token in settings.conf by hand (it is not shown or set here).", "토큰이 필요한 릴레이: settings.conf의 net.relay_token에 직접 적습니다(여기서는 보이지도 바꾸지도 않습니다).";
+    DefaultIs => "Default: {}", "기본값: {}";
+    Reset => "Reset", "초기화";
+    NumberRange => "Enter a number from {} to {}", "{}부터 {}까지의 숫자를 넣으세요";
+    SwitchOn => "On", "켬";
+    SwitchOff => "Off", "끔";
+    CopiedKey => "Copied {}", "{} 복사했습니다";
+    SettingsOf => "{} - Settings", "{} - 설정";
+    Reading => "reading...", "읽는 중...";
     OpenWindowAtLogin => "Open this window", "이 창 열기";
     StartAgentAtLogin => "Start the agent", "에이전트 시작";
     LoginNotChanged => "Not changed: {}", "바꾸지 못했습니다: {}";
     LoginLost => "A login item starts a program that is no longer there. Turn the switch off and on again.", "로그인 항목이 이제 없는 프로그램을 가리킵니다. 스위치를 껐다가 다시 켜세요.";
     LoginReplaced => "On. It replaced a different definition at {}", "켰습니다. {}에 있던 다른 정의를 덮어썼습니다";
     LoginRemovedOther => "Off. The definition it removed was not the one this window writes: {}", "껐습니다. 지운 정의는 이 창이 적는 것과 달랐습니다: {}";
-    SystemService => "System service (starts at boot, before anyone logs in)", "시스템 서비스(부팅할 때 · 로그인 전부터)";
     ServiceOn => "{}: registered", "{}: 등록됨";
     ServiceOff => "{}: not registered", "{}: 등록 안 됨";
     ServiceHowOn => "To register it, run as an administrator: {}", "등록하려면 관리자 권한으로 실행: {}";
     ServiceHowOff => "To remove it, run as an administrator: {}", "해제하려면 관리자 권한으로 실행: {}";
-    FindingPeers => "Finding peers", "상대 찾기";
-    UsePublicRelay => "Use the SosomLab public relay", "SosomLab 공용 릴레이 사용";
     RelayNotChanged => "Not changed: {}", "바꾸지 못했습니다: {}";
     RelayOn => "On. The public relay sees this device's ID and IP address and which device it looks for; it cannot read your sessions. The other PC must turn it on too.", "켰습니다. 공용 릴레이는 이 기기의 ID와 IP 주소, 찾는 상대를 봅니다(세션 내용은 읽을 수 없습니다). 상대 PC도 켜야 합니다.";
     RelayOff => "Off.", "껐습니다.";
-    RelayOwn => "It has no effect while net.relay names relays of your own.", "net.relay에 직접 정한 릴레이가 있는 동안에는 쓰이지 않습니다.";
     RelayRestart => "Stop the agent and start it again to apply.", "에이전트를 멈췄다가 다시 시작해야 적용됩니다.";
     LoginNoAgent => "cannot find the nexa-link program beside this window", "이 창 옆에서 nexa-link 프로그램을 찾지 못했습니다";
     // 에이전트에 닿지 못한 까닭.
@@ -178,6 +225,31 @@ catalog! {
     TrayUdpHeld => "a UDP session is held", "UDP 세션이 막혀 있습니다";
     TrayOpen => "Open window", "창 열기";
     TrayQuit => "Quit this window (the agent keeps running)", "이 창 끝내기(에이전트는 계속 실행됩니다)";
+}
+
+/// 나가는 연결의 상태를 지금 언어로(영어는 명령줄 `status`가 찍는 낱말과 같다).
+pub(crate) fn link_word(state: nlink_core::control::LinkState) -> &'static str {
+    use nlink_core::control::LinkState as S;
+    t(match state {
+        S::Connecting => Msg::LinkConnecting,
+        S::Opening => Msg::LinkOpening,
+        S::Direct => Msg::LinkDirect,
+        S::Refused => Msg::LinkRefused,
+        S::Unavailable => Msg::LinkUnavailable,
+        S::Retrying => Msg::LinkRetrying,
+        S::Stopped => Msg::LinkStopped,
+    })
+}
+
+/// 릴레이와의 연결 상태를 지금 언어로.
+pub(crate) fn relay_word(health: nlink_core::control::RelayHealth) -> &'static str {
+    use nlink_core::control::RelayHealth as H;
+    t(match health {
+        H::Connecting => Msg::RelayConnecting,
+        H::Connected => Msg::RelayConnected,
+        H::Refused => Msg::RelayRefused,
+        H::Failing => Msg::RelayFailing,
+    })
 }
 
 /// 정해 둔 언어의 글(한국어가 비어 있으면 영어).
@@ -255,6 +327,27 @@ mod tests {
         assert_eq!(resolve(LangMode::Ko, None), Lang::Ko);
         assert_eq!(tr(Lang::Ko, Msg::Stop), "중지");
         assert_eq!(tr(Lang::En, Msg::Stop), "Stop");
+    }
+
+    /// 영어의 상태 낱말은 명령줄이 찍는 것과 같다(`--dump`를 읽는 스크립트와 설명서가 같은 낱말을 본다).
+    #[test]
+    fn state_words_in_english_are_the_ones_the_command_line_prints() {
+        use nlink_core::control::{LinkState as S, RelayHealth as H};
+        for state in [
+            S::Connecting,
+            S::Opening,
+            S::Direct,
+            S::Refused,
+            S::Unavailable,
+            S::Retrying,
+            S::Stopped,
+        ] {
+            assert_eq!(link_word(state), state.word());
+        }
+        for health in [H::Connecting, H::Connected, H::Refused, H::Failing] {
+            assert_eq!(relay_word(health), health.word());
+        }
+        assert_eq!(tr(Lang::Ko, Msg::LinkDirect), "직접 연결");
     }
 
     /// 시험은 언어를 바꾸지 않는다 — 전역이라 다른 시험(영어 글을 대조한다)이 흔들린다.

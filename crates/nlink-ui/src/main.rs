@@ -6,7 +6,7 @@
 //!
 //!   nexa-link-ui [--home <dir> | --system]     창을 띄운다
 //!   nexa-link-ui --dump [--home <dir> | --system]   창 없이 같은 내용을 글로 찍고 끝난다(시험 · 스크립트용)
-//!   nexa-link-ui --frames <n> [--hold-secs <s>] [--settings [--height <px>]] [--home <dir> | --system]   창을 띄워 n장을 그리고(s초 띄워 둔 뒤) 스스로 끝난다(시험용 · debug 빌드에만
+//!   nexa-link-ui --frames <n> [--hold-secs <s>] [--settings] [--home <dir> | --system]   창을 띄워 n장을 그리고(s초 띄워 둔 뒤) 스스로 끝난다(시험용 · debug 빌드에만
 //!                                                          — 일회용 CI 러너에서 창이 실제로 뜨고 그려지는지 본다)
 //!   nexa-link-ui --press <n> [--home <dir> | --system]   창 없이 덤프의 n번째 버튼이 하는 일을 한다(시험용 · debug 빌드에만)
 // Windows에서 까만 콘솔 창을 함께 띄우지 않는다(표준 출력을 다른 곳으로 돌리면 `--dump`는 그대로 찍힌다).
@@ -15,6 +15,7 @@
 mod i18n;
 mod model;
 mod prefs;
+mod registry;
 mod settings;
 mod tray;
 mod view;
@@ -27,7 +28,8 @@ use nlink_plat::{home, platform};
 
 use i18n::{t, tf, Msg};
 
-const USAGE: &str = "usage: nexa-link-ui [--dump] [--set <key>=<value>] [--home <dir> | --system]
+const USAGE_TEXT: &str =
+    "usage: nexa-link-ui [--dump] [--set <key>=<value>] [--home <dir> | --system]
        nexa-link-ui --start-agent [--home <dir>]
 
   --dump         print what the window would show and exit (no window)
@@ -36,10 +38,9 @@ const USAGE: &str = "usage: nexa-link-ui [--dump] [--set <key>=<value>] [--home 
                  this program, then the per-user folder)
   --system       watch the device-wide agent (the installed service)
   --set <key>=<value>
-                 change a setting of the window and exit (no window): ui.theme
-                 (system, light, dark), ui.lang (system, en, ko), ui.confirm_ms
-                 (1000 to 30000); the same choices as the Settings screen
-  --no-tray      no tray icon; closing the window quits
+                 change a setting of the window and exit (no window); the
+                 same settings as the Settings window:
+{SET_KEYS}  --no-tray      no tray icon; closing the window quits
                  (with a tray icon, closing only hides the window)
   --hidden       start with only the tray icon (the window opens from it); this is
                  how the window starts at login when you switch that on in Settings
@@ -71,10 +72,8 @@ struct Args {
     hold_secs: u64,
     /// 다 그린 뒤 창을 숨긴 채 띄워 둔다(`--then-hide` · 시험용 — 숨긴 창의 메모리를 잰다).
     then_hide: bool,
-    /// 설정 화면을 연 채로 띄운다(`--settings` · 시험용 — `--frames`와 함께).
+    /// 설정 창을 연 채로 띄운다(`--settings` · 시험용 — `--frames`와 함께).
     settings: bool,
-    /// 처음 창 높이(`--height` · 시험용 — `--settings`와 함께).
-    height: Option<u32>,
     home: Option<String>,
     system: bool,
     no_tray: bool,
@@ -106,15 +105,6 @@ fn parse(args: &[&str]) -> Result<Args, String> {
             }
             "--settings" if cfg!(debug_assertions) => out.settings = true,
             "--then-hide" if cfg!(debug_assertions) => out.then_hide = true,
-            "--height" if cfg!(debug_assertions) => {
-                let h = it.next().ok_or("--height needs a number")?;
-                out.height = Some(
-                    h.parse()
-                        .ok()
-                        .filter(|h| (100..=2000).contains(h))
-                        .ok_or_else(|| format!("'{h}' is not a window height (100 to 2000)"))?,
-                );
-            }
             "--frames" if cfg!(debug_assertions) => {
                 let n = it.next().ok_or("--frames needs a number")?;
                 let n: u32 = n
@@ -172,9 +162,6 @@ fn parse(args: &[&str]) -> Result<Args, String> {
     if out.settings && out.frames.is_none() {
         return Err("--settings needs --frames".to_owned());
     }
-    if out.height.is_some() && !out.settings {
-        return Err("--height needs --settings".to_owned());
-    }
     if out.system && out.home.is_some() {
         return Err("--home and --system cannot be used together".to_owned());
     }
@@ -204,6 +191,11 @@ fn prefs_path(args: &Args, home: &Path) -> Option<PathBuf> {
     }
     let env = |name: &str| std::env::var(name).ok();
     home::resolve_home(None, env, None, platform::OS_KIND).map(|dir| dir.join(prefs::FILE))
+}
+
+/// 도움말 — `--set`이 받는 키는 항목 표(`registry`)에서 나온다(설정 창과 같은 표).
+fn usage() -> String {
+    USAGE_TEXT.replace("{SET_KEYS}", &registry::set_help())
 }
 
 /// 창의 설정 하나를 바꿔 저장한다(설정 화면과 같은 일 — 창 없이).
@@ -341,16 +333,9 @@ fn last_line(stderr: &str) -> Option<String> {
     Some(line.chars().take(MAX_CHARS).collect())
 }
 
-/// 공용 릴레이 스위치(`net.public_relay` · DR-29)의 지금 상태.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RelayState {
-    /// 스위치가 켜져 있는가(설정 파일에 적힌 대로).
-    pub(crate) on: bool,
-    /// 직접 정한 릴레이(`net.relay`)가 있는가 — 있으면 스위치는 쓰이지 않는다.
-    pub(crate) own: bool,
-}
+use settings::{RelayPick, RelayState};
 
-/// `nexa-link config`가 찍은 글에서 스위치의 상태를 읽는다(순수). 그 줄이 없으면(옛 판) `None`.
+/// `nexa-link config`가 찍은 글에서 릴레이 고르기를 읽는다(순수). 스위치의 줄이 없으면(옛 판) `None`.
 fn relay_state_in(config: &str) -> Option<RelayState> {
     let value = |key: &str| {
         config
@@ -365,7 +350,7 @@ fn relay_state_in(config: &str) -> Option<RelayState> {
     };
     Some(RelayState {
         on,
-        own: value("net.relay").is_some_and(|v| !v.is_empty()),
+        own: value("net.relay").unwrap_or_default().to_owned(),
     })
 }
 
@@ -383,14 +368,24 @@ fn relay_state_with(program: &Path, home: &Path) -> Option<RelayState> {
     relay_state_in(&String::from_utf8_lossy(&out.stdout))
 }
 
-/// 공용 릴레이 스위치의 지금 상태 — 터널의 설정이라 `nexa-link config`에 묻는다(창은 그 파일을 읽지 않는다).
-/// 알 수 없으면(프로그램이 없다 · 설정 파일이 틀렸다 · 옛 판) `None` — 스위치를 보이지 않는다.
+/// 릴레이 고르기의 지금 상태 — 터널의 설정이라 `nexa-link config`에 묻는다(창은 그 파일을 읽지 않는다).
+/// 알 수 없으면(프로그램이 없다 · 설정 파일이 틀렸다 · 옛 판) `None` — 콤보를 잠근다.
 pub(crate) fn relay_state(home: &Path) -> Option<RelayState> {
     relay_state_with(&agent_program(), home)
 }
 
-fn set_public_relay_with(program: &Path, home: &Path, on: bool) -> Result<(), String> {
-    let pair = format!("net.public_relay={}", if on { "on" } else { "off" });
+/// 고른 릴레이를 터널의 설정으로 옮기면 무엇을 적는가(순수) — `nexa-link config --set`에 차례로 넘길
+/// `<키>=<값>`. 공용 = 직접 정한 것을 비우고 스위치를 켠다 · 없음 = 스위치를 끄고 비운다 · 직접 넣은 주소 =
+/// `net.relay`만(스위치는 그대로 둔다 — 직접 정한 릴레이가 있으면 쓰이지 않는다).
+fn relay_sets(pick: &RelayPick) -> Vec<String> {
+    match pick {
+        RelayPick::Public => vec!["net.relay=".to_owned(), "net.public_relay=on".to_owned()],
+        RelayPick::None => vec!["net.public_relay=off".to_owned(), "net.relay=".to_owned()],
+        RelayPick::Own(url) => vec![format!("net.relay={url}")],
+    }
+}
+
+fn config_set_with(program: &Path, home: &Path, pair: &str) -> Result<(), String> {
     let out = platform::background_command(program)
         .arg("config")
         .arg("--set")
@@ -406,25 +401,29 @@ fn set_public_relay_with(program: &Path, home: &Path, on: bool) -> Result<(), St
     Err(last_line(&String::from_utf8_lossy(&out.stderr)).unwrap_or_else(|| out.status.to_string()))
 }
 
-/// 공용 릴레이 스위치를 켜거나 끈다 — `nexa-link config --set net.public_relay=on|off`와 같은 일(DR-18).
-/// 돌려주는 것 = 알릴 것: 켰을 때 누구에게 무엇이 가는가 · 쓰이지 않는 경우 · 다시 띄워야 적용된다는 것.
-pub(crate) fn set_public_relay(home: &Path, on: bool) -> Result<String, String> {
-    let program = agent_program();
-    set_public_relay_with(&program, home, on)?;
-    let own = relay_state_with(&program, home).is_some_and(|s| s.own);
-    let status = nlink_core::control::Request::Status.encode();
-    let running = platform::control_ask(home, &status).is_ok();
-    Ok(relay_remark(on, own, running))
+fn set_relay_with(program: &Path, home: &Path, pick: &RelayPick) -> Result<(), String> {
+    relay_sets(pick)
+        .iter()
+        .try_for_each(|pair| config_set_with(program, home, pair))
 }
 
-/// 스위치를 바꾼 뒤 알릴 글(순수).
-fn relay_remark(on: bool, own: bool, running: bool) -> String {
-    let mut parts = vec![t(if on { Msg::RelayOn } else { Msg::RelayOff })];
-    if on && own {
-        parts.push(t(Msg::RelayOwn));
-    }
-    // 직접 정한 릴레이를 쓰는 에이전트는 이 스위치로 달라질 것이 없다.
-    if running && !own {
+/// 릴레이를 고른다 — `nexa-link config --set`과 같은 일(DR-18 · 창은 `settings.conf`를 직접 만지지 않는다).
+/// 돌려주는 것 = 알릴 것: 공용을 켰을 때 누구에게 무엇이 가는가 · 떠 있는 에이전트는 다시 띄워야 적용된다는 것.
+pub(crate) fn set_relay(home: &Path, pick: &RelayPick) -> Result<String, String> {
+    set_relay_with(&agent_program(), home, pick)?;
+    let status = nlink_core::control::Request::Status.encode();
+    let running = platform::control_ask(home, &status).is_ok();
+    Ok(relay_remark(pick, running))
+}
+
+/// 릴레이를 고른 뒤 알릴 글(순수).
+fn relay_remark(pick: &RelayPick, running: bool) -> String {
+    let mut parts = vec![t(match pick {
+        RelayPick::Public => Msg::RelayOn,
+        RelayPick::None => Msg::RelayOff,
+        RelayPick::Own(_) => Msg::RelaySaved,
+    })];
+    if running {
         parts.push(t(Msg::RelayRestart));
     }
     parts.join(" ")
@@ -545,13 +544,13 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     if args.iter().any(|a| matches!(*a, "--help" | "-h")) {
-        say_text(USAGE);
+        say_text(&usage());
         return ExitCode::SUCCESS;
     }
     let args = match parse(&args) {
         Ok(args) => args,
         Err(e) => {
-            eprintln!("nexa-link-ui: {e}\n{USAGE}");
+            eprintln!("nexa-link-ui: {e}\n{}", usage());
             return ExitCode::from(2);
         }
     };
@@ -644,7 +643,6 @@ fn main() -> ExitCode {
             frames: args.frames,
             hold: std::time::Duration::from_secs(args.hold_secs),
             settings: args.settings,
-            height: args.height,
             then_hide: args.then_hide,
         },
         !args.no_tray,
@@ -707,23 +705,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_relay_switch_is_read_from_what_config_prints() {
-        let text = "# settings file: x\n_schema=1\n# on = find peers (off | on)\nnet.public_relay=on\nnet.relay=\nnet.relay_quic_port=7842\n";
-        assert_eq!(
-            relay_state_in(text),
+    fn the_relay_choice_is_read_from_what_config_prints() {
+        let state = |on, own: &str| {
             Some(RelayState {
-                on: true,
-                own: false
+                on,
+                own: own.to_owned(),
             })
-        );
+        };
+        let text = "# settings file: x\n_schema=1\n# on = find peers (off | on)\nnet.public_relay=on\nnet.relay=\nnet.relay_quic_port=7842\n";
+        assert_eq!(relay_state_in(text), state(true, ""));
         assert_eq!(
             relay_state_in("net.relay=https://relay.example\nnet.public_relay=off\n"),
-            Some(RelayState {
-                on: false,
-                own: true
-            })
+            state(false, "https://relay.example")
         );
-        // 그 줄이 없거나(옛 판) 모르는 값이면 스위치를 보이지 않는다. 주석 줄은 값이 아니다.
+        // 그 줄이 없거나(옛 판) 모르는 값이면 알 수 없다. 주석 줄은 값이 아니다.
         assert_eq!(relay_state_in("net.relay=\n"), None);
         assert_eq!(relay_state_in("net.public_relay=maybe\n"), None);
         assert_eq!(
@@ -732,10 +727,34 @@ mod tests {
         );
     }
 
-    /// 실제 `nexa-link`로 스위치를 읽고 켜고 끈다(격리 폴더 · 망을 쓰지 않는다 — 설정 파일만 고친다).
+    #[test]
+    fn a_relay_pick_becomes_the_pairs_config_set_takes() {
+        assert_eq!(
+            relay_sets(&RelayPick::Public),
+            ["net.relay=", "net.public_relay=on"]
+        );
+        assert_eq!(
+            relay_sets(&RelayPick::None),
+            ["net.public_relay=off", "net.relay="]
+        );
+        assert_eq!(
+            relay_sets(&RelayPick::Own("https://relay.example".to_owned())),
+            ["net.relay=https://relay.example"]
+        );
+        // 비밀(`net.relay_token`)은 어느 길로도 보내지 않는다.
+        for pick in [
+            RelayPick::Public,
+            RelayPick::None,
+            RelayPick::Own("x".to_owned()),
+        ] {
+            assert!(relay_sets(&pick).iter().all(|p| !p.contains("token")));
+        }
+    }
+
+    /// 실제 `nexa-link`로 릴레이를 읽고 고른다(격리 폴더 · 망을 쓰지 않는다 — 설정 파일만 고친다).
     #[test]
     #[ignore = "needs NLINK_BIN (scripts/gate.sh runs it)"]
-    fn the_relay_switch_reads_and_writes_through_the_real_program() {
+    fn the_relay_choice_reads_and_writes_through_the_real_program() {
         let bin = std::env::var("NLINK_BIN").expect("set NLINK_BIN to the nexa-link program");
         let bin = Path::new(&bin);
         let home = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -743,56 +762,74 @@ mod tests {
             .join(format!("relay-switch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).expect("home");
-        let off = RelayState {
-            on: false,
-            own: false,
+        let state = |on, own: &str| {
+            Some(RelayState {
+                on,
+                own: own.to_owned(),
+            })
         };
-        assert_eq!(relay_state_with(bin, &home), Some(off));
-        set_public_relay_with(bin, &home, true).expect("on");
+        assert_eq!(relay_state_with(bin, &home), state(false, ""));
+        set_relay_with(bin, &home, &RelayPick::Public).expect("public");
+        assert_eq!(relay_state_with(bin, &home), state(true, ""));
+        // 직접 넣은 주소: 스위치는 그대로 두고 `net.relay`만 적는다.
+        let own = RelayPick::Own("https://relay.example".to_owned());
+        set_relay_with(bin, &home, &own).expect("own");
         assert_eq!(
             relay_state_with(bin, &home),
-            Some(RelayState { on: true, ..off })
+            state(true, "https://relay.example")
         );
-        assert_eq!(
-            std::fs::read_to_string(home.join("settings.conf")).expect("conf"),
-            "net.public_relay=on\n"
-        );
-        set_public_relay_with(bin, &home, false).expect("off");
-        assert_eq!(relay_state_with(bin, &home), Some(off));
-        // 틀린 설정 파일: 상태를 알 수 없고(스위치를 숨긴다) 바꾸려 하면 까닭이 돌아온다.
+        // 공용으로 돌아가면 직접 정한 것이 비워진다 · 없음이면 둘 다 꺼진다.
+        set_relay_with(bin, &home, &RelayPick::Public).expect("public again");
+        assert_eq!(relay_state_with(bin, &home), state(true, ""));
+        set_relay_with(bin, &home, &RelayPick::None).expect("none");
+        assert_eq!(relay_state_with(bin, &home), state(false, ""));
+        // 틀린 주소는 터널이 거절하고 설정은 그대로다.
+        let why = set_relay_with(bin, &home, &RelayPick::Own("not a url".to_owned()))
+            .expect_err("bad url");
+        assert!(why.contains("net.relay"), "{why}");
+        assert_eq!(relay_state_with(bin, &home), state(false, ""));
+        // 틀린 설정 파일: 상태를 알 수 없고(콤보를 잠근다) 바꾸려 하면 까닭이 돌아온다.
         std::fs::write(home.join("settings.conf"), "net.bind=not-an-address\n").expect("bad");
         assert_eq!(relay_state_with(bin, &home), None);
-        let why = set_public_relay_with(bin, &home, true).expect_err("bad file");
+        let why = set_relay_with(bin, &home, &RelayPick::Public).expect_err("bad file");
         assert!(why.contains("net.bind"), "{why}");
         // 없는 프로그램.
-        assert_eq!(
-            relay_state_with(Path::new("/nonexistent/nexa-link"), &home),
-            None
-        );
-        assert!(set_public_relay_with(Path::new("/nonexistent/nexa-link"), &home, true).is_err());
+        let nowhere = Path::new("/nonexistent/nexa-link");
+        assert_eq!(relay_state_with(nowhere, &home), None);
+        assert!(set_relay_with(nowhere, &home, &RelayPick::None).is_err());
         std::fs::remove_dir_all(&home).expect("clean up");
     }
 
     #[test]
-    fn the_remark_after_the_relay_switch_says_what_follows() {
-        // 켰다: 누구에게 무엇이 가는지를 늘 말한다.
-        let on = relay_remark(true, false, false);
+    fn the_remark_after_a_relay_pick_says_what_follows() {
+        // 공용을 켰다: 누구에게 무엇이 가는지를 늘 말한다.
+        let on = relay_remark(&RelayPick::Public, false);
         assert!(
             on.starts_with("On. ") && on.contains("ID and IP address"),
             "{on}"
         );
         assert!(!on.contains("again"), "{on}");
         // 에이전트가 떠 있으면 다시 띄우라고 한다.
-        assert!(relay_remark(true, false, true).ends_with("start it again to apply."));
+        assert!(relay_remark(&RelayPick::Public, true).ends_with("start it again to apply."));
         assert_eq!(
-            relay_remark(false, false, true),
+            relay_remark(&RelayPick::None, true),
             "Off. Stop the agent and start it again to apply."
         );
-        assert_eq!(relay_remark(false, false, false), "Off.");
-        // 직접 정한 릴레이가 있으면 쓰이지 않는다 — 다시 띄울 것도 없다.
-        let own = relay_remark(true, true, true);
-        assert!(own.contains("no effect") && !own.contains("again"), "{own}");
-        assert_eq!(relay_remark(false, true, true), "Off.");
+        assert_eq!(relay_remark(&RelayPick::None, false), "Off.");
+        assert_eq!(
+            relay_remark(&RelayPick::Own("https://relay.example".to_owned()), false),
+            "Saved."
+        );
+    }
+
+    #[test]
+    fn the_help_lists_the_keys_set_takes_from_the_registry() {
+        let help = usage();
+        assert!(!help.contains("{SET_KEYS}"));
+        for key in ["ui.theme", "ui.lang", "ui.confirm_ms", "ui.dock_icon"] {
+            assert!(help.contains(key), "{key}");
+        }
+        assert!(help.contains("a number from 1000 to 30000 (default 3000)"));
     }
 
     /// 창은 자식 프로세스를 직접 띄우지 않는다 — `nlink_plat::platform::background_command`로만
@@ -917,7 +954,6 @@ mod tests {
                 hold_secs: 0,
                 then_hide: false,
                 settings: false,
-                height: None,
                 home: Some("/x".to_owned()),
                 system: false,
                 no_tray: false,
@@ -962,12 +998,8 @@ mod tests {
             Ok(true)
         );
         assert!(parse(&["--then-hide"]).is_err());
-        assert_eq!(
-            parse(&["--frames", "2", "--settings", "--height", "300"]).map(|a| a.height),
-            Ok(Some(300))
-        );
-        assert!(parse(&["--frames", "2", "--height", "300"]).is_err());
-        assert!(parse(&["--frames", "2", "--settings", "--height", "50"]).is_err());
+        // 설정은 따로 뜨는 창이 됐다 — 창 높이를 정하던 시험용 인자는 없어졌다.
+        assert!(parse(&["--frames", "2", "--settings", "--height", "300"]).is_err());
         assert!(parse(&["--frames", "2", "--hold-secs"]).is_err());
     }
 

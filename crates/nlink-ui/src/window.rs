@@ -7,9 +7,13 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use nexa_ctl::controls::button::Button;
+use nexa_ctl::controls::{CardTone, Control};
 use nexa_ctl::event::InputEvent;
+use nexa_ctl::geom::{Point, Rect};
 use nexa_ctl::raster::RasterCtx;
 use nexa_ctl::theme::Theme;
+use nexa_ctl::widget::{Invalidations, Widget};
 use nexa_gfx::{Font, Surface};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -20,7 +24,7 @@ use winit::window::{Window, WindowId};
 use crate::i18n::{tf, Msg as Text};
 use crate::model::{Action, Agent, Model, Row, Tone};
 use crate::prefs::ThemeMode;
-use crate::settings::Pane;
+use crate::settings::{Os, Outcome, RelayPick, SettingsView, Sys};
 use crate::view;
 
 /// 상태를 다시 묻는 간격. 창이 떠 있는 동안에만 돈다.
@@ -54,50 +58,47 @@ enum PaneJob {
     Read,
     /// 로그인 항목을 켜거나 끈다.
     Logins(Vec<(nlink_plat::login::Item, bool)>),
-    /// 공용 릴레이 스위치를 켜거나 끈다.
-    Relay(bool),
-}
-
-/// 일을 마친 뒤 OS에서 읽은 값 — 스위치는 된 대로 보인다(못 했으면 제자리로 돌아간다).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct PaneValues {
-    /// 에이전트 · 창의 로그인 항목(에이전트 쪽 `None` = 스위치를 보이지 않는다).
-    logins: (Option<bool>, bool),
-    /// 로그인 항목이 이제 없는 프로그램을 가리킨다.
-    login_lost: bool,
-    /// 시스템 서비스가 등록돼 있는가(`None` = 알 수 없어 그 구역을 그리지 않는다 — 틀린 상태를 보이지 않는다).
-    service: Option<bool>,
-    /// 공용 릴레이 스위치(`None` = 읽지 못해 보이지 않는다).
-    relay: Option<bool>,
+    /// 릴레이를 고른다(공용 · 없음 · 직접 넣은 주소).
+    Relay(RelayPick),
 }
 
 /// 일꾼의 답: 읽은 값과, 켜고 끈 일이 있었으면 그 결과(글은 화면 스레드가 지금 언어로 만든다).
 #[derive(Debug)]
 pub(crate) struct PaneAnswer {
-    values: PaneValues,
-    logins: Vec<Result<Option<String>, String>>,
+    values: Os,
+    logins: Vec<(nlink_plat::login::Item, Result<Option<String>, String>)>,
     relay: Option<Result<String, String>>,
 }
 
-/// 답에서 설정 화면 아래에 적을 것(문제 · 알림)을 고른다. 켜고 끈 일이 없었으면 `None` — 적혀 있던 것을 둔다.
-fn pane_notes(answer: &PaneAnswer) -> Option<(Option<String>, Option<String>)> {
-    if answer.logins.is_empty() && answer.relay.is_none() {
-        return None;
-    }
-    let (mut problem, mut remark) = (None, None);
-    for done in &answer.logins {
-        match done {
-            Ok(None) => {}
-            Ok(Some(note)) => remark = Some(note.clone()),
-            Err(why) => problem = Some(tf(Text::LoginNotChanged, &[why])),
-        }
+/// 답에서 카드에 적을 것(켜고 끈 결과)을 고른다 — 어느 카드에 무엇을(`None` = 지운다). 켜고 끈 일이 없었으면
+/// 비어 있다(적혀 있던 것을 둔다).
+fn pane_notes(answer: &PaneAnswer) -> Vec<(crate::registry::Id, Option<(String, CardTone)>)> {
+    use crate::registry::Id;
+    use nlink_plat::login::Item;
+    let mut out = Vec::new();
+    for (item, done) in &answer.logins {
+        let id = match item {
+            Item::Window => Id::LoginWindow,
+            Item::Agent => Id::LoginAgent,
+        };
+        out.push((
+            id,
+            match done {
+                Ok(None) => None,
+                Ok(Some(note)) => Some((note.clone(), CardTone::Info)),
+                Err(why) => Some((tf(Text::LoginNotChanged, &[why]), CardTone::Bad)),
+            },
+        ));
     }
     match &answer.relay {
         None => {}
-        Some(Ok(note)) => remark = Some(note.clone()),
-        Some(Err(why)) => problem = Some(tf(Text::RelayNotChanged, &[why])),
+        Some(Ok(note)) => out.push((Id::Relay, Some((note.clone(), CardTone::Ok)))),
+        Some(Err(why)) => out.push((
+            Id::Relay,
+            Some((tf(Text::RelayNotChanged, &[why]), CardTone::Bad)),
+        )),
     }
-    Some((problem, remark))
+    out
 }
 
 /// 창과 일꾼이 나눠 보는 표시.
@@ -136,10 +137,10 @@ fn pane_worker(
                 PaneJob::Logins(items) => {
                     logins = items
                         .into_iter()
-                        .map(|(item, on)| crate::set_login(item, on, &home))
+                        .map(|(item, on)| (item, crate::set_login(item, on, &home)))
                         .collect();
                 }
-                PaneJob::Relay(on) => relay = Some(crate::set_public_relay(&home, on)),
+                PaneJob::Relay(pick) => relay = Some(crate::set_relay(&home, &pick)),
             }
             if switching {
                 flags.switching.fetch_sub(1, SeqCst);
@@ -148,11 +149,11 @@ fn pane_worker(
             if !listening || flags.closing.load(SeqCst) {
                 continue;
             }
-            let values = PaneValues {
+            let values = Os {
                 logins: crate::logins(),
                 login_lost: crate::login_lost(),
                 service: nlink_plat::service::state(nlink_plat::platform::OS_KIND).ok(),
-                relay: crate::relay_state(&home).map(|s| s.on),
+                relay: crate::relay_state(&home),
             };
             let answer = PaneAnswer {
                 values,
@@ -253,10 +254,18 @@ fn notice(label: &str, result: Result<String, String>) -> Row {
     }
 }
 
+/// 설정 창 — 열려 있는 동안만 있다(닫으면 창과 그릴 면을 버린다).
+struct SetWin {
+    // 그리는 면을 창보다 먼저 버린다.
+    surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
+    window: Rc<Window>,
+}
+
 struct App {
     window: Option<Rc<Window>>,
     // 필드는 적힌 순서대로 버려진다 — 그리는 면(surface)을 그것이 기대는 ctx보다 먼저 버리려고 앞에 둔다.
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
+    set_win: Option<SetWin>,
     ctx: Option<softbuffer::Context<Rc<Window>>>,
     font: Font,
     theme: Theme,
@@ -265,13 +274,18 @@ struct App {
     /// 창의 설정과 그것을 저장할 자리(없으면 저장하지 못한다) · 설정 화면.
     prefs: crate::prefs::Prefs,
     prefs_at: Option<PathBuf>,
-    pane: Pane,
-    /// 설정 화면에 맞추려고 마지막으로 청한 창 높이(px · 0 = 청한 적 없음).
-    pane_asked: i32,
-    /// 마지막으로 그린 설정 화면이 바란 높이와 그때의 창 높이(px · 시험용 — 끝날 때 잘렸는지 적는다).
-    pane_fit: Option<(i32, i32)>,
-    /// 처음 창 높이(`--height` · 시험용 — 낮게 띄워 창이 스스로 커지는지 본다).
-    start_height: Option<u32>,
+    /// 설정 창의 내용(창이 닫혀 있어도 있다 — 읽어 둔 값과 고른 분류를 간직한다) · 그 창을 여는 버튼(머리띠).
+    settings: SettingsView,
+    settings_btn: Button,
+    /// Settings 버튼을 눌렀다 — 창은 이벤트 루프를 쥔 곳(`about_to_wait`)에서 연다.
+    want_settings: bool,
+    /// 시험(`--settings`)인가 — 설정 창을 연 채 띄우고 그 창에 그린 것을 센다.
+    trial_settings: bool,
+    /// 설정 창 안의 마우스 자리 · 눌려 있는 보조 키.
+    set_cursor: (i32, i32),
+    mods: winit::keyboard::ModifiersState,
+    /// Dock에 보이게 해 둔 상태(macOS · `None` = 아직 정하지 않았다).
+    dock_shown: Option<bool>,
     /// 설정 화면의 일꾼에게 일을 보내는 곳 · 마지막으로 보낸 차례 · 마지막으로 받은 값(화면을 다시 만들 때
     /// OS에 또 묻지 않고 이것을 올린다).
     pane_tx: Option<std::sync::mpsc::Sender<(u64, PaneJob)>>,
@@ -279,7 +293,7 @@ struct App {
     pane_done: Option<std::sync::mpsc::Receiver<()>>,
     pane_flags: PaneFlags,
     pane_seq: u64,
-    pane_values: Option<PaneValues>,
+    pane_values: Option<Os>,
     /// 설정 화면을 연 채 띄운 시험(`--settings`)인가 — 그러면 일꾼의 첫 답이 온 뒤에 그린 것만 센다.
     await_pane: bool,
     scale: f32,
@@ -349,10 +363,7 @@ impl ApplicationHandler<Msg> for App {
         let win_starts_hidden = self.start_hidden && self.want_tray && self.frames_left.is_none();
         let attrs = Window::default_attributes()
             .with_title(view::TITLE)
-            .with_inner_size(winit::dpi::LogicalSize::new(
-                640.0,
-                self.start_height.map_or(560.0, f64::from),
-            ))
+            .with_inner_size(winit::dpi::LogicalSize::new(640.0, 560.0))
             // 로그인할 때 띄운 창(`--hidden`)은 트레이 아이콘만 보인다 — 아이콘을 쓰지 않으면 그대로 연다.
             .with_visible(!win_starts_hidden)
             // 밝게/어둡게를 골랐으면 제목 막대도 그렇게(`None` = OS를 따른다).
@@ -361,23 +372,10 @@ impl ApplicationHandler<Msg> for App {
                 ThemeMode::Light => Some(winit::window::Theme::Light),
                 ThemeMode::Dark => Some(winit::window::Theme::Dark),
             });
-        // Linux: 창에 앱 식별자를 준다 — 없으면 Dock · 작업 전환기가 창을 어느 프로그램의 것인지 모른다(형제
-        // 저장소에서 톱니바퀴 아이콘으로 겪은 것). 로그인 항목의 `.desktop` 이름과 같게 둔다.
-        #[cfg(target_os = "linux")]
-        let attrs = {
-            let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(
-                attrs, APP_ID, APP_ID,
-            );
-            winit::platform::x11::WindowAttributesExtX11::with_name(attrs, APP_ID, APP_ID)
-        };
-        let win = match el.create_window(attrs) {
+        let win = match open_window(el, attrs) {
             Ok(win) => win,
-            Err(e) => return self.fail(el, format!("cannot open a window: {e}")),
+            Err(why) => return self.fail(el, why),
         };
-        // Windows: 작업 표시줄이 다시 만들어질 때 창이 영영 멈추는 것을 막는다(아래 `guard_taskbar`).
-        if !guard_taskbar(&win) && cfg!(windows) {
-            eprintln!("taskbar guard not installed");
-        }
         self.theme = theme_for(self.theme_mode, win.theme());
         let win = Rc::new(win);
         #[allow(clippy::cast_possible_truncation)]
@@ -400,6 +398,12 @@ impl ApplicationHandler<Msg> for App {
         self.request_redraw();
         self.sync_icon();
         self.start_tray();
+        self.sync_dock();
+        // OS가 어두운지 이제 안다 — 고를 것의 괄호("System (Dark)")를 맞춘다.
+        self.settings.rebuild(&self.prefs, self.sys());
+        if self.trial_settings {
+            self.open_settings(el);
+        }
         // 숨긴 채 떴는데 아이콘을 올리지 못했으면 연다(다시 열 길이 없는 창이 남지 않게).
         if self.start_hidden {
             if self.tray.is_none() {
@@ -432,25 +436,37 @@ impl ApplicationHandler<Msg> for App {
             Msg::Model(asked, model) => {
                 self.shown = asked;
                 self.model = model;
+                // 설정 창의 릴레이 카드에 지금 떠 있는 에이전트가 쓰는 것을 적는다.
+                let live = match &self.model.agent {
+                    Agent::Running { status, .. } => {
+                        Some(status.relays.iter().map(|r| r.url.clone()).collect())
+                    }
+                    _ => None,
+                };
+                if self.settings.set_live_relays(live) {
+                    self.redraw_settings();
+                }
+                // 트레이 아이콘이 뒤늦게 오르거나 사라졌으면 Dock도 따라간다.
+                self.sync_dock();
                 if !self.loaded {
                     self.loaded = true;
                     self.request_redraw();
+                    self.redraw_settings();
                 }
             }
             Msg::Tray(ev) => return self.on_tray(el, ev),
             Msg::Pane(seq, answer) => {
                 // 켜고 끈 일의 결과는 늘 적는다. 값은 마지막으로 시킨 일의 답만 올린다 — 그 뒤에 사용자가 또
                 // 바꿨으면 이 답은 옛 모습이다(뒤따라오는 답이 맞춘다).
-                if let Some((problem, remark)) = pane_notes(&answer) {
-                    self.pane.set_problem(problem);
-                    self.pane.set_remark(remark);
+                for (id, note) in pane_notes(&answer) {
+                    self.settings.set_note(id, note);
                 }
                 if seq == self.pane_seq {
-                    self.pane_values = Some(answer.values);
-                    self.fill_pane();
+                    self.pane_values = Some(answer.values.clone());
+                    self.settings.set_os(answer.values);
                     self.await_pane = false;
                 }
-                self.request_redraw();
+                self.redraw_settings();
                 return;
             }
             Msg::Done(label, result) => {
@@ -502,11 +518,22 @@ impl ApplicationHandler<Msg> for App {
         // 확인을 기다리는 버튼이 있으면 게이지를 움직이려고 자주 깨어난다 — 없으면 일이 있을 때만.
         let now = Instant::now();
         // 둘 다 옮긴다(`||`로 잇지 않는다 — 한쪽이 바뀌면 다른 쪽 시계가 멈춘다).
-        let moved = self.controls.tick(now) | self.pane.tick(view::clock_ms(now));
+        let moved = self.controls.tick(now) | self.settings_btn.tick(view::clock_ms(now));
         if moved {
             self.request_redraw();
         }
-        el.set_control_flow(if self.controls.waiting() || self.pane.animating() {
+        // 설정 창은 열려 있을 때만 움직인다.
+        let set_open = self.set_win.is_some();
+        if set_open && self.settings.tick(now) {
+            self.redraw_settings();
+        }
+        if std::mem::take(&mut self.want_settings) {
+            self.open_settings(el);
+        }
+        let busy = self.controls.waiting()
+            || self.settings_btn.is_animating()
+            || (set_open && self.settings.animating(now));
+        el.set_control_flow(if busy {
             ControlFlow::WaitUntil(now + GAUGE_TICK)
         } else {
             ControlFlow::Wait
@@ -514,7 +541,15 @@ impl ApplicationHandler<Msg> for App {
         self.check_hold(el);
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // 설정 창의 이벤트는 따로 받는다(창이 둘이다 — 어느 창의 것인지 가른다).
+        if self.set_win.as_ref().is_some_and(|w| w.window.id() == id) {
+            return self.settings_event(el, event);
+        }
+        if self.window.as_ref().is_none_or(|w| w.id() != id) {
+            // 이미 닫은 창에 뒤늦게 온 것.
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => self.close(el),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -534,8 +569,8 @@ impl ApplicationHandler<Msg> for App {
                 && !event.repeat
                 && event.logical_key == Key::Named(NamedKey::Escape) =>
             {
-                // 설정 화면이 떠 있으면 그것부터 닫고, 확인을 기다리는 버튼이 있으면 그것을 물린다 · 없으면 창을 닫는다.
-                if self.pane.close() || self.controls.disarm() {
+                // 확인을 기다리는 버튼이 있으면 그것을 물린다 · 없으면 창을 닫는다.
+                if self.controls.disarm() {
                     self.request_redraw();
                 } else {
                     self.close(el);
@@ -575,14 +610,7 @@ impl ApplicationHandler<Msg> for App {
                     MouseScrollDelta::LineDelta(_, y) => f64::from(-y) * 3.0,
                     MouseScrollDelta::PixelDelta(p) => -p.y / (20.0 * f64::from(self.scale)),
                 };
-                if self.pane.is_open() {
-                    // 설정 화면은 창이 모니터보다 길어지지 못해 잘렸을 때만 밀린다(줄 높이 어림 = 20 논리 픽셀).
-                    #[allow(clippy::cast_possible_truncation)]
-                    let dy = (lines * 20.0 * f64::from(self.scale)).round() as i32;
-                    if self.pane.wheel(dy) {
-                        self.request_redraw();
-                    }
-                } else if self.scroll.wheel(lines) {
+                if self.scroll.wheel(lines) {
                     // 굴리면 버튼의 자리가 바뀐다 — 확인을 기다리던 것은 물린다.
                     self.controls.disarm();
                     self.request_redraw();
@@ -597,41 +625,18 @@ impl ApplicationHandler<Msg> for App {
             // 크기가 바뀌면 버퍼가 새로 잡힌다 — OS가 다시 그리라고 하지 않는 곳에서도 그린다.
             WindowEvent::ThemeChanged(os) => {
                 self.theme = theme_for(self.theme_mode, Some(os));
+                self.settings.rebuild(&self.prefs, self.sys());
                 self.request_redraw();
+                self.redraw_settings();
             }
             WindowEvent::Resized(_) => self.request_redraw(),
             WindowEvent::RedrawRequested => match self.paint() {
                 Err(why) if self.frames_left.is_some() => self.fail(el, why),
                 // 평소에는 한 장을 못 그려도 다음 장을 기다린다(창을 줄여 넓이가 0인 때 등).
                 Err(_) => {}
-                Ok(()) => {
-                    let ready = self.loaded && !self.await_pane;
-                    if let (Some(left @ 1..), true) = (&mut self.frames_left, ready) {
-                        *left -= 1;
-                        if *left == 0 {
-                            // 시험 스크립트가 이 줄을 보고 화면을 찍는다. 띄워 두는 동안에도 이벤트 루프는 돈다
-                            // (멈춰 있으면 창을 찍는 쪽이 답을 못 받고, 마지막 장이 화면에 오르지 않는 OS도 있다)
-                            // — 끝은 `about_to_wait`가 본다.
-                            eprintln!("frames presented");
-                            self.hold_until = Some(Instant::now() + self.hold);
-                            if self.then_hide {
-                                // 여닫기를 되풀이한 뒤에 잰다 — 한 번만 숨기면 여닫을 때마다 쌓이는 것이 보이지 않는다.
-                                let mut drawn = 0;
-                                for _ in 0..HIDE_ROUNDS {
-                                    self.veil();
-                                    self.unveil();
-                                    drawn += u32::from(self.paint().is_ok());
-                                }
-                                self.veil();
-                                eprintln!(
-                                    "window hidden after {drawn} of {HIDE_ROUNDS} rounds drawn"
-                                );
-                            }
-                        } else {
-                            self.request_redraw();
-                        }
-                    }
-                }
+                // 설정 창을 연 시험은 그 창에 그린 것을 센다.
+                Ok(()) if self.trial_settings => {}
+                Ok(()) => self.frame_done(),
             },
             _ => {}
         }
@@ -657,15 +662,10 @@ impl App {
             // Windows의 셸은 첫 등록을 거절하기도 하고, 그때는 잠시 뒤 다시 넣은 것이 오른다(T-84).
             let shown = self.tray.as_ref().is_some_and(|t| t.is_shown());
             eprintln!("tray {}", if shown { "shown" } else { "not shown" });
-            // 설정 화면을 연 시험이면 마지막 그림에서 그것이 창 안에 다 들어갔는지 적는다(스크립트가 본다).
-            match self.pane_fit {
-                Some((needed, height)) if needed > height => {
-                    eprintln!("settings pane cut (needs {needed}, the window has {height})");
-                }
-                Some((needed, height)) => {
-                    eprintln!("settings pane fits (needs {needed}, the window has {height})");
-                }
-                None => {}
+            // 설정 창을 연 시험이면 마지막 그림에 무엇이 들어갔는지 적는다(스크립트가 본다).
+            if self.trial_settings {
+                let (cards, content) = self.settings.drawn();
+                eprintln!("settings window drawn ({cards} cards, content {content}px)");
             }
             el.exit();
         } else {
@@ -836,38 +836,17 @@ impl App {
 
     /// 마우스 입력을 버튼에 넘기고, 확인까지 끝난 동작이 있으면 시킨다.
     fn input(&mut self, ev: &InputEvent) {
-        let did = self.pane.on_event(ev);
-        if did.opened {
-            // 열 때마다 OS에 다시 묻는다(밖에서 켜고 껐을 수 있다 — 평소에는 묻지 않는다). 답이 오기 전에는
-            // 지난번에 받은 값을 보인다.
-            self.fill_pane();
-            self.ask_pane(PaneJob::Read);
-        }
-        if did.redraw {
-            // 설정 화면을 여닫으면 확인을 기다리던 버튼은 물린다.
+        // 머리띠의 Settings 버튼 — 설정 창을 열거나 앞으로 가져온다.
+        let mut inv = Invalidations::default();
+        self.settings_btn.on_event(ev, &mut inv);
+        // 누른 버튼에 포커스 테가 남지 않게.
+        self.settings_btn.set_focused(false);
+        if self.settings_btn.take_clicked() {
+            self.want_settings = true;
             self.controls.disarm();
-            if self.pane.is_open() {
-                // 가려지는 버튼은 마우스가 떠난 것으로 친다(입력을 못 받는 동안 밝은 채 남지 않게).
-                self.controls
-                    .on_event(&InputEvent::MouseMove { x: -1, y: -1 }, Instant::now());
-            }
+        }
+        if !inv.is_empty() {
             self.request_redraw();
-        }
-        if !did.changes.is_empty() {
-            self.apply(&did.changes);
-        }
-        // 켜고 끄는 일은 일꾼이 한다 — 답이 오면 된 대로 다시 보인다(못 했으면 스위치가 제자리로 돌아간다).
-        if !did.logins.is_empty() {
-            self.ask_pane(PaneJob::Logins(did.logins));
-            self.request_redraw();
-        }
-        if let Some(on) = did.relay {
-            self.ask_pane(PaneJob::Relay(on));
-            self.request_redraw();
-        }
-        if self.pane.is_open() {
-            // 설정 화면이 떠 있는 동안 상태 화면의 버튼은 보이지 않는다 — 누름을 넘기지 않는다.
-            return;
         }
         let (redraw, fire) = self.controls.on_event(ev, Instant::now());
         if redraw {
@@ -909,20 +888,10 @@ impl App {
         }
     }
 
-    /// 마지막으로 받은 값을 설정 화면에 올린다(로그인 항목 · 시스템 서비스 · 공용 릴레이). 받은 적이 없으면
-    /// 그대로 둔다 — 그 구역들은 답이 올 때까지 보이지 않는다.
-    fn fill_pane(&mut self) {
-        if let Some(values) = self.pane_values {
-            self.pane.set_logins(values.logins.0, values.logins.1);
-            self.pane.set_login_lost(values.login_lost);
-            self.pane.set_service(values.service);
-            self.pane.set_relay(values.relay);
-        }
-    }
-
     /// 설정 화면에서 고른 것을 반영하고 저장한다.
     fn apply(&mut self, changes: &[crate::settings::Change]) {
         let pairs: Vec<(&str, &str)> = changes.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let lang_before = self.prefs.lang;
         // 파일을 다시 읽어 고른 것만 고친다(창이 떠 있는 동안 밖에서 바뀐 값을 덮지 않는다).
         let saved = match &self.prefs_at {
             Some(path) => crate::prefs::Prefs::update(path, &pairs),
@@ -959,26 +928,47 @@ impl App {
             w.theme()
         });
         self.theme = theme_for(self.theme_mode, os);
+        if let Some(set) = &self.set_win {
+            set.window.set_theme(match self.theme_mode {
+                ThemeMode::System => None,
+                ThemeMode::Light => Some(winit::window::Theme::Light),
+                ThemeMode::Dark => Some(winit::window::Theme::Dark),
+            });
+        }
+        let lang_changed = lang_before != self.prefs.lang;
         crate::i18n::set_lang(crate::i18n::resolve(
             self.prefs.lang,
             nexa_sys::locale::ui_language().as_deref(),
         ));
-        // 글이 바뀌었을 수 있다 — 버튼과 설정 화면을 새 언어로 다시 만든다.
+        // 글이 바뀌었을 수 있다 — 버튼을 새 언어로 다시 만든다.
         self.controls = view::Controls::with_confirm_ms(self.prefs.confirm_ms);
         self.controls.set_copy_timing(
             self.prefs.copy_ms,
             self.prefs.flash_hold_ms,
             self.prefs.flash_ms,
         );
-        // 민 자리는 넘겨준다 — 민 채로 테마 · 언어를 골라도 화면이 맨 위로 튀지 않게.
-        let scrolled = self.pane.scrolled();
-        self.pane = Pane::new(&self.prefs, self.pane.is_open());
-        self.pane.set_scrolled(scrolled);
-        // OS에 다시 묻지 않는다(테마 · 언어를 고를 때마다 자식 프로세스 셋을 기다리던 것) — 받은 값을 올린다.
-        self.fill_pane();
-        // 언어를 바꾼 뒤의 글로 적는다. 다음 저장이 되면 사라진다(새 Pane에는 없다).
-        self.pane
-            .set_problem(problem.map(|why| tf(Text::SettingsNotSaved, &[&why])));
+        self.settings_btn.set_label(crate::i18n::t(Text::Settings));
+        // 설정 창: 언어가 바뀌었으면 카드를 새 글로 다시 만들고(읽어 둔 값은 넘어간다), 아니면 값만 올린다
+        // (입력 중인 글 상자와 포커스를 건드리지 않게).
+        if lang_changed {
+            self.settings.rebuild(&self.prefs, self.sys());
+            if let Some(set) = &self.set_win {
+                set.window.set_title(&settings_title());
+            }
+        } else {
+            self.settings.sync(&self.prefs);
+        }
+        // 저장하지 못했으면 고른 카드에 까닭을 적는다(다음에 저장이 되면 사라진다).
+        for (key, _) in &pairs {
+            self.settings.set_problem(
+                key,
+                problem
+                    .as_ref()
+                    .map(|why| tf(Text::SettingsNotSaved, &[why])),
+            );
+        }
+        self.sync_dock();
+        self.redraw_settings();
         self.rows = compose(&self.model, self.notice.as_ref());
         self.controls.sync(&self.rows, Instant::now());
         self.sync_tray();
@@ -1020,7 +1010,6 @@ impl App {
         let mut buf = surface
             .buffer_mut()
             .map_err(|e| format!("cannot get the drawing buffer: {e}"))?;
-        let mut needed = 0;
         {
             let mut gfx = Surface::new(&mut buf, size.width as usize, size.height as usize);
             let mut dc = RasterCtx::new(&mut gfx, &self.font, self.scale);
@@ -1030,47 +1019,454 @@ impl App {
                 scale: self.scale,
                 skip: self.scroll.skip,
             };
-            if self.pane.is_open() {
-                // 바탕과 머리띠만 그리고(줄 없이) 그 아래에 설정 화면을 올린다.
-                view::paint(&mut dc, &self.theme, &[], &mut self.controls, frame);
-                needed = self
-                    .pane
-                    .paint_body(&mut dc, &self.theme, frame.w, frame.h, frame.scale);
-                self.scroll.hidden = 0;
-            } else {
-                self.scroll.hidden =
-                    view::paint(&mut dc, &self.theme, &self.rows, &mut self.controls, frame);
-            }
-            self.pane
-                .paint_toggle(&mut dc, &self.theme, frame.w, frame.scale);
+            self.scroll.hidden =
+                view::paint(&mut dc, &self.theme, &self.rows, &mut self.controls, frame);
+            // 머리띠 오른쪽의 Settings 버튼.
+            #[allow(clippy::cast_possible_truncation)]
+            let px = |v: f32| (v * frame.scale).round() as i32;
+            let line_h = nexa_ctl::draw::DrawCtx::text_height(&mut dc) + px(6.0);
+            let width =
+                nexa_ctl::draw::DrawCtx::text_width(&mut dc, self.settings_btn.label()) + px(24.0);
+            let mut inv = Invalidations::default();
+            self.settings_btn.set_scale(frame.scale);
+            self.settings_btn.set_bounds(
+                Rect::new(frame.w - px(14.0) - width, px(5.0), width, line_h),
+                &mut inv,
+            );
+            self.settings_btn.paint(&mut dc, &self.theme);
         }
         buf.present()
             .map_err(|e| format!("cannot show the drawn frame: {e}"))?;
-        // 설정 화면이 창보다 길면 창을 키운다(줄이지는 않는다). 같은 높이를 두 번 청하지 않는다 — 화면이 작아
-        // OS가 들어주지 않아도 그릴 때마다 되풀이하지 않게.
-        // 최대화 · 전체 화면인 창은 그대로 둔다(크기를 청하면 Windows에서 최대화가 풀린다). 설정 화면이 닫혀
-        // 있으면 청한 기록을 지운다 — 사용자가 창을 줄인 뒤 다시 열면 또 맞춘다.
-        if needed == 0 {
-            self.pane_asked = 0;
-        } else {
-            self.pane_fit = Some((needed, i32::try_from(size.height).unwrap_or(i32::MAX)));
-        }
-        if self.pane.take_stale() {
-            win.request_redraw();
-        }
-        let fixed = win.is_maximized() || win.fullscreen().is_some();
-        if !fixed
-            && needed > i32::try_from(size.height).unwrap_or(i32::MAX)
-            && needed != self.pane_asked
-        {
-            self.pane_asked = needed;
-            if let Ok(height) = u32::try_from(needed) {
-                let _ = win.request_inner_size(winit::dpi::PhysicalSize::new(size.width, height));
-                win.request_redraw();
-            }
-        }
         Ok(())
     }
+
+    /// 시험(`--frames`)이 세는 한 장이 그려졌다 — 다 그렸으면 알리고 띄워 두기를 시작한다.
+    fn frame_done(&mut self) {
+        let ready = self.loaded && !self.await_pane;
+        let (Some(left @ 1..), true) = (&mut self.frames_left, ready) else {
+            return;
+        };
+        *left -= 1;
+        if *left != 0 {
+            self.request_redraw();
+            self.redraw_settings();
+            return;
+        }
+        // 시험 스크립트가 이 줄을 보고 화면을 찍는다. 띄워 두는 동안에도 이벤트 루프는 돈다(멈춰 있으면 창을
+        // 찍는 쪽이 답을 못 받고, 마지막 장이 화면에 오르지 않는 OS도 있다) — 끝은 `about_to_wait`가 본다.
+        eprintln!("frames presented");
+        self.hold_until = Some(Instant::now() + self.hold);
+        if self.then_hide {
+            // 여닫기를 되풀이한 뒤에 잰다 — 한 번만 숨기면 여닫을 때마다 쌓이는 것이 보이지 않는다.
+            let mut drawn = 0;
+            for _ in 0..HIDE_ROUNDS {
+                self.veil();
+                self.unveil();
+                drawn += u32::from(self.paint().is_ok());
+            }
+            self.veil();
+            eprintln!("window hidden after {drawn} of {HIDE_ROUNDS} rounds drawn");
+        }
+    }
+
+    /// OS의 지금 모습(고를 것의 괄호에 적는다) — 언어와 밝게/어둡게.
+    fn sys(&self) -> Sys {
+        let os_dark = self
+            .window
+            .as_ref()
+            .and_then(|w| w.theme())
+            .is_some_and(|t| t == winit::window::Theme::Dark);
+        Sys {
+            lang: crate::i18n::resolve(
+                crate::prefs::LangMode::System,
+                nexa_sys::locale::ui_language().as_deref(),
+            ),
+            dark: os_dark,
+        }
+    }
+
+    /// Dock 아이콘을 설정(`ui.dock_icon`)에 맞춘다(macOS). 숨기는 것은 **트레이 아이콘이 OS에 올라 있을 때만**
+    /// 이다 — 없으면 창을 다시 열 길이 없다. 같은 상태를 두 번 청하지 않는다. OS 호출은 `nexa-tray`가 한다
+    /// (Windows · Linux에서는 아무 일도 하지 않는다 — Linux의 Dock은 `.desktop`이 정한다).
+    fn sync_dock(&mut self) {
+        let tray = self
+            .tray
+            .as_ref()
+            .is_some_and(nexa_tray::TrayHandle::is_shown);
+        self.settings.set_tray(tray);
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let want = dock_visible(self.prefs.dock_icon, tray);
+        if self.dock_shown != Some(want) && nexa_tray::set_dock_visible(want) {
+            self.dock_shown = Some(want);
+        }
+    }
+
+    fn redraw_settings(&self) {
+        if let Some(set) = &self.set_win {
+            set.window.request_redraw();
+        }
+    }
+
+    /// 설정 창을 연다 — 이미 열려 있으면 앞으로 가져온다.
+    fn open_settings(&mut self, el: &ActiveEventLoop) {
+        if let Some(set) = &self.set_win {
+            set.window.set_minimized(false);
+            set.window.focus_window();
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let icon = winit::window::Icon::from_rgba(
+            crate::tray::app_icon(&self.model.agent, ICON_SMALL),
+            ICON_SMALL,
+            ICON_SMALL,
+        )
+        .ok();
+        let attrs = Window::default_attributes()
+            .with_title(settings_title())
+            .with_inner_size(winit::dpi::LogicalSize::new(820.0, 600.0))
+            .with_min_inner_size(winit::dpi::LogicalSize::new(560.0, 320.0))
+            .with_window_icon(icon)
+            .with_theme(match self.theme_mode {
+                ThemeMode::System => None,
+                ThemeMode::Light => Some(winit::window::Theme::Light),
+                ThemeMode::Dark => Some(winit::window::Theme::Dark),
+            });
+        // 못 열어도 주 창은 그대로 둔다(시험이면 실패로 끝낸다).
+        let opened = open_window(el, attrs).and_then(|win| {
+            let win = Rc::new(win);
+            softbuffer::Surface::new(ctx, win.clone())
+                .map(|surface| SetWin {
+                    surface,
+                    window: win,
+                })
+                .map_err(|e| format!("cannot draw into the settings window: {e}"))
+        });
+        match opened {
+            Ok(set) => {
+                // 글 상자가 있는 창이다 — 조합하는 글(한글)을 받는다.
+                set.window.set_ime_allowed(true);
+                set.window.request_redraw();
+                self.set_win = Some(set);
+                // 열 때마다 OS에 다시 묻는다(밖에서 켜고 껐을 수 있다). 답이 오기 전에는 지난번 값을 보인다.
+                self.ask_pane(PaneJob::Read);
+            }
+            Err(why) if self.frames_left.is_some() => self.fail(el, why),
+            Err(why) => {
+                self.notice = Some(Row::new(Tone::Bad, why));
+                self.conf_noticed = false;
+                self.rows = compose(&self.model, self.notice.as_ref());
+                self.controls.sync(&self.rows, Instant::now());
+                self.request_redraw();
+            }
+        }
+    }
+
+    fn close_settings(&mut self) {
+        self.settings.dismiss();
+        self.set_win = None;
+    }
+
+    /// 설정 창에 온 이벤트.
+    fn settings_event(&mut self, el: &ActiveEventLoop, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => self.close_settings(),
+            WindowEvent::ModifiersChanged(mods) => self.mods = mods.state(),
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } if event.state == ElementState::Pressed => self.settings_key(&event),
+            WindowEvent::Ime(winit::event::Ime::Preedit(text, _)) => {
+                let mut inv = Invalidations::default();
+                if let Some(target) = self.settings.input_target() {
+                    target.set_preedit(&text, &mut inv);
+                }
+                self.redraw_settings();
+            }
+            WindowEvent::Ime(winit::event::Ime::Commit(text)) => {
+                let mut inv = Invalidations::default();
+                if let Some(target) = self.settings.input_target() {
+                    target.set_preedit("", &mut inv);
+                }
+                let now_ms = view::clock_ms(Instant::now());
+                for c in text.chars() {
+                    let out = self.settings.on_event(&InputEvent::Char { c, now_ms });
+                    self.on_settings(out);
+                }
+                self.redraw_settings();
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    self.set_cursor = (position.x as i32, position.y as i32);
+                }
+                let (x, y) = self.set_cursor;
+                let out = self.settings.on_event(&InputEvent::MouseMove { x, y });
+                self.on_settings(out);
+            }
+            WindowEvent::CursorLeft { .. } => {
+                let out = self
+                    .settings
+                    .on_event(&InputEvent::MouseMove { x: -1, y: -1 });
+                self.on_settings(out);
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let (x, y) = self.set_cursor;
+                let out = self.settings.on_event(&match state {
+                    ElementState::Pressed => InputEvent::MouseDown {
+                        x,
+                        y,
+                        shift: self.mods.shift_key(),
+                        primary: false,
+                    },
+                    ElementState::Released => InputEvent::MouseUp { x, y },
+                });
+                self.on_settings(out);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                // 휠 한 칸 = 60 논리 픽셀 · 터치패드는 받은 픽셀 그대로. 위로 굴리면 양수가 온다.
+                let scale = f64::from(self.scale);
+                #[allow(clippy::cast_possible_truncation)]
+                let dy = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => (f64::from(-y) * 60.0 * scale) as i32,
+                    MouseScrollDelta::PixelDelta(p) => -p.y as i32,
+                };
+                let (x, y) = self.set_cursor;
+                // 커서 아래에만 — 목록 위가 아니면 밀리지 않는다.
+                if self.settings.wheel(Point { x, y }, dy) {
+                    self.redraw_settings();
+                }
+            }
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                self.redraw_settings();
+            }
+            WindowEvent::RedrawRequested => match self.paint_settings() {
+                Err(why) if self.trial_settings => self.fail(el, why),
+                Err(_) => {}
+                Ok(()) if self.trial_settings => self.frame_done(),
+                Ok(()) => {}
+            },
+            _ => {}
+        }
+    }
+
+    /// 설정 창의 키 — 글 상자로 가는 글자 · 편집 키 · 붙여넣기와, Esc(물릴 것이 없으면 창을 닫는다).
+    fn settings_key(&mut self, event: &winit::event::KeyEvent) {
+        let primary = if cfg!(target_os = "macos") {
+            self.mods.super_key()
+        } else {
+            self.mods.control_key()
+        };
+        let shift = self.mods.shift_key();
+        let now_ms = view::clock_ms(Instant::now());
+        let key = |key| InputEvent::Key {
+            key,
+            shift,
+            primary,
+        };
+        let ev = match &event.logical_key {
+            // 누르고 있어 되풀이되는 Esc는 받지 않는다(물리고 이어서 창까지 닫지 않게).
+            Key::Named(NamedKey::Escape) => {
+                if !event.repeat && !self.settings.escape() {
+                    self.close_settings();
+                }
+                self.redraw_settings();
+                return;
+            }
+            Key::Character(c) if primary => {
+                return self.settings_shortcut(c.to_lowercase().as_str(), shift);
+            }
+            Key::Named(named) => match text_key(*named) {
+                Some(TextKey::Key(k)) => key(k),
+                Some(TextKey::Char(c)) => InputEvent::Char { c, now_ms },
+                None => return,
+            },
+            // 조합 중인 글(한글)은 `Ime`로 온다 — 여기는 그대로 들어오는 글자만.
+            Key::Character(text) if !self.mods.alt_key() || cfg!(target_os = "macos") => {
+                for c in text.chars() {
+                    let out = self.settings.on_event(&InputEvent::Char { c, now_ms });
+                    self.on_settings(out);
+                }
+                self.redraw_settings();
+                return;
+            }
+            _ => return,
+        };
+        let out = self.settings.on_event(&ev);
+        self.on_settings(out);
+        self.redraw_settings();
+    }
+
+    /// ⌘ / Ctrl과 함께 누른 글자 — 복사 · 잘라내기 · 붙여넣기 · 모두 고르기 · 되돌리기 · 창 닫기(W).
+    fn settings_shortcut(&mut self, letter: &str, shift: bool) {
+        let mut inv = Invalidations::default();
+        let out = match letter {
+            "w" => return self.close_settings(),
+            "c" => {
+                if let Some(text) = self
+                    .settings
+                    .input_target()
+                    .and_then(|t| t.copy_selection())
+                {
+                    // ASCII가 아닌 글은 올리지 못한다(`nlink-plat`의 한계) — 조용히 넘어간다.
+                    let _ = nlink_plat::clipboard::set_text(&text);
+                }
+                return;
+            }
+            "x" => {
+                let cut = self
+                    .settings
+                    .input_target()
+                    .and_then(|t| t.cut_selection(&mut inv));
+                if let Some(text) = cut {
+                    let _ = nlink_plat::clipboard::set_text(&text);
+                }
+                self.settings
+                    .on_event(&InputEvent::MouseMove { x: -1, y: -1 })
+            }
+            "v" => {
+                // 사용자가 붙여넣기를 눌렀을 때만 클립보드를 읽는다.
+                let Ok(text) = nlink_plat::clipboard::get_text() else {
+                    return;
+                };
+                if let Some(target) = self.settings.input_target() {
+                    target.paste(&text, &mut inv);
+                }
+                self.settings
+                    .on_event(&InputEvent::MouseMove { x: -1, y: -1 })
+            }
+            "a" => self.settings.on_event(&InputEvent::SelectAll),
+            "z" if shift => self.settings.on_event(&InputEvent::Redo),
+            "z" => self.settings.on_event(&InputEvent::Undo),
+            _ => return,
+        };
+        self.on_settings(out);
+        self.redraw_settings();
+    }
+
+    /// 설정 창에서 일어난 일을 한다 — 저장 · 로그인 항목 · 릴레이 · 키 복사.
+    fn on_settings(&mut self, out: Outcome) {
+        if out.redraw {
+            self.redraw_settings();
+        }
+        if !out.changes.is_empty() {
+            self.apply(&out.changes);
+        }
+        // 켜고 끄는 일은 일꾼이 한다 — 답이 오면 된 대로 다시 보인다(못 했으면 제자리로 돌아간다).
+        if !out.logins.is_empty() {
+            self.ask_pane(PaneJob::Logins(out.logins));
+        }
+        if let Some(pick) = out.relay {
+            self.ask_pane(PaneJob::Relay(pick));
+        }
+        if let Some(key) = out.copy {
+            // 클립보드에 실제로 올라간 뒤에만 체크와 알림을 보인다.
+            match nlink_plat::clipboard::set_text(key) {
+                Ok(()) => self.settings.copied(key, Instant::now()),
+                Err(e) => self.settings.set_problem(key, Some(copy_failure(&e))),
+            }
+            self.redraw_settings();
+        }
+    }
+
+    /// 설정 창에 한 장을 그려 올린다.
+    fn paint_settings(&mut self) -> Result<(), String> {
+        let Some(set) = self.set_win.as_mut() else {
+            return Ok(());
+        };
+        let size = set.window.inner_size();
+        let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
+            return Err("the settings window has no area".to_owned());
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let scale = set.window.scale_factor() as f32;
+        set.surface
+            .resize(w, h)
+            .map_err(|e| format!("cannot size the drawing buffer: {e}"))?;
+        let mut buf = set
+            .surface
+            .buffer_mut()
+            .map_err(|e| format!("cannot get the drawing buffer: {e}"))?;
+        {
+            let mut gfx = Surface::new(&mut buf, size.width as usize, size.height as usize);
+            let mut dc = RasterCtx::new(&mut gfx, &self.font, scale);
+            let area = (
+                i32::try_from(size.width).unwrap_or(i32::MAX),
+                i32::try_from(size.height).unwrap_or(i32::MAX),
+            );
+            self.settings
+                .paint(&mut dc, &self.theme, area, scale, Instant::now());
+        }
+        buf.present()
+            .map_err(|e| format!("cannot show the drawn frame: {e}"))
+    }
+}
+
+/// 설정 창의 제목(지금 언어로).
+fn settings_title() -> String {
+    tf(Text::SettingsOf, &[&view::TITLE])
+}
+
+/// Dock에 보일 것인가(순수): 끄라고 했어도 트레이 아이콘이 없으면 보인다 — 창을 다시 열 길이 없어지지 않게.
+fn dock_visible(wanted: bool, tray_shown: bool) -> bool {
+    wanted || !tray_shown
+}
+
+/// 글 상자에 넘길 편집 키.
+#[derive(Debug, PartialEq, Eq)]
+enum TextKey {
+    Key(nexa_ctl::event::Key),
+    Char(char),
+}
+
+/// winit의 이름 있는 키를 글 상자의 키로(형제 nexa-sql `input.rs`의 `text_key_of`와 같은 대응).
+/// 지우기(Backspace)와 빈칸은 글자로 간다.
+fn text_key(named: NamedKey) -> Option<TextKey> {
+    use nexa_ctl::event::Key as K;
+    Some(match named {
+        NamedKey::ArrowLeft => TextKey::Key(K::Left),
+        NamedKey::ArrowRight => TextKey::Key(K::Right),
+        NamedKey::ArrowUp => TextKey::Key(K::Up),
+        NamedKey::ArrowDown => TextKey::Key(K::Down),
+        NamedKey::Home => TextKey::Key(K::Home),
+        NamedKey::End => TextKey::Key(K::End),
+        NamedKey::Delete => TextKey::Key(K::Delete),
+        NamedKey::Enter => TextKey::Key(K::Enter),
+        NamedKey::Tab => TextKey::Key(K::Tab),
+        NamedKey::Backspace => TextKey::Char('\u{8}'),
+        NamedKey::Space => TextKey::Char(' '),
+        _ => return None,
+    })
+}
+
+/// 창을 만든다 — 창을 만드는 자리는 여기 하나다(주 창 · 설정 창). Linux에서는 앱 식별자를 주고, Windows에서는
+/// 만든 직후 작업 표시줄 우회를 단다.
+fn open_window(
+    el: &ActiveEventLoop,
+    attrs: winit::window::WindowAttributes,
+) -> Result<Window, String> {
+    // Linux: 창에 앱 식별자를 준다 — 없으면 Dock · 작업 전환기가 창을 어느 프로그램의 것인지 모른다(형제
+    // 저장소에서 톱니바퀴 아이콘으로 겪은 것). 로그인 항목의 `.desktop` 이름과 같게 둔다.
+    #[cfg(target_os = "linux")]
+    let attrs = {
+        let attrs =
+            winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, APP_ID, APP_ID);
+        winit::platform::x11::WindowAttributesExtX11::with_name(attrs, APP_ID, APP_ID)
+    };
+    let win = el
+        .create_window(attrs)
+        .map_err(|e| format!("cannot open a window: {e}"))?;
+    // Windows: 작업 표시줄이 다시 만들어질 때 창이 영영 멈추는 것을 막는다(아래 `guard_taskbar`).
+    if !guard_taskbar(&win) && cfg!(windows) {
+        eprintln!("taskbar guard not installed");
+    }
+    Ok(win)
 }
 
 /// 상태를 주기적으로 물어 창에 넘긴다(첫 물음은 바로). 창이 닫혀 받는 쪽이 사라지면 끝난다.
@@ -1092,10 +1488,8 @@ pub(crate) struct Trial {
     pub(crate) frames: Option<u32>,
     /// 다 그린 뒤 끝내기 전에 띄워 둘 시간.
     pub(crate) hold: Duration,
-    /// 설정 화면을 연 채로 띄운다(설정 화면이 다 보이는지 화면 그림으로 본다).
+    /// 설정 창을 연 채로 띄운다(그 창이 그려지는지 화면 그림으로 본다).
     pub(crate) settings: bool,
-    /// 처음 창 높이(논리 px). 없으면 평소 높이.
-    pub(crate) height: Option<u32>,
     /// 다 그린 뒤 창을 숨긴 채 띄워 둔다(숨긴 창의 메모리를 잰다).
     pub(crate) then_hide: bool,
 }
@@ -1157,10 +1551,23 @@ pub(crate) fn run(
             controls.set_copy_timing(prefs.copy_ms, prefs.flash_hold_ms, prefs.flash_ms);
             controls
         },
-        pane: Pane::new(&prefs, trial.settings),
-        pane_asked: 0,
-        pane_fit: None,
-        start_height: trial.height,
+        settings: SettingsView::new(
+            &prefs,
+            Sys {
+                lang: crate::i18n::resolve(
+                    crate::prefs::LangMode::System,
+                    nexa_sys::locale::ui_language().as_deref(),
+                ),
+                dark: false,
+            },
+        ),
+        settings_btn: Button::new(crate::i18n::t(Text::Settings)),
+        want_settings: false,
+        trial_settings: trial.settings,
+        set_cursor: (0, 0),
+        mods: winit::keyboard::ModifiersState::empty(),
+        dock_shown: None,
+        set_win: None,
         pane_tx: Some(pane_tx),
         pane_done: Some(pane_done),
         pane_flags,
@@ -1217,8 +1624,9 @@ fn guard_taskbar(win: &Window) -> bool {
 mod tests {
     use super::*;
 
-    /// 창을 만드는 자리는 하나이고 그 뒤에 작업 표시줄 우회를 단다 — 창을 만드는 자리가 늘면 우회를 빠뜨린 창이
-    /// Windows에서 멈출 수 있다. `skip_taskbar`를 쓰면 우회가 그 일까지 건너뛰므로 함께 쓰지 않는다.
+    /// 창을 만드는 자리는 하나(`open_window` — 주 창과 설정 창이 함께 쓴다)이고 그 뒤에 작업 표시줄 우회를 단다 —
+    /// 창을 만드는 자리가 늘면 우회를 빠뜨린 창이 Windows에서 멈출 수 있다. `skip_taskbar`를 쓰면 우회가 그 일까지
+    /// 건너뛰므로 함께 쓰지 않는다.
     #[test]
     fn the_only_window_gets_the_taskbar_guard_right_after_it_is_made() {
         let source = include_str!("window.rs");
@@ -1231,6 +1639,11 @@ mod tests {
         assert!(guarded > made, "the guard follows the window");
         assert!(guarded - made < 400, "and nothing comes between");
         assert!(!code.contains(concat!("with_skip_", "taskbar(")));
+        // 두 창 모두 그 자리를 거친다.
+        assert_eq!(
+            code.matches(concat!("open_", "window(el, attrs)")).count(),
+            2
+        );
     }
 
     /// 설정 화면의 답: 읽기만 한 답은 적혀 있던 글을 건드리지 않고, 켜고 끈 답은 결과를 적는다(실패가 이긴다).
@@ -1244,35 +1657,66 @@ mod tests {
     }
 
     #[test]
-    fn a_pane_answer_writes_notes_only_when_something_was_switched() {
+    fn a_pane_answer_writes_notes_on_the_cards_it_switched() {
+        use crate::registry::Id;
+        use nlink_plat::login::Item;
         let answer = |logins, relay| PaneAnswer {
-            values: PaneValues::default(),
+            values: Os::default(),
             logins,
             relay,
         };
-        assert_eq!(pane_notes(&answer(Vec::new(), None)), None);
+        // 켜고 끈 일이 없었으면 적을 것이 없다(적혀 있던 것을 둔다).
+        assert!(pane_notes(&answer(Vec::new(), None)).is_empty());
+        // 잘 됐으면 그 카드의 알림을 지운다 · 알릴 것이 있으면 적는다 · 못 했으면 까닭을 빨갛게.
         assert_eq!(
-            pane_notes(&answer(vec![Ok(None)], None)),
-            Some((None, None))
+            pane_notes(&answer(vec![(Item::Window, Ok(None))], None)),
+            [(Id::LoginWindow, None)]
         );
-        assert_eq!(
-            pane_notes(&answer(vec![Ok(Some("note".to_owned()))], None)),
-            Some((None, Some("note".to_owned())))
-        );
-        let (problem, remark) = pane_notes(&answer(
-            vec![Ok(Some("n".to_owned())), Err("why".to_owned())],
+        let notes = pane_notes(&answer(
+            vec![
+                (Item::Window, Ok(Some("n".to_owned()))),
+                (Item::Agent, Err("why".to_owned())),
+            ],
             None,
-        ))
-        .expect("notes");
-        assert!(problem.expect("problem").contains("why"));
-        assert_eq!(remark, Some("n".to_owned()));
-        let (problem, _) =
-            pane_notes(&answer(Vec::new(), Some(Err("no".to_owned())))).expect("notes");
-        assert!(problem.expect("problem").contains("no"));
+        ));
+        assert_eq!(
+            notes[0],
+            (Id::LoginWindow, Some(("n".to_owned(), CardTone::Info)))
+        );
+        assert_eq!(notes[1].0, Id::LoginAgent);
+        let (why, tone) = notes[1].1.clone().expect("a reason");
+        assert!(why.contains("why") && tone == CardTone::Bad);
+        // 릴레이: 결과는 릴레이 카드에.
+        let notes = pane_notes(&answer(Vec::new(), Some(Err("no".to_owned()))));
+        assert!(
+            matches!(&notes[..], [(Id::Relay, Some((why, CardTone::Bad)))] if why.contains("no"))
+        );
         assert_eq!(
             pane_notes(&answer(Vec::new(), Some(Ok("restart".to_owned())))),
-            Some((None, Some("restart".to_owned())))
+            [(Id::Relay, Some(("restart".to_owned(), CardTone::Ok)))]
         );
+    }
+
+    #[test]
+    fn the_dock_icon_hides_only_while_the_tray_icon_is_there() {
+        // 켜 두면 늘 보인다 · 꺼도 트레이 아이콘이 없으면 보인다(창을 다시 열 길이 없어지지 않게).
+        assert!(dock_visible(true, true) && dock_visible(true, false));
+        assert!(dock_visible(false, false));
+        assert!(!dock_visible(false, true));
+    }
+
+    #[test]
+    fn named_keys_go_to_the_text_box_as_edit_keys_or_characters() {
+        use nexa_ctl::event::Key as K;
+        assert_eq!(text_key(NamedKey::ArrowLeft), Some(TextKey::Key(K::Left)));
+        assert_eq!(text_key(NamedKey::End), Some(TextKey::Key(K::End)));
+        assert_eq!(text_key(NamedKey::Delete), Some(TextKey::Key(K::Delete)));
+        assert_eq!(text_key(NamedKey::Enter), Some(TextKey::Key(K::Enter)));
+        // 지우기와 빈칸은 글자로 간다.
+        assert_eq!(text_key(NamedKey::Backspace), Some(TextKey::Char('\u{8}')));
+        assert_eq!(text_key(NamedKey::Space), Some(TextKey::Char(' ')));
+        assert_eq!(text_key(NamedKey::F5), None);
+        assert_eq!(text_key(NamedKey::Shift), None);
     }
 
     #[test]

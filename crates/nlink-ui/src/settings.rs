@@ -1,491 +1,1001 @@
-//! 설정 화면 — 창의 설정(`ui.conf`)을 고르는 자리. 머리띠의 버튼으로 열고 닫는다.
+//! 설정 창의 내용 — 왼쪽에 검색란과 분류, 오른쪽에 항목 카드(형제 nexa-sql의 설정 창과 같은 짜임).
 //!
-//! 고른 것은 곧바로 화면에 반영되고 저장된다(저장 버튼이 없다 — 고를 것이 셋뿐이고 모두 되돌릴 수 있다).
-//! 여기 있는 것은 모두 `ui.conf`를 고치는 일이다: 창 없이도 같은 일을 할 수 있다
-//! (`nexa-link-ui --set <key>=<value>` · DR-18). 터널의 설정(`settings.conf`)은 하나만 다룬다 — 공용 릴레이
-//! 스위치(`net.public_relay` · DR-29). 그것도 파일을 직접 고치지 않고 `nexa-link config --set`에 맡긴다.
+//! 고른 것은 곧바로 반영되고 저장된다(적용 · 확인 버튼이 없다). 항목은 [`crate::registry`]의 표에서 나온다 —
+//! 카드 · 검색 · 검증이 같은 표를 본다. 이 파일은 창을 모른다: 입력(`InputEvent`)을 받아 [`Outcome`]으로
+//! "무엇을 바꾸라"를 돌려주고, 그리기 문맥에 그릴 뿐이다. 저장 · OS의 로그인 항목 · 터널의 설정
+//! (`nexa-link config --set` — 창은 `settings.conf`를 직접 만지지 않는다 · DR-18)은 창(`window.rs`)이 한다.
+
+use std::time::Instant;
 
 use nexa_ctl::controls::button::Button;
-use nexa_ctl::controls::radio::{RadioGroup, RadioOption};
+use nexa_ctl::controls::combo::{Combo, ComboControl, ComboItem};
 use nexa_ctl::controls::switch::Switch;
-use nexa_ctl::controls::Control;
-use nexa_ctl::draw::DrawCtx;
+use nexa_ctl::controls::textbox::TextBox;
+use nexa_ctl::controls::{CardTone, Control, CopyBtn, Flash, FlashTone, SetCard};
+use nexa_ctl::draw::{DrawCtx, FontSlot};
 use nexa_ctl::event::InputEvent;
-use nexa_ctl::geom::Rect;
+use nexa_ctl::geom::{Point, Rect};
 use nexa_ctl::theme::Theme;
 use nexa_ctl::widget::{Invalidations, Widget};
 
-use crate::i18n::{t, tf, Msg};
-use crate::prefs::{self, LangMode, Prefs, ThemeMode};
+use crate::i18n::{t, tf, Lang, Msg};
+use crate::prefs::Prefs;
+use crate::registry::{self, Cat, Entry, Id, Kind};
 use nlink_plat::login::Item;
-
-/// 고를 수 있는 확인 대기 시간(ms). 설정 파일에 다른 값이 적혀 있으면 그것도 고를 것에 넣는다.
-const CONFIRM_CHOICES: [u64; 4] = [2000, 3000, 5000, 10_000];
 
 /// 화면에서 고른 것 — 설정 키와 값(`Prefs::set`에 그대로 넘긴다).
 pub(crate) type Change = (&'static str, String);
 
-#[derive(Debug)]
-pub(crate) struct Pane {
-    open: bool,
-    toggle: Button,
-    theme: RadioGroup,
-    lang: RadioGroup,
-    confirm: RadioGroup,
-    /// 로그인할 때 띄우기(DR-30 — 창과 에이전트를 따로). 설정 파일이 아니라 OS의 로그인 항목이다.
-    window_login: Switch,
-    agent_login: Switch,
-    /// 에이전트 스위치를 보일 것인가 — 설치된 서비스(`--system`)를 보는 창에서는 숨긴다(부팅 때 이미 뜬다).
-    agent_switch: bool,
-    /// 공용 릴레이 스위치(`net.public_relay`) — 터널의 설정이다. 지금 값을 읽지 못했으면 숨긴다.
-    relay: Switch,
-    relay_switch: bool,
-    /// 마지막 저장이 되지 않은 까닭(되면 지운다) — 안내 줄 자리에 보인다.
-    problem: Option<String>,
-    /// 시스템 서비스가 등록돼 있는가(`None` = 아직 보지 않았다 — 그 구역을 그리지 않는다).
-    service: Option<bool>,
-    /// 알릴 것(실패는 아니다 — 예: 다른 정의를 덮었다). `problem`이 없을 때 안내 줄 자리에 보인다.
-    remark: Option<String>,
-    /// 로그인 항목이 이제 없는 프로그램을 가리킨다(포터블 폴더를 옮겼다) — 스위치 아래에 알린다.
-    login_lost: bool,
-    /// 위로 밀어 올린 만큼(px) — 창이 모니터보다 커질 수 없어 몸통이 잘릴 때 휠로 민다(평소 0).
-    shift: i32,
-    /// 마지막으로 그렸을 때 창 아래로 넘친 만큼(px) = 밀 수 있는 끝.
-    over: i32,
-    /// 그리고 보니 민 것이 끝을 넘어 있었다(창이 커졌다) — 한 장 더 그려야 한다.
-    stale: bool,
+/// 공용 릴레이의 주소에서 보이는 부분. 실제 주소는 터널이 정한다(`nlink-agent`의 `PUBLIC_RELAY_URL` —
+/// 창은 `net.public_relay=on`만 보낸다). 둘이 어긋나지 않게 시험이 그 파일을 대조한다.
+pub(crate) const PUBLIC_RELAY_HOST: &str = "nlink.sosomlab.com";
+
+/// 릴레이 콤보의 값 — 공용 · 없음(그 밖의 값 = 직접 넣은 주소).
+const RELAY_PUBLIC: &str = "public";
+const RELAY_NONE: &str = "none";
+
+/// 터널의 설정에서 읽은 릴레이 고르기.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RelayState {
+    /// 공용 릴레이 스위치(`net.public_relay`)가 켜져 있는가.
+    pub(crate) on: bool,
+    /// 직접 정한 릴레이(`net.relay`) — 비어 있지 않으면 이것이 쓰인다.
+    pub(crate) own: String,
 }
 
-/// 머리띠 아래(`top`)에 온전히 놓이는 글만 그린다 — 밀려 올라간 줄이 머리띠 위에 겹쳐 그려지지 않게.
-fn text_below(
-    dc: &mut dyn DrawCtx,
-    top: i32,
-    (x, y): (i32, i32),
-    clip: Rect,
-    text: &str,
-    color: nexa_ctl::theme::Color,
-) {
-    if y >= top {
-        dc.text(x, y, clip, text, color);
-    }
+/// 릴레이 콤보에서 고른 것.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RelayPick {
+    /// SosomLab 공용 릴레이.
+    Public,
+    /// 릴레이를 쓰지 않는다.
+    None,
+    /// 직접 넣은 주소(URL).
+    Own(String),
 }
 
-/// 밀려 올라가 머리띠에 걸린 컨트롤의 자리 — 넓이가 없어 눌리지 않는다.
-fn gone() -> Rect {
-    Rect::new(0, 0, 0, 0)
-}
-
-/// 긴 글을 폭에 맞춰 낱말 단위로 나눈다(많아야 `max_lines`줄 — 넘는 것은 마지막 줄에 이어 붙어 잘린다).
-/// 안내 줄의 실패 까닭은 "어떻게 하라"가 뒤에 온다 — 한 줄로 그리면 그 부분이 창 밖으로 나간다.
-fn wrap(
-    text: &str,
-    max_w: i32,
-    max_lines: usize,
-    width: &mut dyn FnMut(&str) -> i32,
-) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    for word in text.split_whitespace() {
-        match lines.last_mut() {
-            Some(line) => {
-                let longer = format!("{line} {word}");
-                if width(&longer) <= max_w || lines.len() >= max_lines {
-                    *lines.last_mut().expect("a line") = longer;
-                } else {
-                    lines.push(word.to_owned());
-                }
-            }
-            None => lines.push(word.to_owned()),
+impl RelayPick {
+    /// 콤보의 값에서. 주소만 넣었으면 `https://`를 붙인다.
+    fn of(value: &str) -> Self {
+        match value.trim() {
+            RELAY_PUBLIC => Self::Public,
+            RELAY_NONE | "" => Self::None,
+            own if own.contains("://") => Self::Own(own.to_owned()),
+            own => Self::Own(format!("https://{own}")),
         }
     }
-    lines
 }
 
-/// 설정 화면에서 일어난 일.
+/// 설정 파일이 아닌 곳에서 읽은 값(일꾼 스레드가 읽어 온다).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Os {
+    /// 에이전트 · 창의 로그인 항목(에이전트 쪽 `None` = 그 카드를 보이지 않는다 — 설치된 서비스를 보는 창).
+    pub(crate) logins: (Option<bool>, bool),
+    /// 로그인 항목이 이제 없는 프로그램을 가리킨다.
+    pub(crate) login_lost: bool,
+    /// 시스템 서비스가 등록돼 있는가(`None` = 알 수 없어 그 카드를 보이지 않는다).
+    pub(crate) service: Option<bool>,
+    /// 릴레이 고르기(`None` = 읽지 못했다 — 콤보를 잠근다).
+    pub(crate) relay: Option<RelayState>,
+}
+
+/// OS의 지금 모습 — "System (English)"처럼 고를 것의 괄호에 적는다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Sys {
+    pub(crate) lang: Lang,
+    pub(crate) dark: bool,
+}
+
+/// 설정 창에서 일어난 일.
 #[derive(Debug, Default)]
 pub(crate) struct Outcome {
     /// 다시 그려야 하는가.
     pub(crate) redraw: bool,
-    /// 이번에 열렸는가(닫혀 있다가).
-    pub(crate) opened: bool,
-    /// 고른 설정들.
+    /// 고른 설정들(`ui.conf`).
     pub(crate) changes: Vec<Change>,
     /// 켜거나 끈 로그인 항목.
     pub(crate) logins: Vec<(Item, bool)>,
-    /// 켜거나 끈 공용 릴레이 스위치.
-    pub(crate) relay: Option<bool>,
+    /// 고른 릴레이.
+    pub(crate) relay: Option<RelayPick>,
+    /// 복사 버튼을 누른 키(창이 클립보드에 올린 뒤 [`SettingsView::copied`]를 부른다).
+    pub(crate) copy: Option<&'static str>,
 }
 
-fn toggle_label(open: bool) -> &'static str {
-    t(if open { Msg::Back } else { Msg::Settings })
+#[derive(Debug)]
+enum Ctl {
+    Combo(Box<Combo>),
+    Text(Box<TextBox>),
+    Switch(Switch),
+    Info,
 }
 
-fn seconds(ms: u64) -> String {
-    if ms % 1000 == 0 {
-        format!("{} s", ms / 1000)
-    } else {
-        format!("{ms} ms")
+#[derive(Debug)]
+struct Card {
+    entry: &'static Entry,
+    ctl: Ctl,
+    reset: Button,
+    copy: CopyBtn,
+    /// 틀린 입력 · 저장 실패(빨강) — 있으면 알림 줄에 이것이 보인다.
+    problem: Option<String>,
+    /// 알릴 것(창이 넣는다 — 켜고 끈 결과 · 상태).
+    note: Option<(String, CardTone)>,
+    /// 값이 기본과 다르다(강조선 · Reset).
+    changed: bool,
+    /// 기본값을 보이는 글(`Default: …`의 뒤).
+    default_shown: String,
+}
+
+#[derive(Debug)]
+pub(crate) struct SettingsView {
+    search: TextBox,
+    query: String,
+    cat: Cat,
+    cat_hover: Option<Cat>,
+    cat_rects: Vec<(Cat, Rect)>,
+    cards: Vec<Card>,
+    /// 위로 민 만큼(px) · 밀 수 있는 끝 · 카드 목록의 자리.
+    scroll: i32,
+    over: i32,
+    list: Rect,
+    flash: Flash,
+    flash_at: Rect,
+    flash_ms: (u64, u64),
+    os: Option<Os>,
+    /// 지금 떠 있는 에이전트가 쓰는 릴레이(`None` = 떠 있지 않다 · 모른다).
+    live_relays: Option<Vec<String>>,
+    /// 트레이 아이콘이 OS에 올라 있는가(Dock 카드의 알림에 쓴다).
+    tray: bool,
+    dock_icon: bool,
+    /// macOS 전용 항목을 보일 것인가(시험이 바꾼다).
+    macos: bool,
+    /// 마지막으로 그린 카드 수와 내용의 높이(시험용 출력).
+    drawn: (usize, i32),
+}
+
+fn theme_name(dark: bool) -> &'static str {
+    t(if dark { Msg::Dark } else { Msg::Light })
+}
+
+fn lang_name(lang: Lang) -> &'static str {
+    t(match lang {
+        Lang::En => Msg::LangEnglish,
+        Lang::Ko => Msg::LangKorean,
+    })
+}
+
+/// 고를 것의 이름(코드 → 화면의 글).
+fn choice_label(entry: &Entry, code: &str, sys: Sys) -> String {
+    match (entry.kind, code) {
+        (Kind::Lang(_), "system") => tf(Msg::SystemChoice, &[&lang_name(sys.lang)]),
+        (Kind::Lang(_), "ko") => lang_name(Lang::Ko).to_owned(),
+        (Kind::Lang(_), _) => lang_name(Lang::En).to_owned(),
+        (_, "system") => tf(Msg::SystemChoice, &[&theme_name(sys.dark)]),
+        (_, "dark") => theme_name(true).to_owned(),
+        (_, "light") => theme_name(false).to_owned(),
+        (_, other) => other.to_owned(),
     }
 }
 
-impl Pane {
-    /// 지금 설정으로 만든다(글은 지금 언어로 — 언어를 바꾸면 다시 만든다).
-    pub(crate) fn new(prefs: &Prefs, open: bool) -> Self {
-        let pick = |options: Vec<RadioOption>, value: &str| {
-            let mut group = RadioGroup::new(options, 0);
-            group.select_value(value);
-            group
+fn digits(c: char) -> bool {
+    c.is_ascii_digit()
+}
+
+impl Card {
+    fn new(entry: &'static Entry, prefs: &Prefs, sys: Sys) -> Self {
+        let value = prefs.get(entry.key).unwrap_or_default();
+        let (ctl, default_shown) = match entry.kind {
+            Kind::Choice(codes) | Kind::Lang(codes) => {
+                let items = codes
+                    .iter()
+                    .map(|code| ComboItem::new(*code, choice_label(entry, code, sys)))
+                    .collect();
+                let at = codes.iter().position(|c| *c == value).unwrap_or(0);
+                (
+                    Ctl::Combo(Box::new(Combo::new(items, at))),
+                    choice_label(entry, entry.default, sys),
+                )
+            }
+            Kind::Int { .. } => {
+                let mut tb = TextBox::new("").with_text(&value);
+                tb.set_char_filter(Some(digits));
+                tb.set_max_chars(6);
+                (Ctl::Text(Box::new(tb)), entry.default.to_owned())
+            }
+            Kind::Bool => (
+                Ctl::Switch(Switch::new("", value == "on")),
+                if entry.stored {
+                    t(if entry.default == "on" {
+                        Msg::SwitchOn
+                    } else {
+                        Msg::SwitchOff
+                    })
+                    .to_owned()
+                } else {
+                    String::new()
+                },
+            ),
+            Kind::Relay => {
+                let items = vec![
+                    ComboItem::new(RELAY_PUBLIC, PUBLIC_RELAY_HOST),
+                    ComboItem::new(RELAY_NONE, t(Msg::RelayNone)),
+                ];
+                let mut combo = Combo::new(items, 1);
+                combo.set_custom_entry(t(Msg::RelayEnter), "");
+                combo.set_custom_text(true);
+                // 터널의 설정을 읽기 전에는 고르지 못한다(읽지 못한 값 위에 덮어쓰지 않게).
+                combo.set_enabled(false);
+                (Ctl::Combo(Box::new(combo)), String::new())
+            }
+            Kind::Info => (Ctl::Info, String::new()),
         };
-        let theme_label = |m: ThemeMode| match m {
-            ThemeMode::System => t(Msg::FollowOs),
-            ThemeMode::Light => t(Msg::Light),
-            ThemeMode::Dark => t(Msg::Dark),
-        };
-        let lang_label = |m: LangMode| match m {
-            LangMode::System => t(Msg::FollowOs),
-            // 언어 이름은 그 언어로 적는다(읽을 수 없는 언어로 바꿔도 돌아올 수 있게).
-            LangMode::En => "English",
-            LangMode::Ko => "한국어",
-        };
-        let mut times = CONFIRM_CHOICES.to_vec();
-        if !times.contains(&prefs.confirm_ms) {
-            times.push(prefs.confirm_ms);
-            times.sort_unstable();
-        }
         Self {
-            open,
-            toggle: Button::new(toggle_label(open)),
-            theme: pick(
-                ThemeMode::ALL
-                    .iter()
-                    .map(|m| RadioOption::new(m.code(), theme_label(*m)))
-                    .collect(),
-                prefs.theme.code(),
-            ),
-            lang: pick(
-                LangMode::ALL
-                    .iter()
-                    .map(|m| RadioOption::new(m.code(), lang_label(*m)))
-                    .collect(),
-                prefs.lang.code(),
-            ),
-            confirm: pick(
-                times
-                    .iter()
-                    .map(|ms| RadioOption::new(ms.to_string(), seconds(*ms)))
-                    .collect(),
-                &prefs.confirm_ms.to_string(),
-            ),
-            window_login: Switch::new(t(Msg::OpenWindowAtLogin), false),
-            agent_login: Switch::new(t(Msg::StartAgentAtLogin), false),
-            agent_switch: true,
-            relay: Switch::new(t(Msg::UsePublicRelay), false),
-            relay_switch: false,
+            entry,
+            ctl,
+            reset: Button::new(t(Msg::Reset)),
+            copy: CopyBtn::new(),
             problem: None,
-            service: None,
-            remark: None,
-            login_lost: false,
-            shift: 0,
-            over: 0,
-            stale: false,
+            note: None,
+            changed: entry.stored && value != entry.default,
+            default_shown,
         }
     }
 
-    /// 로그인 항목의 지금 상태를 스위치에 올린다(`agent` = `None`이면 에이전트 스위치를 숨긴다).
-    pub(crate) fn set_logins(&mut self, agent: Option<bool>, window: bool) {
-        self.agent_switch = agent.is_some();
-        self.agent_login.set_on(agent.unwrap_or(false));
-        self.window_login.set_on(window);
+    /// 컨트롤을 그 값으로 맞춘다(입력 중인 글 상자는 건드리지 않는다 — 치는 글이 바뀌지 않게).
+    fn show(&mut self, value: &str) {
+        match &mut self.ctl {
+            Ctl::Combo(combo) => combo.select_value(value),
+            Ctl::Text(tb) if !tb.is_focused() => tb.set_text(value),
+            Ctl::Switch(sw) => sw.set_on(value == "on"),
+            Ctl::Text(_) | Ctl::Info => {}
+        }
     }
 
-    /// 로그인 항목이 이제 없는 프로그램을 가리키는지 올린다.
-    pub(crate) fn set_login_lost(&mut self, lost: bool) {
-        self.login_lost = lost;
+    fn ctl_bounds(&self) -> Rect {
+        match &self.ctl {
+            Ctl::Combo(c) => c.bounds(),
+            Ctl::Text(t) => t.bounds(),
+            Ctl::Switch(s) => s.bounds(),
+            Ctl::Info => Rect::default(),
+        }
     }
 
-    /// 공용 릴레이 스위치의 지금 값을 올린다(`None` = 읽지 못했다 — 스위치를 숨긴다).
-    pub(crate) fn set_relay(&mut self, on: Option<bool>) {
-        self.relay_switch = on.is_some();
-        self.relay.set_on(on.unwrap_or(false));
+    /// 열려 있거나 직접 입력 중인 콤보인가 — 그동안에는 입력이 모두 그것으로 간다.
+    fn modal(&self) -> bool {
+        matches!(&self.ctl, Ctl::Combo(c) if c.is_open() || c.is_editing())
+    }
+}
+
+impl SettingsView {
+    pub(crate) fn new(prefs: &Prefs, sys: Sys) -> Self {
+        let mut flash = Flash::new();
+        flash.set_radius(6);
+        let mut view = Self {
+            search: TextBox::new(t(Msg::SearchSettings)).with_clearable(),
+            query: String::new(),
+            cat: Cat::General,
+            cat_hover: None,
+            cat_rects: Vec::new(),
+            cards: registry::ENTRIES
+                .iter()
+                .map(|e| Card::new(e, prefs, sys))
+                .collect(),
+            scroll: 0,
+            over: 0,
+            list: Rect::default(),
+            flash,
+            flash_at: Rect::default(),
+            flash_ms: (prefs.flash_hold_ms, prefs.flash_ms),
+            os: None,
+            live_relays: None,
+            tray: false,
+            dock_icon: prefs.dock_icon,
+            macos: cfg!(target_os = "macos"),
+            drawn: (0, 0),
+        };
+        view.sync(prefs);
+        view
     }
 
-    /// 시스템 서비스의 지금 상태를 올린다. 창은 그것을 바꾸지 않는다(관리자 권한이 필요하고 창은 권한을
-    /// 얻지 않는다) — 상태와 실행할 명령을 보여 준다.
-    pub(crate) fn set_service(&mut self, registered: Option<bool>) {
-        self.service = registered;
+    /// 글이 바뀌었다(언어 · OS의 밝게/어둡게) — 카드를 새 글로 다시 만든다. 검색어 · 분류 · 민 자리 · 읽어 둔
+    /// 값 · 알림은 넘겨준다.
+    pub(crate) fn rebuild(&mut self, prefs: &Prefs, sys: Sys) {
+        let mut fresh = Self::new(prefs, sys);
+        fresh.search = TextBox::new(t(Msg::SearchSettings))
+            .with_clearable()
+            .with_text(&self.query);
+        fresh.query = std::mem::take(&mut self.query);
+        fresh.cat = self.cat;
+        fresh.scroll = self.scroll;
+        fresh.over = self.over;
+        fresh.tray = self.tray;
+        fresh.macos = self.macos;
+        fresh.live_relays = self.live_relays.take();
+        for (new, old) in fresh.cards.iter_mut().zip(&mut self.cards) {
+            new.problem = old.problem.take();
+            new.note = old.note.take();
+        }
+        if let Some(os) = self.os.take() {
+            fresh.set_os(os);
+        }
+        *self = fresh;
     }
 
-    pub(crate) fn set_problem(&mut self, problem: Option<String>) {
-        self.problem = problem;
+    /// 저장된 값을 컨트롤에 올린다(고른 뒤 · 밖에서 바뀐 뒤).
+    pub(crate) fn sync(&mut self, prefs: &Prefs) {
+        self.flash_ms = (prefs.flash_hold_ms, prefs.flash_ms);
+        self.dock_icon = prefs.dock_icon;
+        for card in &mut self.cards {
+            card.copy.set_feedback_ms(prefs.copy_ms);
+            if !card.entry.stored {
+                continue;
+            }
+            let Some(value) = prefs.get(card.entry.key) else {
+                continue;
+            };
+            card.changed = value != card.entry.default;
+            card.show(&value);
+        }
     }
 
-    pub(crate) fn set_remark(&mut self, remark: Option<String>) {
-        self.remark = remark;
+    /// 일꾼이 읽어 온 값을 올린다(로그인 항목 · 시스템 서비스 · 릴레이).
+    pub(crate) fn set_os(&mut self, os: Os) {
+        for card in &mut self.cards {
+            match (card.entry.id, &mut card.ctl) {
+                (Id::LoginWindow, Ctl::Switch(sw)) => sw.set_on(os.logins.1),
+                (Id::LoginAgent, Ctl::Switch(sw)) => sw.set_on(os.logins.0.unwrap_or(false)),
+                // 고르는 중인 콤보는 건드리지 않는다(다음 답이 맞춘다).
+                (Id::Relay, Ctl::Combo(combo)) if !(combo.is_open() || combo.is_editing()) => {
+                    combo.set_enabled(os.relay.is_some());
+                    match &os.relay {
+                        Some(relay) if !relay.own.is_empty() => combo.select_value(&relay.own),
+                        Some(relay) if relay.on => combo.select_value(RELAY_PUBLIC),
+                        Some(_) => combo.select_value(RELAY_NONE),
+                        None => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.os = Some(os);
     }
 
-    /// 시각을 알린다(여닫는 버튼의 밝기). 다시 그려야 하면 `true`.
-    pub(crate) fn tick(&mut self, now_ms: u64) -> bool {
-        self.toggle.tick(now_ms)
+    /// 떠 있는 에이전트가 쓰는 릴레이를 알린다. 달라졌으면 `true`.
+    pub(crate) fn set_live_relays(&mut self, relays: Option<Vec<String>>) -> bool {
+        let changed = self.live_relays != relays;
+        self.live_relays = relays;
+        changed
     }
 
-    /// 밝기를 옮기는 중인가 — 그동안 창이 자주 깨어난다.
-    pub(crate) fn animating(&self) -> bool {
-        self.toggle.is_animating()
+    pub(crate) fn set_tray(&mut self, shown: bool) {
+        self.tray = shown;
     }
 
-    pub(crate) fn is_open(&self) -> bool {
-        self.open
+    /// 카드에 알릴 것을 적는다(`None` = 지운다).
+    pub(crate) fn set_note(&mut self, id: Id, note: Option<(String, CardTone)>) {
+        if let Some(card) = self.cards.iter_mut().find(|c| c.entry.id == id) {
+            card.note = note;
+        }
     }
 
-    /// 닫는다. 열려 있었으면 `true`.
-    pub(crate) fn close(&mut self) -> bool {
-        let was = self.open;
-        self.set_open(false);
-        was
+    /// 그 키의 카드에 저장하지 못한 까닭을 적는다(`None` = 지운다).
+    pub(crate) fn set_problem(&mut self, key: &str, problem: Option<String>) {
+        if let Some(card) = self
+            .cards
+            .iter_mut()
+            .find(|c| !c.entry.key.is_empty() && c.entry.key == key)
+        {
+            card.problem = problem;
+        }
     }
 
-    fn set_open(&mut self, open: bool) {
-        self.open = open;
-        self.shift = 0;
-        self.toggle.set_label(toggle_label(open));
+    /// 키를 클립보드에 올렸다 — 그 카드의 복사 버튼을 체크로 바꾸고 알림을 띄운다.
+    pub(crate) fn copied(&mut self, key: &str, now: Instant) {
+        let Some(card) = self
+            .cards
+            .iter_mut()
+            .find(|c| !c.entry.key.is_empty() && c.entry.key == key)
+        else {
+            return;
+        };
+        card.copy.press(now);
+        self.flash_at = card.copy.rect();
+        let (hold, fade) = self.flash_ms;
+        self.flash
+            .show(tf(Msg::CopiedKey, &[&key]), FlashTone::Ok, hold, fade);
     }
 
-    /// 휠을 굴렸다(`dy` px · 아래로 = 양수). 몸통이 창에 다 들어가 있으면 아무 일도 없다. `true` = 다시 그린다.
-    pub(crate) fn wheel(&mut self, dy: i32) -> bool {
-        let to = self.shift.saturating_add(dy).clamp(0, self.over);
-        let moved = self.open && to != self.shift;
-        if moved {
-            self.shift = to;
+    /// 지금 보일 카드인가.
+    fn shows(&self, card: &Card) -> bool {
+        let e = card.entry;
+        if e.macos_only && !self.macos {
+            return false;
+        }
+        let known = match (e.id, &self.os) {
+            (Id::LoginWindow, os) => os.is_some(),
+            (Id::LoginAgent, os) => os.as_ref().is_some_and(|os| os.logins.0.is_some()),
+            (Id::Service, os) => os.as_ref().is_some_and(|os| os.service.is_some()),
+            _ => true,
+        };
+        known
+            && if self.query.trim().is_empty() {
+                e.cat == self.cat
+            } else {
+                registry::hit(e, &self.query)
+            }
+    }
+
+    fn modal(&self) -> Option<usize> {
+        self.cards.iter().position(Card::modal)
+    }
+
+    /// 글을 받는 글 상자(검색란 · 숫자 칸 · 릴레이 주소 칸) — 키 · 붙여넣기 · 조합 중인 글이 가는 곳.
+    pub(crate) fn input_target(&mut self) -> Option<&mut TextBox> {
+        if let Some(i) = self.modal() {
+            return match &mut self.cards[i].ctl {
+                Ctl::Combo(combo) => combo.editing_input(),
+                _ => None,
+            };
+        }
+        if self.search.is_focused() {
+            return Some(&mut self.search);
+        }
+        self.cards.iter_mut().find_map(|c| match &mut c.ctl {
+            Ctl::Text(tb) if tb.is_focused() => Some(&mut **tb),
+            _ => None,
+        })
+    }
+
+    /// Esc — 열린 콤보 · 입력 중인 주소 · 검색어가 있으면 그것부터 물린다. 물린 것이 없으면 `false`(창을 닫는다).
+    pub(crate) fn escape(&mut self) -> bool {
+        if let Some(i) = self.modal() {
+            let mut inv = Invalidations::default();
+            let esc = InputEvent::Key {
+                key: nexa_ctl::event::Key::Escape,
+                shift: false,
+                primary: false,
+            };
+            if let Ctl::Combo(combo) = &mut self.cards[i].ctl {
+                combo.set_focused(true);
+                combo.on_event(&esc, &mut inv);
+            }
+            return true;
+        }
+        if !self.query.is_empty() {
+            self.set_query("");
+            self.search.set_text("");
+            return true;
+        }
+        false
+    }
+
+    /// 열린 목록 · 입력 중인 칸을 물린다(창을 닫을 때 — 다시 열었을 때 남아 있지 않게). 검색어는 둔다.
+    pub(crate) fn dismiss(&mut self) {
+        if self.modal().is_some() {
+            self.escape();
+        }
+    }
+
+    fn set_query(&mut self, query: &str) {
+        if self.query != query {
+            query.clone_into(&mut self.query);
+            self.scroll = 0;
+        }
+    }
+
+    /// 휠 — 카드 목록을 민다(커서가 목록 위에 있을 때만 · 열린 콤보는 닫는다). 밀렸으면 `true`.
+    pub(crate) fn wheel(&mut self, at: Point, dy: i32) -> bool {
+        if !self.list.contains(at) {
+            return false;
+        }
+        let mut closed = false;
+        if let Some(i) = self.modal() {
+            let mut inv = Invalidations::default();
+            if let Ctl::Combo(combo) = &mut self.cards[i].ctl {
+                if combo.is_open() {
+                    combo.close(&mut inv);
+                    closed = true;
+                }
+            }
+        }
+        let to = (self.scroll + dy).clamp(0, self.over.max(0));
+        let moved = to != self.scroll;
+        self.scroll = to;
+        moved || closed
+    }
+
+    pub(crate) fn tick(&mut self, now: Instant) -> bool {
+        let at = crate::view::clock_ms(now);
+        let mut moved = self.search.tick(at);
+        // 알림은 시각으로 끝낸다(그리지 않는 동안에도 끝나게).
+        moved |= self.flash.active();
+        let _ = self.flash.strength_at(now);
+        for card in &mut self.cards {
+            moved |= card.reset.tick(at);
+            moved |= card.copy.next_tick(now).is_some();
+            moved |= match &mut card.ctl {
+                Ctl::Combo(c) => c.tick_hover(at),
+                Ctl::Text(t) => t.tick(at),
+                Ctl::Switch(_) | Ctl::Info => false,
+            };
         }
         moved
     }
 
-    /// 민 자리(위로 올린 만큼 · 넘친 만큼) — 화면을 다시 만들 때 넘겨준다.
-    pub(crate) fn scrolled(&self) -> (i32, i32) {
-        (self.shift, self.over)
+    pub(crate) fn animating(&self, now: Instant) -> bool {
+        self.flash.active()
+            || self.search.is_animating()
+            || self.cards.iter().any(|c| {
+                c.reset.is_animating()
+                    || c.copy.next_tick(now).is_some()
+                    || match &c.ctl {
+                        Ctl::Combo(c) => c.hover_animating(),
+                        Ctl::Text(t) => t.is_animating(),
+                        Ctl::Switch(_) | Ctl::Info => false,
+                    }
+            })
     }
 
-    /// 넘겨받은 민 자리로 둔다(끝을 넘어 있으면 다음에 그릴 때 고쳐진다).
-    pub(crate) fn set_scrolled(&mut self, (shift, over): (i32, i32)) {
-        if self.open {
-            self.shift = shift;
-            self.over = over;
-        }
+    /// 마지막으로 그린 카드 수와 내용의 높이.
+    pub(crate) fn drawn(&self) -> (usize, i32) {
+        self.drawn
     }
 
-    /// 방금 그린 장이 낡았는가(민 것이 끝을 넘어 있어 고쳤다) — 한 번 묻고 나면 지운다.
-    pub(crate) fn take_stale(&mut self) -> bool {
-        std::mem::take(&mut self.stale)
-    }
-
-    /// 입력을 넘긴다.
     pub(crate) fn on_event(&mut self, ev: &InputEvent) -> Outcome {
+        let mut out = Outcome::default();
         let mut inv = Invalidations::default();
-        self.toggle.on_event(ev, &mut inv);
-        // 누른 버튼에 포커스 테가 남지 않게(`view::Controls::input`과 같은 까닭).
-        self.toggle.set_focused(false);
-        let mut redraw = false;
-        let mut opened = false;
-        if self.toggle.take_clicked() {
-            self.set_open(!self.open);
-            opened = self.open;
-            redraw = true;
+        // 열린 콤보 · 입력 중인 주소가 있으면 입력은 모두 그것으로 간다(바깥을 누르면 닫히거나 확정된다).
+        if let Some(i) = self.modal() {
+            if let Ctl::Combo(combo) = &mut self.cards[i].ctl {
+                combo.on_event(ev, &mut inv);
+            }
+            self.harvest(&mut out);
+            out.redraw |= !inv.is_empty();
+            return out;
         }
-        let mut changes = Vec::new();
-        let mut logins = Vec::new();
-        let mut relay = None;
-        if self.open {
-            if self.relay_switch {
-                self.relay.on_event(ev, &mut inv);
-                relay = self.relay.take_toggled();
+        match *ev {
+            InputEvent::MouseDown { x, y, .. } => {
+                let p = Point { x, y };
+                self.search.set_focused(self.search.bounds().contains(p));
+                for card in &mut self.cards {
+                    let over = card.ctl_bounds().contains(p);
+                    match &mut card.ctl {
+                        Ctl::Text(tb) => tb.set_focused(over),
+                        Ctl::Combo(c) => c.set_focused(over),
+                        Ctl::Switch(_) | Ctl::Info => {}
+                    }
+                    if card.copy.hit(p) && !card.entry.key.is_empty() {
+                        out.copy = Some(card.entry.key);
+                    }
+                }
+                if let Some((cat, _)) = self.cat_rects.iter().find(|(_, r)| r.contains(p)) {
+                    // 분류를 고르면 검색어가 지워진다(검색 결과는 분류와 무관한 전체였다).
+                    self.cat = *cat;
+                    self.scroll = 0;
+                    self.set_query("");
+                    self.search.set_text("");
+                }
+                out.redraw = true;
             }
-            self.window_login.on_event(ev, &mut inv);
-            if let Some(on) = self.window_login.take_toggled() {
-                logins.push((Item::Window, on));
-            }
-            if self.agent_switch {
-                self.agent_login.on_event(ev, &mut inv);
-                if let Some(on) = self.agent_login.take_toggled() {
-                    logins.push((Item::Agent, on));
+            InputEvent::MouseMove { x, y } => {
+                let p = Point { x, y };
+                let hover = self
+                    .cat_rects
+                    .iter()
+                    .find(|(_, r)| r.contains(p))
+                    .map(|(c, _)| *c);
+                out.redraw |= std::mem::replace(&mut self.cat_hover, hover) != hover;
+                for card in &mut self.cards {
+                    let over = card.copy.hit(p);
+                    out.redraw |= card.copy.set_hover(over);
                 }
             }
-            for (key, group) in [
-                (prefs::KEY_THEME, &mut self.theme),
-                (prefs::KEY_LANG, &mut self.lang),
-                (prefs::KEY_CONFIRM_MS, &mut self.confirm),
-            ] {
-                group.on_event(ev, &mut inv);
-                if let Some(value) = group.take_changed() {
-                    changes.push((key, value));
-                }
-            }
+            _ => {}
         }
-        Outcome {
-            redraw: redraw || !inv.is_empty(),
-            opened,
-            changes,
-            logins,
-            relay,
-        }
-    }
-
-    /// 머리띠 오른쪽의 여닫는 버튼을 그린다(상태 화면 · 설정 화면 모두).
-    pub(crate) fn paint_toggle(&mut self, dc: &mut dyn DrawCtx, theme: &Theme, w: i32, scale: f32) {
-        #[allow(clippy::cast_possible_truncation)]
-        let px = |v: f32| (v * scale).round() as i32;
-        let line_h = dc.text_height() + px(6.0);
-        let width = dc.text_width(self.toggle.label()) + px(24.0);
-        let mut inv = Invalidations::default();
-        self.toggle.set_scale(scale);
-        self.toggle.set_bounds(
-            Rect::new(w - px(14.0) - width, px(5.0), width, line_h),
-            &mut inv,
+        let keys = matches!(
+            ev,
+            InputEvent::Key { .. }
+                | InputEvent::Char { .. }
+                | InputEvent::SelectAll
+                | InputEvent::Undo
+                | InputEvent::Redo
         );
-        self.toggle.paint(dc, theme);
+        // 키는 포커스를 가진 것에만, 마우스는 모두에게(자리가 없는 컨트롤은 받지 못한다).
+        if !keys || self.search.is_focused() {
+            self.search.on_event(ev, &mut inv);
+        }
+        let shown: Vec<bool> = self.cards.iter().map(|c| self.shows(c)).collect();
+        for (card, shown) in self.cards.iter_mut().zip(shown) {
+            if !shown {
+                continue;
+            }
+            match &mut card.ctl {
+                // 잠긴 콤보(읽지 못한 릴레이)는 열리지 않는다.
+                Ctl::Combo(c) if c.is_enabled() && (!keys || c.is_focused()) => {
+                    c.on_event(ev, &mut inv);
+                }
+                Ctl::Text(tb) if !keys || tb.is_focused() => tb.on_event(ev, &mut inv),
+                Ctl::Switch(sw) if !keys => sw.on_event(ev, &mut inv),
+                _ => {}
+            }
+            if !keys && card.changed {
+                card.reset.on_event(ev, &mut inv);
+                // 누른 버튼에 포커스 테가 남지 않게.
+                card.reset.set_focused(false);
+            }
+        }
+        self.harvest(&mut out);
+        out.redraw |= !inv.is_empty();
+        out
     }
 
-    /// 설정 화면의 몸통을 그린다(머리띠 아래 — 머리띠와 바탕은 `view::paint`가 그린 것 위에).
-    /// 돌려주는 값 = 그린 것의 아래 끝(px) — 창이 그보다 낮으면 창이 스스로 키운다(구역이 늘어도 잘리지 않게).
-    /// 창이 더 커질 수 없으면(모니터보다 길다) 넘친 만큼을 휠로 민다(`wheel`).
-    pub(crate) fn paint_body(
+    /// 컨트롤들이 알린 것(바뀐 값 · 누름)을 모은다.
+    fn harvest(&mut self, out: &mut Outcome) {
+        if let Some(query) = self.search.take_changed() {
+            self.set_query(&query);
+            out.redraw = true;
+        }
+        for card in &mut self.cards {
+            let entry = card.entry;
+            let mut picked: Option<String> = None;
+            match &mut card.ctl {
+                Ctl::Combo(combo) => {
+                    if let Some(value) = combo.take_changed() {
+                        if entry.id == Id::Relay {
+                            out.relay = Some(RelayPick::of(&value));
+                            card.note = None;
+                        } else {
+                            picked = Some(value);
+                        }
+                    }
+                }
+                Ctl::Text(tb) => {
+                    if let Some(text) = tb.take_changed() {
+                        out.redraw = true;
+                        if registry::check(entry.key, text.trim()).is_ok() {
+                            picked = Some(text.trim().to_owned());
+                        } else if let Kind::Int { min, max } = entry.kind {
+                            // 틀린 값은 저장하지 않는다 — 받는 범위를 보인다.
+                            card.problem = Some(tf(Msg::NumberRange, &[&min, &max]));
+                        }
+                    }
+                    // Enter는 값을 바꾸지 않는다(이미 입력마다 저장했다).
+                    let _ = tb.take_committed();
+                }
+                Ctl::Switch(sw) => {
+                    if let Some(on) = sw.take_toggled() {
+                        match entry.id {
+                            Id::LoginWindow => out.logins.push((Item::Window, on)),
+                            Id::LoginAgent => out.logins.push((Item::Agent, on)),
+                            _ => picked = Some(if on { "on" } else { "off" }.to_owned()),
+                        }
+                        card.note = None;
+                    }
+                }
+                Ctl::Info => {}
+            }
+            if card.reset.take_clicked() && entry.stored {
+                picked = Some(entry.default.to_owned());
+                // 입력 중이던 글 상자도 기본값으로 되돌린다.
+                if let Ctl::Text(tb) = &mut card.ctl {
+                    tb.set_focused(false);
+                }
+                card.show(entry.default);
+            }
+            if let Some(value) = picked {
+                card.problem = None;
+                card.changed = value != entry.default;
+                out.changes.push((entry.key, value));
+                out.redraw = true;
+            }
+        }
+    }
+
+    /// 카드의 알림 줄(문제가 먼저 · 다음이 창이 적은 것 · 그다음이 상태에서 나오는 것).
+    fn note_of(&self, card: &Card) -> Option<(String, CardTone)> {
+        if let Some(problem) = &card.problem {
+            return Some((problem.clone(), CardTone::Bad));
+        }
+        let os = self.os.as_ref();
+        match card.entry.id {
+            Id::Relay => {
+                let live = match &self.live_relays {
+                    Some(list) if list.is_empty() => Some(t(Msg::RelayNowNone).to_owned()),
+                    Some(list) => Some(tf(Msg::RelayNow, &[&list.join(", ")])),
+                    None => None,
+                };
+                let unread = os.is_some_and(|os| os.relay.is_none());
+                match (&card.note, live) {
+                    (Some((note, tone)), Some(live)) => Some((format!("{note} {live}"), *tone)),
+                    (Some(note), None) => Some(note.clone()),
+                    (None, _) if unread => Some((t(Msg::RelayUnread).to_owned(), CardTone::Warn)),
+                    (None, Some(live)) => Some((live, CardTone::Info)),
+                    (None, None) if os.is_none() => {
+                        Some((t(Msg::Reading).to_owned(), CardTone::Info))
+                    }
+                    (None, None) => None,
+                }
+            }
+            Id::Service => {
+                let registered = os.and_then(|os| os.service)?;
+                Some((
+                    service_lines(registered, cfg!(windows)).join(". "),
+                    CardTone::Info,
+                ))
+            }
+            Id::LoginWindow if card.note.is_none() && os.is_some_and(|os| os.login_lost) => {
+                Some((t(Msg::LoginLost).to_owned(), CardTone::Warn))
+            }
+            Id::Dock if !self.dock_icon && !self.tray => {
+                Some((t(Msg::DockNoTray).to_owned(), CardTone::Warn))
+            }
+            _ => card.note.clone(),
+        }
+    }
+
+    /// 창 전체(`w`×`h`)에 그린다.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn paint(
         &mut self,
         dc: &mut dyn DrawCtx,
         theme: &Theme,
-        w: i32,
-        h: i32,
+        (w, h): (i32, i32),
         scale: f32,
-    ) -> i32 {
+        now: Instant,
+    ) {
         #[allow(clippy::cast_possible_truncation)]
         let px = |v: f32| (v * scale).round() as i32;
-        let pad = px(14.0);
-        let line_h = dc.text_height() + px(6.0);
         let full = Rect::new(0, 0, w, h);
-        // 머리띠의 아래 끝 — 밀려 이 위로 올라간 것은 그리지 않는다(줄 단위로 사라진다).
-        let top = line_h + px(10.0);
-        let mut y = top + px(10.0) - self.shift;
-        text_below(dc, top, (pad, y), full, t(Msg::Settings), theme.accent);
-        y += line_h + px(4.0);
         let mut inv = Invalidations::default();
-        for (label, group) in [
-            (Msg::Theme, &mut self.theme),
-            (Msg::Language, &mut self.lang),
-            (Msg::ConfirmTime, &mut self.confirm),
-        ] {
-            text_below(dc, top, (pad + px(10.0), y), full, t(label), theme.text_dim);
-            y += line_h;
-            group.set_scale(scale);
-            group.set_horizontal(Some(132));
-            let height = group.preferred_height();
-            if y >= top {
-                group.set_bounds(
-                    Rect::new(pad + px(10.0), y, w - 2 * pad - px(10.0), height),
-                    &mut inv,
+        dc.select_font(FontSlot::Base, false);
+        dc.fill_rect(full, theme.window_bg);
+        let text_h = dc.text_height();
+        let pad = px(12.0);
+        let field_h = text_h + px(12.0);
+        let left_w = px(190.0).min(w / 3);
+
+        // 왼쪽: 검색란과 분류.
+        self.search.set_scale(scale);
+        self.search
+            .set_bounds(Rect::new(pad, pad, left_w, field_h), &mut inv);
+        self.search.paint(dc, theme);
+        let row_h = text_h + px(14.0);
+        let searching = !self.query.trim().is_empty();
+        self.cat_rects.clear();
+        let mut y = pad + field_h + px(10.0);
+        for cat in Cat::ALL {
+            let row = Rect::new(pad, y, left_w, row_h - px(2.0));
+            if cat == self.cat && !searching {
+                dc.fill_round_rect(row, px(6.0), theme.panel_bg_alt);
+                dc.fill_rect(
+                    Rect::new(row.x, row.y + px(5.0), px(3.0), row.h - px(10.0)),
+                    theme.accent,
                 );
-                group.paint(dc, theme);
+            } else if self.cat_hover == Some(cat) {
+                dc.fill_round_rect_alpha(row, px(6.0), theme.panel_bg_alt, 0.6);
+            }
+            let color = if cat == self.cat && !searching {
+                theme.text
             } else {
-                group.set_bounds(gone(), &mut inv);
-            }
-            y += height + px(12.0);
-        }
-        text_below(
-            dc,
-            top,
-            (pad + px(10.0), y),
-            full,
-            t(Msg::AtLogin),
-            theme.text_dim,
-        );
-        y += line_h;
-        let mut switches = vec![&mut self.window_login];
-        if self.agent_switch {
-            switches.push(&mut self.agent_login);
-        }
-        for switch in switches {
-            switch.set_scale(scale);
-            let width = switch.wanted_width(dc);
-            if y >= top {
-                switch.set_bounds(Rect::new(pad + px(10.0), y, width, line_h), &mut inv);
-                switch.paint(dc, theme);
-            } else {
-                switch.set_bounds(gone(), &mut inv);
-            }
-            y += line_h + px(4.0);
-        }
-        if self.login_lost {
-            let room = w - 2 * pad - px(10.0);
-            for line in wrap(t(Msg::LoginLost), room, 2, &mut |s| dc.text_width(s)) {
-                text_below(dc, top, (pad + px(10.0), y), full, &line, theme.warn);
-                y += line_h;
-            }
-        }
-        if self.relay_switch {
-            y += px(8.0);
-            text_below(
-                dc,
-                top,
-                (pad + px(10.0), y),
-                full,
-                t(Msg::FindingPeers),
-                theme.text_dim,
+                theme.text_dim
+            };
+            dc.text(
+                row.x + px(12.0),
+                row.y + (row.h - text_h) / 2,
+                row,
+                t(cat.label()),
+                color,
             );
-            y += line_h;
-            self.relay.set_scale(scale);
-            let width = self.relay.wanted_width(dc);
-            if y >= top {
-                self.relay
-                    .set_bounds(Rect::new(pad + px(10.0), y, width, line_h), &mut inv);
-                self.relay.paint(dc, theme);
+            self.cat_rects.push((cat, row));
+            y += row_h;
+        }
+        let split = pad + left_w + pad;
+        dc.fill_rect(Rect::new(split, pad, 1, (h - 2 * pad).max(0)), theme.border);
+
+        // 오른쪽: 카드 목록(목록 밖으로 나간 부분은 잘린다 · 컨트롤은 온전히 들어온 것만 놓는다).
+        let bar_w = px(6.0);
+        let list = Rect::new(
+            split + pad,
+            pad,
+            (w - split - 2 * pad - bar_w).max(1),
+            (h - 2 * pad).max(1),
+        );
+        self.list = list;
+        let gap = px(8.0);
+        let key_room = text_h + px(10.0);
+        let shown: Vec<bool> = self.cards.iter().map(|c| self.shows(c)).collect();
+        let notes: Vec<Option<(String, CardTone)>> =
+            self.cards.iter().map(|c| self.note_of(c)).collect();
+        let relay_desc = format!("{} {}", t(Msg::RelayServerDesc), t(Msg::RelayToken));
+        let mut top = list.y - self.scroll;
+        let mut count = 0;
+        let mut open: Option<usize> = None;
+        dc.push_clip(list);
+        for (i, card) in self.cards.iter_mut().enumerate() {
+            let hidden = Rect::default();
+            if !shown[i] {
+                // 보이지 않는 카드의 컨트롤은 자리가 없어 누를 수 없다.
+                place_ctl(&mut card.ctl, hidden, scale, &mut inv);
+                card.reset.set_bounds(hidden, &mut inv);
+                card.copy.set_rect(hidden);
+                continue;
+            }
+            count += 1;
+            let entry = card.entry;
+            let title = if searching {
+                format!("{} \u{203a} {}", t(entry.cat.label()), t(entry.label))
             } else {
-                self.relay.set_bounds(gone(), &mut inv);
+                t(entry.label).to_owned()
+            };
+            let tail = if card.default_shown.is_empty() {
+                String::new()
+            } else {
+                tf(Msg::DefaultIs, &[&card.default_shown])
+            };
+            let frame = SetCard {
+                title: &title,
+                key: entry.key,
+                desc: if entry.id == Id::Relay {
+                    &relay_desc
+                } else {
+                    t(entry.desc)
+                },
+                note: notes[i].as_ref().map(|(s, tone)| (s.as_str(), *tone)),
+                tail: &tail,
+                control_h: if matches!(card.ctl, Ctl::Info) {
+                    0
+                } else {
+                    field_h
+                },
+                key_room,
+                changed: card.changed,
+                dimmed: false,
+            };
+            let height = frame.measure(dc, list.w, scale);
+            if top + height <= list.y || top >= list.bottom() {
+                // 목록 밖 — 그리지 않는다.
+                place_ctl(&mut card.ctl, hidden, scale, &mut inv);
+                card.reset.set_bounds(hidden, &mut inv);
+                card.copy.set_rect(hidden);
+                top += height + gap;
+                continue;
             }
-            y += line_h + px(4.0);
+            let place = frame.paint(dc, theme, (list.x, top), list.w, scale, list);
+            top += height + gap;
+            let inside = |r: Rect| r.y >= list.y && r.bottom() <= list.bottom();
+            // 키 옆의 복사 버튼.
+            let copy_at = Rect::new(
+                place.key.right() + px(4.0),
+                place.key.y - px(2.0),
+                key_room - px(4.0),
+                place.key.h,
+            );
+            if place.key.w > 0 && inside(copy_at) {
+                card.copy.set_rect(copy_at);
+                card.copy.paint(dc, theme, 1.0, scale, now);
+            } else {
+                card.copy.set_rect(hidden);
+            }
+            // 컨트롤과 Reset.
+            let width = match (&card.ctl, entry.id) {
+                (Ctl::Combo(_), Id::Relay) => px(320.0),
+                (Ctl::Combo(_), _) => px(220.0),
+                (Ctl::Text(_), _) => px(110.0),
+                (Ctl::Switch(sw), _) => sw.wanted_width(dc).max(px(44.0)),
+                (Ctl::Info, _) => 0,
+            }
+            .min(place.control.w);
+            let at = Rect::new(place.control.x, place.control.y, width, place.control.h);
+            if place.control.h > 0 && inside(at) {
+                place_ctl(&mut card.ctl, at, scale, &mut inv);
+                if card.modal() {
+                    // 열린 목록은 맨 마지막에 그린다(다른 카드가 덮지 않게).
+                    open = Some(i);
+                } else {
+                    paint_ctl(&card.ctl, dc, theme);
+                }
+                let reset_w = dc.text_width(card.reset.label()) + px(24.0);
+                let reset_at = Rect::new(at.right() + px(10.0), at.y, reset_w, at.h);
+                if card.changed && entry.stored && reset_at.right() <= place.control.right() {
+                    card.reset.set_scale(scale);
+                    card.reset.set_bounds(reset_at, &mut inv);
+                    card.reset.paint(dc, theme);
+                } else {
+                    card.reset.set_bounds(hidden, &mut inv);
+                }
+            } else {
+                place_ctl(&mut card.ctl, hidden, scale, &mut inv);
+                card.reset.set_bounds(hidden, &mut inv);
+            }
+            dc.select_font(FontSlot::Base, false);
         }
-        let room = w - 2 * pad - px(10.0);
-        if let Some(registered) = self.service {
-            y += px(8.0);
-            // 창이 낮다 — 구역 이름과 상태를 한 줄에 적는다.
-            let [state, how] = service_lines(registered, cfg!(windows));
-            text_below(dc, top, (pad + px(10.0), y), full, &state, theme.text_dim);
-            y += line_h;
-            for line in wrap(&how, room, 2, &mut |s| dc.text_width(s)) {
-                text_below(dc, top, (pad + px(10.0), y), full, &line, theme.text_dim);
-                y += line_h;
+        dc.pop_clip();
+        let content = top + self.scroll - list.y - gap;
+        self.drawn = (count, content.max(0));
+        // 넘친 만큼만 밀 수 있다. 창이 커져 민 것이 끝을 넘었으면 다음 그림에서 맞는다(`wheel`이 자른다).
+        self.over = (content - list.h).max(0);
+        self.scroll = self.scroll.min(self.over);
+        if count == 0 {
+            let none = if searching {
+                tf(Msg::NoSettingMatches, &[&self.query.trim()])
+            } else {
+                t(Msg::Reading).to_owned()
+            };
+            dc.text(list.x, list.y + px(6.0), list, &none, theme.text_dim);
+        }
+        if self.over > 0 {
+            // 민 자리를 보이는 가는 막대(끌 수는 없다 — 휠로 민다).
+            let track = list.h;
+            let thumb = (track * list.h / content.max(1)).max(px(24.0)).min(track);
+            let at = (track - thumb) * self.scroll / self.over.max(1);
+            dc.fill_round_rect_alpha(
+                Rect::new(list.right() + px(2.0), list.y + at, bar_w - px(2.0), thumb),
+                px(2.0),
+                theme.text_dim,
+                0.5,
+            );
+        }
+        if let Some(i) = open {
+            paint_ctl(&self.cards[i].ctl, dc, theme);
+            dc.select_font(FontSlot::Base, false);
+        }
+        // 알림은 맨 마지막에. 누른 버튼이 이번에 그려지지 않았으면 띄우지 않는다.
+        if self.flash.active() {
+            self.flash.set_radius(px(6.0));
+            let still = self.cards.iter().any(|c| c.copy.rect() == self.flash_at);
+            if self.flash_at.w > 0 && still {
+                self.flash.paint(dc, theme, self.flash_at, full);
+                dc.select_font(FontSlot::Base, false);
+            } else {
+                self.flash.clear();
             }
         }
-        y += px(8.0);
-        let (note, color) = match (&self.problem, &self.remark) {
-            (Some(why), _) => (why.as_str(), theme.danger),
-            (None, Some(remark)) => (remark.as_str(), theme.warn),
-            (None, None) => (t(Msg::SettingsNote), theme.text_dim),
-        };
-        for line in wrap(note, room, 4, &mut |s| dc.text_width(s)) {
-            text_below(dc, top, (pad + px(10.0), y), full, &line, color);
-            y += line_h;
-        }
-        // 알리는 아래 끝은 밀기 전의 것이다(창은 이 값으로 높이를 맞춘다).
-        let bottom = y + self.shift + pad;
-        self.over = (bottom - h).max(0);
-        if self.shift > self.over {
-            self.shift = self.over;
-            self.stale = true;
-        }
-        bottom
     }
 }
 
-/// 시스템 서비스 구역의 두 줄: 지금 상태 · 바꾸려면 돌릴 명령(명령줄의 `autostart --system`과 같은 일).
+fn place_ctl(ctl: &mut Ctl, at: Rect, scale: f32, inv: &mut Invalidations) {
+    match ctl {
+        Ctl::Combo(c) => {
+            c.set_scale(scale);
+            c.set_bounds(at, inv);
+        }
+        Ctl::Text(t) => {
+            t.set_scale(scale);
+            t.set_bounds(at, inv);
+        }
+        Ctl::Switch(s) => {
+            s.set_scale(scale);
+            s.set_bounds(at, inv);
+        }
+        Ctl::Info => {}
+    }
+}
+
+fn paint_ctl(ctl: &Ctl, dc: &mut dyn DrawCtx, theme: &Theme) {
+    match ctl {
+        Ctl::Combo(c) => c.paint(dc, theme),
+        Ctl::Text(t) => t.paint(dc, theme),
+        Ctl::Switch(s) => s.paint(dc, theme),
+        Ctl::Info => {}
+    }
+}
+
+/// 시스템 서비스 카드의 두 글 — 지금 상태와, 바꾸려면 칠 명령(관리자 권한이 필요해 창이 대신 하지 않는다).
+/// `registered` = 등록돼 있는가 · `windows` = Windows인가(다른 OS에서는 `sudo`를 앞에 붙인다).
 fn service_lines(registered: bool, windows: bool) -> [String; 2] {
-    let sudo = if windows { "" } else { "sudo " };
+    let label = t(Msg::ServiceTitle);
+    let command = |flag: &str| {
+        let lead = if windows { "" } else { "sudo " };
+        format!("{lead}nexa-link autostart --system {flag}")
+    };
     if registered {
-        let command = format!("{sudo}nexa-link autostart --system --disable");
         [
-            tf(Msg::ServiceOn, &[&t(Msg::SystemService)]),
-            tf(Msg::ServiceHowOff, &[&command]),
+            tf(Msg::ServiceOn, &[&label]),
+            tf(Msg::ServiceHowOff, &[&command("--disable")]),
         ]
     } else {
-        let command = format!("{sudo}nexa-link autostart --system --enable");
         [
-            tf(Msg::ServiceOff, &[&t(Msg::SystemService)]),
-            tf(Msg::ServiceHowOn, &[&command]),
+            tf(Msg::ServiceOff, &[&label]),
+            tf(Msg::ServiceHowOn, &[&command("--enable")]),
         ]
     }
 }
@@ -493,223 +1003,475 @@ fn service_lines(registered: bool, windows: bool) -> [String; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nexa_ctl::controls::RecordCtx;
+    use nexa_ctl::event::Key;
+
+    const SYS: Sys = Sys {
+        lang: Lang::En,
+        dark: false,
+    };
+
+    fn view() -> SettingsView {
+        // 알림은 짧게(시험이 끝나기를 기다린다).
+        let mut prefs = Prefs::default();
+        prefs.set("ui.flash_hold_ms", "200").expect("hold");
+        prefs.set("ui.flash_ms", "200").expect("fade");
+        let mut view = SettingsView::new(&prefs, SYS);
+        view.sync(&Prefs::default());
+        view.flash_ms = (200, 200);
+        view.macos = true;
+        view
+    }
+
+    fn draw(view: &mut SettingsView) -> RecordCtx {
+        let mut dc = RecordCtx::with_surface(820, 620);
+        view.paint(&mut dc, &Theme::light(), (820, 620), 1.0, Instant::now());
+        dc
+    }
+
+    fn says(dc: &RecordCtx, what: &str) -> bool {
+        dc.texts.iter().any(|(_, _, _, s)| s.contains(what))
+    }
+
+    fn down(x: i32, y: i32) -> InputEvent {
+        InputEvent::MouseDown {
+            x,
+            y,
+            shift: false,
+            primary: false,
+        }
+    }
+
+    /// 사각형의 가운데를 누르고 뗀다.
+    fn click(view: &mut SettingsView, r: Rect) -> Outcome {
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        let mut out = view.on_event(&down(x, y));
+        let up = view.on_event(&InputEvent::MouseUp { x, y });
+        out.changes.extend(up.changes);
+        out.logins.extend(up.logins);
+        out.relay = out.relay.or(up.relay);
+        out
+    }
+
+    fn card(view: &SettingsView, id: Id) -> &Card {
+        view.cards.iter().find(|c| c.entry.id == id).expect("card")
+    }
+
+    fn type_text(view: &mut SettingsView, text: &str) -> Outcome {
+        let mut out = Outcome::default();
+        for c in text.chars() {
+            let got = view.on_event(&InputEvent::Char { c, now_ms: 0 });
+            out.changes.extend(got.changes);
+            out.redraw |= got.redraw;
+        }
+        out
+    }
+
+    fn key(key: Key) -> InputEvent {
+        InputEvent::Key {
+            key,
+            shift: false,
+            primary: false,
+        }
+    }
 
     #[test]
     fn the_service_lines_say_the_state_and_the_command_that_changes_it() {
         let [state, how] = service_lines(false, false);
-        assert!(state.starts_with(t(Msg::SystemService)), "{state}");
+        assert!(state.ends_with("not registered"), "{state}");
         assert!(
             how.ends_with("sudo nexa-link autostart --system --enable"),
             "{how}"
         );
         let [state, how] = service_lines(true, true);
-        assert_ne!(state, service_lines(false, true)[0]);
+        assert!(state.ends_with(": registered"), "{state}");
         assert!(
             how.ends_with(": nexa-link autostart --system --disable"),
             "{how}"
         );
     }
 
-    /// 그린 글의 자리만 받아 적는 가짜.
-    #[derive(Default)]
-    struct Probe {
-        lowest: i32,
-        highest: i32,
-    }
-
-    impl DrawCtx for Probe {
-        fn fill_rect(&mut self, _rect: Rect, _color: nexa_ctl::theme::Color) {}
-        fn text_opaque(
-            &mut self,
-            x: i32,
-            y: i32,
-            clip: Rect,
-            text: &str,
-            fg: nexa_ctl::theme::Color,
-            _bg: nexa_ctl::theme::Color,
-        ) {
-            self.text(x, y, clip, text, fg);
-        }
-        fn text(&mut self, _x: i32, y: i32, _c: Rect, _t: &str, _fg: nexa_ctl::theme::Color) {
-            self.lowest = self.lowest.max(y);
-            self.highest = self.highest.min(y);
-        }
-        fn text_width(&mut self, text: &str) -> i32 {
-            i32::try_from(text.chars().count()).unwrap_or(i32::MAX) * 7
-        }
-    }
-
-    /// 몸통이 알려 주는 아래 끝은 가장 아래에 그린 글보다 아래다 — 구역이 다 켜지고(스위치 셋 · 시스템 서비스)
-    /// 안내가 네 줄이어도. 창은 이 값으로 스스로 높이를 맞춘다(`window::App::paint`).
     #[test]
-    fn the_body_reports_a_bottom_below_everything_it_draws() {
-        let mut pane = Pane::new(&Prefs::default(), true);
-        let mut dc = Probe::default();
-        let theme = Theme::dark();
-        let small = pane.paint_body(&mut dc, &theme, 640, 560, 1.0);
-        assert!(
-            small > dc.lowest + dc.text_height(),
-            "{small} {}",
-            dc.lowest
+    fn a_category_shows_its_cards_and_the_first_choices_name_what_the_os_has() {
+        let mut view = view();
+        let dc = draw(&mut view);
+        // General: 언어 · 테마 · Dock. 다른 분류의 카드는 없다.
+        for what in ["Language", "Theme", "Show Dock icon", "ui.lang", "ui.theme"] {
+            assert!(says(&dc, what), "{what}");
+        }
+        assert!(!says(&dc, "Relay server") && !says(&dc, "ui.confirm_ms"));
+        assert_eq!(view.drawn().0, 3);
+        // 콤보의 얼굴 = OS의 지금 값을 괄호에.
+        assert!(says(&dc, "System (English)") && says(&dc, "System (Light)"));
+        assert!(says(&dc, "Default: System (Light)"));
+        // 기본값이라 Reset이 없다.
+        assert!(!says(&dc, "Reset"));
+        // macOS 밖에서는 Dock 카드가 없다.
+        view.macos = false;
+        assert!(!says(&draw(&mut view), "Show Dock icon"));
+        // 어두운 OS · 한국어 OS면 괄호의 글이 따라간다.
+        let mut other = SettingsView::new(
+            &Prefs::default(),
+            Sys {
+                lang: Lang::Ko,
+                dark: true,
+            },
         );
-        pane.set_logins(Some(true), true);
-        pane.set_relay(Some(false));
-        pane.set_service(Some(false));
-        pane.set_login_lost(true);
-        pane.set_problem(Some("word ".repeat(200)));
-        let mut dc = Probe::default();
-        let full = pane.paint_body(&mut dc, &theme, 640, 560, 1.0);
-        assert!(full > small);
-        assert!(full > dc.lowest + dc.text_height(), "{full} {}", dc.lowest);
-        // 배율이 커지면 함께 커진다.
-        assert!(pane.paint_body(&mut Probe::default(), &theme, 1280, 1120, 2.0) > full);
-    }
-
-    /// 창이 몸통보다 낮으면(모니터가 작아 더 커지지 못한다) 넘친 만큼만 밀 수 있고, 밀어도 머리띠 위로는
-    /// 아무것도 그리지 않으며 알리는 아래 끝은 그대로다. 창이 넉넉하면 밀리지 않고, 커지면 민 것이 풀린다.
-    #[test]
-    fn a_body_taller_than_the_window_scrolls_by_what_is_cut_and_no_further() {
-        let mut pane = Pane::new(&Prefs::default(), true);
-        pane.set_logins(Some(true), true);
-        pane.set_relay(Some(false));
-        pane.set_service(Some(false));
-        let theme = Theme::dark();
-        let mut dc = Probe::default();
-        let needed = pane.paint_body(&mut dc, &theme, 640, 2000, 1.0);
-        assert!(!pane.wheel(40), "a body that fits does not move");
-        let low = needed - 150;
-        assert_eq!(pane.paint_body(&mut dc, &theme, 640, low, 1.0), needed);
-        assert!(pane.wheel(60));
-        assert!(pane.wheel(10_000));
-        assert!(!pane.wheel(1), "it stops at the end");
-        let mut dc = Probe {
-            lowest: 0,
-            highest: i32::MAX,
-        };
-        assert_eq!(pane.paint_body(&mut dc, &theme, 640, low, 1.0), needed);
-        let top = dc.text_height() + 6 + 10;
-        assert!(dc.highest >= top, "{} above the header {top}", dc.highest);
-        // 밀린 끝에서는 맨 아래 줄이 창 안에 있다.
-        assert!(dc.lowest + dc.text_height() < low, "{} {low}", dc.lowest);
-        assert!(!pane.take_stale());
-        // 창이 커지면 민 것이 풀리고 한 장 더 그리라고 알린다.
-        pane.paint_body(&mut dc, &theme, 640, 2000, 1.0);
-        assert!(pane.take_stale());
-        assert!(!pane.wheel(-1) && !pane.wheel(40));
-        // 닫았다 열면 처음부터 본다.
-        pane.paint_body(&mut dc, &theme, 640, low, 1.0);
-        assert!(pane.wheel(60));
-        pane.close();
-        assert!(!pane.wheel(-60));
+        let dc = draw(&mut other);
+        assert!(says(&dc, "System (Korean)") && says(&dc, "System (Dark)"));
     }
 
     #[test]
-    fn the_pane_starts_from_the_saved_settings() {
-        let mut saved = Prefs::default();
-        saved.set(prefs::KEY_THEME, "light").expect("theme");
-        saved.set(prefs::KEY_CONFIRM_MS, "4500").expect("ms");
-        let pane = Pane::new(&saved, false);
-        assert!(!pane.is_open());
-        assert_eq!(pane.theme.selected_value(), Some("light"));
-        assert_eq!(pane.lang.selected_value(), Some("system"));
-        // 고를 것에 없는 값이 적혀 있으면 그것도 보인다(고른 적 없는 값으로 바뀌어 보이지 않게).
-        assert_eq!(pane.confirm.selected_value(), Some("4500"));
-        assert_eq!(seconds(3000), "3 s");
-        assert_eq!(seconds(4500), "4500 ms");
-    }
-
-    #[test]
-    fn a_long_note_is_split_at_words_and_never_past_the_line_limit() {
-        // 글자 하나 = 폭 1로 센다.
-        let mut width = |s: &str| i32::try_from(s.chars().count()).expect("short");
-        assert_eq!(
-            wrap("one two three", 7, 4, &mut width),
-            ["one two", "three"]
-        );
-        assert_eq!(wrap("short", 80, 4, &mut width), ["short"]);
-        // 줄 수가 다 차면 마지막 줄에 이어 붙인다(줄을 더 늘리지 않는다).
-        assert_eq!(wrap("a b c d", 1, 2, &mut width), ["a", "b c d"]);
-        // 폭보다 긴 낱말은 쪼개지 않는다.
-        assert_eq!(wrap("looooong x", 3, 4, &mut width), ["looooong", "x"]);
-        assert!(wrap("", 10, 4, &mut width).is_empty());
-    }
-
-    #[test]
-    fn the_login_switches_show_what_the_os_has_and_the_agent_one_hides_for_the_service() {
-        let mut pane = Pane::new(&Prefs::default(), true);
-        assert!(!pane.window_login.is_on() && !pane.agent_login.is_on());
-        pane.set_logins(Some(true), false);
-        assert!(pane.agent_switch && pane.agent_login.is_on() && !pane.window_login.is_on());
-        // 설치된 서비스를 보는 창: 에이전트 스위치가 없다.
-        pane.set_logins(None, true);
-        assert!(!pane.agent_switch && pane.window_login.is_on());
-    }
-
-    #[test]
-    fn the_relay_switch_shows_only_when_its_value_could_be_read() {
-        let mut pane = Pane::new(&Prefs::default(), true);
-        assert!(!pane.relay_switch, "hidden until the value is known");
-        pane.set_relay(Some(true));
-        assert!(pane.relay_switch && pane.relay.is_on());
-        pane.set_relay(Some(false));
-        assert!(pane.relay_switch && !pane.relay.is_on());
-        pane.set_relay(None);
-        assert!(!pane.relay_switch && !pane.relay.is_on());
-    }
-
-    #[test]
-    fn every_choice_is_a_value_the_settings_file_takes() {
-        let pane = Pane::new(&Prefs::default(), true);
+    fn picking_from_a_combo_is_a_change_and_reset_goes_back_to_the_default() {
+        let mut view = view();
+        draw(&mut view);
+        let theme = card(&view, Id::Theme).ctl_bounds();
+        assert!(theme.w > 0);
+        // 콤보를 연다 → 입력은 그것으로만 간다 → 아래 화살표 두 번 + Enter = 셋째 항목(dark).
+        assert!(click(&mut view, theme).changes.is_empty());
+        assert!(view.modal().is_some());
+        view.on_event(&key(Key::Down));
+        view.on_event(&key(Key::Down));
+        let out = view.on_event(&key(Key::Enter));
+        assert_eq!(out.changes, [("ui.theme", "dark".to_owned())]);
+        assert!(view.modal().is_none());
+        // 저장된 값이 올라오면 기본과 다르다 — Reset이 보인다.
         let mut prefs = Prefs::default();
-        for mode in ThemeMode::ALL {
-            prefs.set(prefs::KEY_THEME, mode.code()).expect("theme");
-        }
-        for mode in LangMode::ALL {
-            prefs.set(prefs::KEY_LANG, mode.code()).expect("lang");
-        }
-        for ms in CONFIRM_CHOICES {
-            prefs
-                .set(prefs::KEY_CONFIRM_MS, &ms.to_string())
-                .expect("confirm time");
-        }
-        assert_eq!(pane.confirm.selected_value(), Some("3000"));
+        prefs.set("ui.theme", "dark").expect("dark");
+        view.sync(&prefs);
+        let dc = draw(&mut view);
+        assert!(says(&dc, "Reset") && says(&dc, "Dark"));
+        let reset = card(&view, Id::Theme).reset.bounds();
+        assert!(reset.w > 0);
+        let out = click(&mut view, reset);
+        assert_eq!(out.changes, [("ui.theme", "system".to_owned())]);
+        assert!(!says(&draw(&mut view), "Reset"));
     }
 
-    /// 실제 글꼴로 그려 본다: 설정 화면에는 머리띠 아래에 글과 고를 것이 그려진다(밝게 · 어둡게 모두).
     #[test]
-    fn the_pane_draws_its_choices_in_both_themes() {
-        use nexa_ctl::raster::RasterCtx;
-        use nexa_gfx::{Font, Surface};
-        let found = nexa_font::system_ui_font().expect("this test needs a system UI font");
-        let font = Font::from_static(found.data, found.index).expect("font");
-        for theme in [Theme::dark(), Theme::light()] {
-            let (w, h) = (640_usize, 400_usize);
+    fn a_number_is_saved_as_it_is_typed_only_while_it_is_in_range() {
+        let mut view = view();
+        view.cat = Cat::Behavior;
+        draw(&mut view);
+        let field = card(&view, Id::ConfirmMs).ctl_bounds();
+        view.on_event(&down(field.x + field.w - 4, field.y + field.h / 2));
+        view.on_event(&InputEvent::MouseUp {
+            x: field.x + field.w - 4,
+            y: field.y + field.h / 2,
+        });
+        assert!(view.input_target().is_some(), "the field took the focus");
+        view.on_event(&key(Key::End));
+        // 3000 뒤에 0을 치면 30000(범위 안) → 저장. 하나 더 치면 300000(범위 밖) → 저장하지 않고 범위를 보인다.
+        let out = type_text(&mut view, "0");
+        assert_eq!(out.changes, [("ui.confirm_ms", "30000".to_owned())]);
+        let out = type_text(&mut view, "0");
+        assert!(out.changes.is_empty());
+        let dc = draw(&mut view);
+        assert!(says(&dc, "Enter a number from 1000 to 30000"));
+        // 저장된 값이 올라와도 치고 있는 글은 바뀌지 않는다.
+        let mut prefs = Prefs::default();
+        prefs.set("ui.confirm_ms", "30000").expect("set");
+        view.sync(&prefs);
+        assert_eq!(
+            view.input_target().map(|tb| tb.display_text()),
+            Some("300000".to_owned())
+        );
+        // 지우면 다시 맞는 값 → 저장되고 알림이 사라진다.
+        let out = type_text(&mut view, "\u{8}");
+        assert_eq!(out.changes, [("ui.confirm_ms", "30000".to_owned())]);
+        assert!(!says(&draw(&mut view), "Enter a number"));
+    }
+
+    #[test]
+    fn search_reads_every_category_and_a_category_click_clears_it() {
+        let mut view = view();
+        draw(&mut view);
+        let search = view.search.bounds();
+        view.on_event(&down(search.x + 20, search.y + search.h / 2));
+        view.on_event(&InputEvent::MouseUp {
+            x: search.x + 20,
+            y: search.y + search.h / 2,
+        });
+        type_text(&mut view, "time");
+        let dc = draw(&mut view);
+        // 결과는 분류와 무관한 전체이고 제목에 분류가 붙는다.
+        assert!(says(&dc, "Behavior \u{203a} Notice time"));
+        assert!(says(&dc, "ui.confirm_ms") && !says(&dc, "ui.theme"));
+        // 낱말은 모두 맞아야 한다.
+        type_text(&mut view, " out");
+        draw(&mut view);
+        assert_eq!(view.drawn().0, 1, "only ui.flash_ms");
+        // 0건.
+        type_text(&mut view, " zzz");
+        let dc = draw(&mut view);
+        assert!(says(&dc, "No setting matches 'time out zzz'"));
+        // 분류를 누르면 검색어가 지워지고 그 분류가 보인다.
+        let network = view
+            .cat_rects
+            .iter()
+            .find(|(c, _)| *c == Cat::Network)
+            .expect("network")
+            .1;
+        view.on_event(&down(network.x + 5, network.y + 5));
+        assert!(view.query.is_empty() && view.search.display_text().is_empty());
+        assert!(says(&draw(&mut view), "Relay server"));
+        // Esc: 검색어가 있으면 그것부터 지우고, 없으면 물릴 것이 없다(창을 닫는다).
+        view.set_query("x");
+        assert!(view.escape() && view.query.is_empty());
+        assert!(!view.escape());
+    }
+
+    #[test]
+    fn startup_cards_wait_for_what_the_os_says_and_switches_ask_for_login_items() {
+        let mut view = view();
+        view.cat = Cat::Startup;
+        // 읽어 오기 전에는 카드가 없다(틀린 상태를 보이지 않는다).
+        let dc = draw(&mut view);
+        assert!(view.drawn().0 == 0 && says(&dc, "reading..."));
+        view.set_os(Os {
+            logins: (Some(false), true),
+            login_lost: true,
+            service: Some(false),
+            relay: None,
+        });
+        let dc = draw(&mut view);
+        assert_eq!(view.drawn().0, 3);
+        assert!(says(&dc, "Open this window") && says(&dc, "Start the agent"));
+        assert!(says(&dc, "not registered"));
+        assert!(says(&dc, "no longer"), "the lost login item is told");
+        let agent = card(&view, Id::LoginAgent).ctl_bounds();
+        let out = click(&mut view, agent);
+        assert_eq!(out.logins, [(Item::Agent, true)]);
+        assert!(out.changes.is_empty(), "not a ui.conf key");
+        // 설치된 서비스를 보는 창에서는 에이전트 스위치가 없다.
+        view.set_os(Os {
+            logins: (None, true),
+            ..Os::default()
+        });
+        draw(&mut view);
+        assert_eq!(view.drawn().0, 1, "no agent switch, no service card");
+    }
+
+    #[test]
+    fn the_relay_combo_shows_what_the_tunnel_has_and_a_pick_names_what_to_set() {
+        assert_eq!(RelayPick::of("public"), RelayPick::Public);
+        assert_eq!(RelayPick::of("none"), RelayPick::None);
+        assert_eq!(
+            RelayPick::of("relay.example"),
+            RelayPick::Own("https://relay.example".to_owned())
+        );
+        assert_eq!(
+            RelayPick::of(" http://127.0.0.1:3340 "),
+            RelayPick::Own("http://127.0.0.1:3340".to_owned())
+        );
+        let mut view = view();
+        view.cat = Cat::Network;
+        // 읽기 전: 잠겨 있다.
+        let dc = draw(&mut view);
+        assert!(says(&dc, "Relay server") && says(&dc, "net.relay"));
+        assert!(
+            says(&dc, "net.relay_token"),
+            "the token is for the command line"
+        );
+        let combo = card(&view, Id::Relay).ctl_bounds();
+        click(&mut view, combo);
+        assert!(view.modal().is_none(), "locked until the value is read");
+        // 공용이 켜져 있다 → 얼굴 = 공용 주소.
+        view.set_os(Os {
+            relay: Some(RelayState {
+                on: true,
+                own: String::new(),
+            }),
+            ..Os::default()
+        });
+        assert!(says(&draw(&mut view), PUBLIC_RELAY_HOST));
+        // 직접 정한 릴레이가 있으면 그것이 얼굴이다.
+        view.set_os(Os {
+            relay: Some(RelayState {
+                on: true,
+                own: "https://relay.example".to_owned(),
+            }),
+            ..Os::default()
+        });
+        assert!(says(&draw(&mut view), "https://relay.example"));
+        // 목록에서 고른다: 열고 → Enter = 가리키고 있던 항목(알림 줄이 바뀌어 컨트롤의 자리가 옮겨졌다).
+        let combo = card(&view, Id::Relay).ctl_bounds();
+        click(&mut view, combo);
+        assert!(view.modal().is_some());
+        let out = view.on_event(&key(Key::Enter));
+        assert!(
+            matches!(out.relay, Some(RelayPick::Public | RelayPick::None)),
+            "{:?}",
+            out.relay
+        );
+        assert!(out.changes.is_empty(), "the tunnel's setting, not ui.conf");
+        // 떠 있는 에이전트가 쓰는 것과 결과 알림이 카드에 적힌다.
+        assert!(view.set_live_relays(Some(vec!["https://relay.example/".to_owned()])));
+        view.set_note(Id::Relay, Some(("Saved.".to_owned(), CardTone::Ok)));
+        let dc = draw(&mut view);
+        assert!(says(&dc, "Saved.") && says(&dc, "running agent uses"));
+        // 읽지 못했으면 잠기고 그 사실을 적는다.
+        view.set_note(Id::Relay, None);
+        view.set_live_relays(None);
+        view.set_os(Os::default());
+        assert!(says(&draw(&mut view), "Could not read the tunnel's"));
+    }
+
+    /// 공용 릴레이의 보이는 주소는 터널이 실제로 쓰는 주소와 같아야 한다.
+    #[test]
+    fn the_public_relay_host_is_the_one_the_tunnel_uses() {
+        let agent = include_str!("../../nlink-agent/src/settings.rs");
+        assert!(agent.contains(&format!(
+            "PUBLIC_RELAY_URL: &str = \"https://{PUBLIC_RELAY_HOST}\""
+        )));
+    }
+
+    #[test]
+    fn a_copied_key_shows_a_check_and_a_notice_with_a_background() {
+        let mut view = view();
+        draw(&mut view);
+        let copy = card(&view, Id::Theme).copy.rect();
+        assert!(copy.w > 0);
+        let out = view.on_event(&down(copy.x + 2, copy.y + 2));
+        assert_eq!(out.copy, Some("ui.theme"));
+        // 클립보드에 올라간 뒤에만 체크와 알림.
+        assert!(!view.flash.active());
+        let now = Instant::now();
+        view.copied("ui.theme", now);
+        assert!(view.flash.active() && view.animating(now));
+        let dc = draw(&mut view);
+        let (x, y, _, _) = dc
+            .texts
+            .iter()
+            .find(|(_, _, _, s)| s == "Copied ui.theme")
+            .expect("the notice");
+        assert!(
+            dc.round_rects
+                .iter()
+                .any(|(r, _, _)| r.contains(Point { x: *x, y: *y }) && r.h < 60),
+            "the notice has its own background box"
+        );
+        // 그리지 않아도 시각으로 끝난다(실제 시간으로 본다 — 앞선 시각을 넘기면 다른 시험과 나눠 쓰는
+        // 시계 `clock_ms`의 기준이 미래로 잡힌다).
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        view.tick(Instant::now());
+        assert!(!view.flash.active());
+    }
+
+    #[test]
+    fn a_short_window_scrolls_by_what_is_cut_and_only_over_the_list() {
+        let mut view = view();
+        view.cat = Cat::Behavior;
+        let mut dc = RecordCtx::with_surface(820, 240);
+        let theme = Theme::light();
+        view.paint(&mut dc, &theme, (820, 240), 1.0, Instant::now());
+        assert!(view.over > 0, "four cards do not fit in 240px");
+        let over = view.over;
+        let inside = Point {
+            x: view.list.x + 10,
+            y: view.list.y + 10,
+        };
+        assert!(!view.wheel(Point { x: 5, y: 5 }, 40), "not over the list");
+        assert!(view.wheel(inside, 40) && view.scroll == 40);
+        assert!(view.wheel(inside, 10_000) && view.scroll == over);
+        assert!(!view.wheel(inside, 10), "already at the end");
+        // 잘린 카드의 컨트롤은 자리가 없다(반만 보이는 컨트롤을 누르지 못한다).
+        view.paint(&mut dc, &theme, (820, 240), 1.0, Instant::now());
+        for c in &view.cards {
+            let r = c.ctl_bounds();
+            assert!(
+                r.w == 0 || (r.y >= view.list.y && r.bottom() <= view.list.bottom()),
+                "{:?}",
+                c.entry.key
+            );
+        }
+        // 창이 커지면 민 것이 끝에 맞춰진다.
+        view.paint(&mut dc, &theme, (820, 2000), 1.0, Instant::now());
+        assert_eq!((view.over, view.scroll), (0, 0));
+    }
+
+    /// 창 없이 실제 글꼴로 그려 파일로 남긴다(사람이 보는 것 — 화면에 창을 띄우지 않고 모양을 본다).
+    /// `NLINK_UI_SHOT=<폴더> cargo test shot`으로 돌린다(그 변수가 없으면 아무것도 하지 않는다 — `#[ignore]`로
+    /// 두지 않는 것은 게이트와 CI가 `--ignored`로 도는 시험의 수를 세기 때문이다). PPM 파일로 남긴다.
+    #[test]
+    fn shot_the_settings_window_drawn_without_a_window() {
+        let Some(dir) = std::env::var_os("NLINK_UI_SHOT") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        let found = nexa_font::system_ui_font().expect("a system font");
+        let font = nexa_gfx::Font::from_static(found.data, found.index).expect("font");
+        let (w, h, scale) = (1640_usize, 1200_usize, 2.0_f32);
+        let shoot = |view: &mut SettingsView, theme: &Theme, name: &str| {
             let mut buf = vec![0_u32; w * h];
-            let mut pane = Pane::new(&Prefs::default(), true);
             {
-                let mut gfx = Surface::new(&mut buf, w, h);
-                let mut dc = RasterCtx::new(&mut gfx, &font, 1.0);
-                let frame = crate::view::Frame {
-                    w: 640,
-                    h: 400,
-                    scale: 1.0,
-                    skip: 0,
-                };
-                let mut controls = crate::view::Controls::default();
-                crate::view::paint(&mut dc, &theme, &[], &mut controls, frame);
-                pane.paint_body(&mut dc, &theme, 640, 400, 1.0);
-                pane.paint_toggle(&mut dc, &theme, 640, 1.0);
+                let mut gfx = nexa_gfx::Surface::new(&mut buf, w, h);
+                let mut dc = nexa_ctl::raster::RasterCtx::new(&mut gfx, &font, scale);
+                view.paint(&mut dc, theme, (w as i32, h as i32), scale, Instant::now());
             }
-            let body = &buf[w * 60..w * 300];
-            let mut colors: Vec<u32> = body.to_vec();
-            colors.sort_unstable();
-            colors.dedup();
-            assert!(colors.len() > 8, "only {} distinct colors", colors.len());
-            // 고를 것 세 묶음의 경계가 창 안에 있다.
-            for group in [&pane.theme, &pane.lang, &pane.confirm] {
-                let b = group.bounds();
-                assert!(b.y > 30 && b.y + b.h < 400 && b.w > 300, "{b:?}");
+            let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+            for px in &buf {
+                out.extend_from_slice(&[(px >> 16) as u8, (px >> 8) as u8, *px as u8]);
+            }
+            std::fs::write(dir.join(format!("{name}.ppm")), out).expect("write");
+        };
+        let os = Os {
+            logins: (Some(true), false),
+            login_lost: false,
+            service: Some(false),
+            relay: Some(RelayState {
+                on: true,
+                own: String::new(),
+            }),
+        };
+        let mut prefs = Prefs::default();
+        prefs.set("ui.theme", "dark").expect("theme");
+        prefs.set("ui.confirm_ms", "5000").expect("confirm");
+        for (cat, name) in [
+            (Cat::General, "general"),
+            (Cat::Behavior, "behavior"),
+            (Cat::Startup, "startup"),
+            (Cat::Network, "network"),
+        ] {
+            let mut view = SettingsView::new(&prefs, SYS);
+            view.macos = true;
+            view.cat = cat;
+            view.set_os(os.clone());
+            view.set_live_relays(Some(vec!["https://relay.example/".to_owned()]));
+            shoot(&mut view, &Theme::light(), name);
+            if cat == Cat::General {
+                // 열린 콤보와 복사 알림.
+                let theme = card(&view, Id::Theme).ctl_bounds();
+                click(&mut view, theme);
+                view.copied("ui.lang", Instant::now());
+                shoot(&mut view, &Theme::dark(), "general-open-dark");
             }
         }
+        let mut view = SettingsView::new(&prefs, SYS);
+        view.set_query("time");
+        view.search.set_text("time");
+        shoot(&mut view, &Theme::light(), "search");
+    }
+
+    #[test]
+    fn the_view_draws_in_both_themes_and_a_language_change_keeps_what_was_read() {
+        let mut view = view();
+        view.cat = Cat::Startup;
+        view.set_os(Os {
+            logins: (Some(true), false),
+            service: Some(true),
+            ..Os::default()
+        });
+        view.set_note(Id::LoginWindow, Some(("On.".to_owned(), CardTone::Ok)));
+        for theme in [Theme::light(), Theme::dark()] {
+            let mut dc = RecordCtx::with_surface(820, 620);
+            view.paint(&mut dc, &theme, (820, 620), 1.0, Instant::now());
+            assert!(dc.texts.len() > 8);
+        }
+        view.rebuild(&Prefs::default(), SYS);
+        assert_eq!(view.cat, Cat::Startup);
+        let dc = draw(&mut view);
+        assert_eq!(view.drawn().0, 3, "the values read from the OS survive");
+        assert!(says(&dc, "On."));
     }
 }

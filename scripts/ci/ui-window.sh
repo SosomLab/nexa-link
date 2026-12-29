@@ -4,7 +4,7 @@
 #
 #   bash scripts/ci/ui-window.sh <이름> <nexa-link-ui 경로> <홈 폴더> [창에 더 줄 인자...]
 #
-# 더 줄 인자의 예 = `--settings`(설정 화면을 연 채로 — 구역이 창 안에 다 보이는지 그림으로 본다).
+# 더 줄 인자의 예 = `--settings`(설정 창을 연 채로 — 따로 뜨는 그 창이 그려지는지 그림으로 본다).
 #
 # 창은 에이전트의 첫 답 뒤 3장을 그리고 "frames presented"를 찍은 채 떠 있다가, 홈 폴더에 ui-hold-done
 # 파일이 생기면 끝난다(시간으로 맞추지 않는다). 판정 = 창 프로그램의 종료 코드(창 · 그릴 면 · 화면에 올리기
@@ -20,6 +20,8 @@ case "$UI" in
   *) TITLE="${UI_TITLE:-Nexa Link}" ;;
 esac
 SHOT_LOST=0
+# 설정 창을 연 시험이면 그 창을 찍는다(제목 = "<창 제목> - Settings" · 러너의 언어는 영어다).
+case " $* " in *" --settings "*) TITLE="$TITLE - Settings" ;; esac
 rm -f "$HOME_DIR/ui-hold-done"
 
 "$UI" --frames 3 --hold-secs 120 --home "$HOME_DIR" "$@" > "$LOG" 2>&1 &
@@ -73,15 +75,10 @@ case "$OS" in
   Windows|macOS)
     grep -q '^tray shown$' "$LOG" || { echo "the tray icon was not accepted by the OS"; exit 1; } ;;
 esac
-# 설정 화면을 연 채 띄웠으면(--settings) 마지막 그림에서 그것이 창 안에 다 들어갔어야 한다 — 낮게 띄운 창
-# (--height)은 스스로 커져야 한다. 창 프로그램이 끝날 때 적는 줄로 본다.
-if grep -q '^settings pane cut' "$LOG"; then
-  echo "the settings pane did not fit in the window"
-  exit 1
-fi
-# 그 줄이 아예 없어도 통과로 보지 않는다(문구가 바뀌었거나 설정 화면이 그려지지 않았다).
+# 설정 창을 연 채 띄웠으면(--settings) 그 창에 카드가 그려졌어야 한다 — 창 프로그램이 끝날 때 적는 줄로 본다
+# (줄이 없으면 통과로 보지 않는다: 문구가 바뀌었거나 설정 창이 그려지지 않았다).
 case " $* " in
   *" --settings "*)
-    grep -q '^settings pane fits' "$LOG" || { echo "the window did not say whether the settings pane fits"; exit 1; } ;;
+    grep -Eq '^settings window drawn \([1-9]' "$LOG" || { echo "the settings window did not draw its cards"; exit 1; } ;;
 esac
 exit 0

@@ -943,8 +943,10 @@ mod tests {
         paint_with(&mut dc, &rows, &mut controls);
         controls.copied(0, false, t0);
         assert!(controls.copy_moving(t0));
-        // 그리지 않고(숨은 창) 시간만 지난다 — 알림도 체크도 끝나 창이 더 깨어나지 않는다.
-        let later = t0 + Duration::from_secs(5);
+        // 그리지 않고(숨은 창) 시간만 지난다 — 알림도 체크도 끝나 창이 더 깨어나지 않는다. 실제 시간으로 본다:
+        // 앞선 시각을 `tick`에 넘기면 다른 시험과 나눠 쓰는 시계(`clock_ms`)의 기준이 미래로 잡혀 그쪽이 흔들린다.
+        std::thread::sleep(Duration::from_millis(650));
+        let later = Instant::now();
         controls.tick(later);
         assert!(!controls.flash.active());
         assert!(!controls.copy_moving(later));
