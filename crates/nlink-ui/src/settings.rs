@@ -259,6 +259,19 @@ impl Pane {
         moved
     }
 
+    /// 민 자리(위로 올린 만큼 · 넘친 만큼) — 화면을 다시 만들 때 넘겨준다.
+    pub(crate) fn scrolled(&self) -> (i32, i32) {
+        (self.shift, self.over)
+    }
+
+    /// 넘겨받은 민 자리로 둔다(끝을 넘어 있으면 다음에 그릴 때 고쳐진다).
+    pub(crate) fn set_scrolled(&mut self, (shift, over): (i32, i32)) {
+        if self.open {
+            self.shift = shift;
+            self.over = over;
+        }
+    }
+
     /// 방금 그린 장이 낡았는가(민 것이 끝을 넘어 있어 고쳤다) — 한 번 묻고 나면 지운다.
     pub(crate) fn take_stale(&mut self) -> bool {
         std::mem::take(&mut self.stale)

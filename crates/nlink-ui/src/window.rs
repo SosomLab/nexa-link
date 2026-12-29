@@ -825,7 +825,10 @@ impl App {
         ));
         // 글이 바뀌었을 수 있다 — 버튼과 설정 화면을 새 언어로 다시 만든다.
         self.controls = view::Controls::with_confirm_ms(self.prefs.confirm_ms);
+        // 민 자리는 넘겨준다 — 민 채로 테마 · 언어를 골라도 화면이 맨 위로 튀지 않게.
+        let scrolled = self.pane.scrolled();
         self.pane = Pane::new(&self.prefs, self.pane.is_open());
+        self.pane.set_scrolled(scrolled);
         // OS에 다시 묻지 않는다(테마 · 언어를 고를 때마다 자식 프로세스 셋을 기다리던 것) — 받은 값을 올린다.
         self.fill_pane();
         // 언어를 바꾼 뒤의 글로 적는다. 다음 저장이 되면 사라진다(새 Pane에는 없다).

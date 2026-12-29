@@ -404,14 +404,14 @@ pub fn program_in(os: OsKind, item: Item, text: &str) -> Option<String> {
         (OsKind::MacOs, _) => {
             let rest = text.split_once("<key>ProgramArguments</key>")?.1;
             let word = rest.split_once("<string>")?.1.split_once("</string>")?.0;
-            Some(
-                word.replace("&lt;", "<")
-                    .replace("&gt;", ">")
-                    .replace("&amp;", "&"),
-            )
+            xml_text(word)
         }
-        (OsKind::Xdg, Item::Agent) => quoted(line_value(text, "ExecStart=")?, &SYSTEMD_ESCAPES),
-        (OsKind::Xdg, Item::Window) => quoted(line_value(text, "Exec=")?, &DESKTOP_ESCAPES),
+        (OsKind::Xdg, Item::Agent) => {
+            quoted(line_value(text, "ExecStart=")?, &SYSTEMD_ESCAPES, "\\%$")
+        }
+        (OsKind::Xdg, Item::Window) => {
+            quoted(line_value(text, "Exec=")?, &DESKTOP_ESCAPES, "\\%$`")
+        }
     }
 }
 
@@ -426,12 +426,29 @@ const DESKTOP_ESCAPES: [(&str, char); 5] = [
     ("%%", '%'),
 ];
 
+/// `xml`이 풀어 쓴 셋만 되돌린다 — 그 밖의 표기(`&apos;` · `&#39;` …)가 있으면 모른다(`None`).
+fn xml_text(word: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = word;
+    while let Some((before, after)) = rest.split_once('&') {
+        out.push_str(before);
+        let (c, tail) = [("amp;", '&'), ("lt;", '<'), ("gt;", '>')]
+            .iter()
+            .find_map(|(name, c)| after.strip_prefix(name).map(|tail| (*c, tail)))?;
+        out.push(c);
+        rest = tail;
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
 fn line_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     text.lines().find_map(|line| line.strip_prefix(key))
 }
 
-/// 큰따옴표로 감싼 첫 칸을 풀어 읽는다. 따옴표로 시작하지 않거나 닫히지 않으면 `None`.
-fn quoted(value: &str, escapes: &[(&str, char)]) -> Option<String> {
+/// 큰따옴표로 감싼 첫 칸을 풀어 읽는다. 따옴표로 시작하지 않거나 닫히지 않으면, 또는 손으로 적은 표기
+/// (지정자 · 변수 · 다른 `\` 표기)가 있으면 `None`.
+fn quoted(value: &str, escapes: &[(&str, char)], unknown: &str) -> Option<String> {
     let mut rest = value.strip_prefix('"')?;
     let mut out = String::new();
     'next: loop {
@@ -445,6 +462,10 @@ fn quoted(value: &str, escapes: &[(&str, char)]) -> Option<String> {
         let c = rest.chars().next()?;
         if c == '"' {
             return Some(out);
+        }
+        // 우리가 풀어 쓴 것 말고 뜻이 있는 글자(`%h` · `$VAR` · `\x20` …)는 읽을 줄 모른다.
+        if unknown.contains(c) {
+            return None;
         }
         out.push(c);
         rest = &rest[c.len_utf8()..];
@@ -475,6 +496,10 @@ pub fn lost_program(item: Item) -> Option<PathBuf> {
         program_in(os, item, &std::fs::read_to_string(&entry.path).ok()?)?
     };
     let path = PathBuf::from(program);
+    // 상대 이름(손으로 적은 `nexa-link`)은 OS가 다른 데서 찾는다 — 지금 폴더에 없다고 "없다"가 아니다.
+    if !path.is_absolute() {
+        return None;
+    }
     // 읽을 수 없는 자리(권한)는 없다고 말하지 않는다 — "없다"가 확실할 때만.
     matches!(path.try_exists(), Ok(false)).then_some(path)
 }
@@ -557,6 +582,42 @@ mod tests {
             None
         );
         assert_eq!(program_in(OsKind::MacOs, Item::Agent, "<plist/>"), None);
+        // 손으로 고친 정의의 표기는 읽을 줄 모른다 — 틀리게 읽어 "없다"고 알리지 않는다.
+        let plist = |word: &str| {
+            format!("<key>ProgramArguments</key><array><string>{word}</string></array>")
+        };
+        assert_eq!(
+            program_in(OsKind::MacOs, Item::Agent, &plist("/a&apos;b/x")),
+            None
+        );
+        assert_eq!(
+            program_in(OsKind::MacOs, Item::Agent, &plist("/a&#39;b/x")),
+            None
+        );
+        assert_eq!(
+            program_in(OsKind::MacOs, Item::Agent, &plist("/a&amp;b/x")).as_deref(),
+            Some("/a&b/x")
+        );
+        for line in [
+            "\"%h/bin/x\"",
+            "\"/opt/%u/x\"",
+            "\"/opt/$USER/x\"",
+            "\"/opt/a\\x20b/x\"",
+        ] {
+            assert_eq!(
+                program_in(
+                    OsKind::Xdg,
+                    Item::Agent,
+                    &format!("ExecStart={line} expose\n")
+                ),
+                None,
+                "{line}"
+            );
+        }
+        assert_eq!(
+            program_in(OsKind::Xdg, Item::Window, "Exec=\"/opt/%f/x\"\n"),
+            None
+        );
         assert_eq!(
             program_in(OsKind::Windows, Item::Agent, "\"C:\\x.exe\""),
             None
