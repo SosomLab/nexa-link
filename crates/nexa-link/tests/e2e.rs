@@ -322,6 +322,16 @@ fn a_name_or_the_start_of_an_id_stands_for_the_whole_id() {
             String::from_utf8_lossy(&out.stderr).into_owned(),
         )
     };
+    // 이름을 하나도 붙이지 않은 PC: 보는 명령의 출력은 지금까지와 같다 — `allowed`는 파일 그대로다
+    // (줄마다 줄바꿈 · 그대로 파일로 써도 읽힌다).
+    assert_eq!(run(&["allow", &office, "ssh"]).0, Some(0));
+    assert_eq!(run(&["allow", &other, "rdp,ssh"]).0, Some(0));
+    let (_, out, _) = run(&["allowed"]);
+    let allow_file = std::fs::read_to_string(home.0.join("allow.conf")).expect("allow.conf");
+    assert_eq!(out, allow_file);
+    assert_eq!(out.lines().count(), 2, "{out}");
+    assert_eq!(run(&["revoke", &office]).0, Some(0));
+    assert_eq!(run(&["revoke", &other]).0, Some(0));
     // 이름을 붙이고, 그 이름으로 허용한다 — 실제 기기를 한 줄 보이고 파일에는 전체 ID가 남는다.
     let (code, out, _) = run(&["alias", "Office", &office]);
     assert_eq!(

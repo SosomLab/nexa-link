@@ -740,8 +740,6 @@ mod tests {
         );
     }
 
-    /// 나가는 연결: 맡긴 것은 끊기 버튼과 함께 보이고, 허용 목록의 기기마다 아직 맡기지 않은 서비스에 연결
-    /// 버튼이 붙는다. 버튼은 명령줄 `link` · `unlink`와 같은 요청을 보낸다.
     /// 이름을 붙인 기기는 이름과 ID 앞부분으로 보인다 — 보이는 글만 바뀌고, 버튼이 내는 요청은 전체 ID다.
     #[test]
     fn a_named_device_is_shown_by_its_name_and_acted_on_by_its_whole_id() {
@@ -785,6 +783,8 @@ mod tests {
             .any(|(_, a)| matches!(a, Action::Link { peer, .. } if *peer == named)));
     }
 
+    /// 나가는 연결: 맡긴 것은 끊기 버튼과 함께 보이고, 허용 목록의 기기마다 아직 맡기지 않은 서비스에 연결
+    /// 버튼이 붙는다. 버튼은 명령줄 `link` · `unlink`와 같은 요청을 보낸다.
     #[test]
     fn links_are_listed_with_disconnect_and_allowed_devices_offer_connect() {
         use nlink_core::control::LinkInfo;

@@ -1487,7 +1487,8 @@ pub(crate) fn unlink(
         eprintln!("note: no such link");
     }
     for link in &links {
-        println!("unlinked {} {}", link.peer, link.service);
+        let line = format!("unlinked {} {}", link.peer, link.service);
+        print!("{}", hint::with_names(&line, &names_to_show(home_dir)));
     }
     Ok(())
 }

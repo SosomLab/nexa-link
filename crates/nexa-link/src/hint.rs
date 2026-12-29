@@ -193,7 +193,7 @@ pub(crate) fn status_text(status: &nlink_core::control::Status) -> String {
     out
 }
 
-/// 링크 한 줄 — `link <기기 ID> <서비스> 127.0.0.1:<포트> <상태>`(`status` · `link` · `unlink`가 함께 쓴다).
+/// 링크 한 줄 — `link <기기 ID> <서비스> 127.0.0.1:<포트> <상태>`(`status` · `link`가 함께 쓴다).
 pub(crate) fn link_line(link: &nlink_core::control::LinkInfo) -> String {
     format!(
         "link {} {} 127.0.0.1:{} {}\n",
@@ -228,10 +228,9 @@ pub(crate) fn duration(secs: u64) -> String {
 
 /// 기기 ID가 둘째 낱말인 줄(`allow` · `session` · `link` …)에 붙인 이름을 주석으로 단다 — `  # office`.
 /// 줄의 앞부분은 그대로라 출력을 읽는 스크립트와 파일 형식이 깨지지 않는다. 이미 주석이 있으면 그 뒤에 잇는다.
+/// 돌려주는 글은 **줄마다 줄바꿈으로 끝난다** — 이름이 하나도 없어도, 준 글의 끝에 줄바꿈이 없어도 그렇다
+/// (부르는 쪽은 `print!`로 찍는다. 이름이 없을 때만 줄바꿈이 빠지면 여러 줄이 한 줄로 붙는다).
 pub(crate) fn with_names(text: &str, names: &nlink_core::alias::Aliases) -> String {
-    if names.is_empty() {
-        return text.to_owned();
-    }
     let mut out = String::with_capacity(text.len());
     for line in text.lines() {
         let name = line
@@ -286,6 +285,17 @@ mod name_tests {
             )
         );
         assert_eq!(super::with_names(&text, &Aliases::new()), text);
+        // 줄바꿈 없는 한 줄을 줘도 줄바꿈으로 끝난다 — 이름이 있든 없든(여러 번 찍어도 줄이 붙지 않는다).
+        let line = format!("allow {a} ssh");
+        assert_eq!(
+            super::with_names(&line, &Aliases::new()),
+            format!("{line}\n")
+        );
+        assert_eq!(
+            super::with_names(&line, &names),
+            format!("{line}  # office\n")
+        );
+        assert_eq!(super::with_names("", &names), "");
     }
 }
 
