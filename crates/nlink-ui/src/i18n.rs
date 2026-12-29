@@ -69,6 +69,7 @@ catalog! {
     Disconnect => "Disconnect", "끊기";
     Open => "Open", "열기";
     Opened => "opened {} at {} in this PC's remote program", "{} · {} — 이 PC의 원격 프로그램으로 열었습니다";
+    LinkGone => "that connection is no longer there", "그 연결이 이제 없습니다";
     NotOpened => "not opened: {}", "열지 못했습니다: {}";
     WhereLinks => "outgoing connections", "나가는 연결";
     Linked => "{} of {} is at {} on this PC ({})", "{} · 기기 {} — 이 PC의 {}로 접속합니다({})";

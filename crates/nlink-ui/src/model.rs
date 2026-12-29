@@ -135,7 +135,17 @@ impl Action {
             // 띄우기는 제어 통로의 요청이 아니다(받을 에이전트가 아직 없다) — `main::start_agent`가 한다.
             Self::Start => Err(t(Msg::StartIsNoRequest).to_owned()),
             // 열기도 요청이 아니다 — 이 PC에서 프로그램을 띄운다(`main::act`).
+            // 누르는 순간 상태를 다시 묻는다 — 화면이 낡았을 수 있다(에이전트가 막 끝났다면 그 포트를 다른
+            // 프로그램이 잡았을 수 있다). 그 연결이 없거나 멈췄으면 띄우지 않는다(명령줄 `open`과 같다).
             Self::Open { service, port } => {
+                let reply = send(&Request::Status)?;
+                let status = control::Status::parse(&reply).map_err(failed)?;
+                let live = status.links.iter().any(|l| {
+                    l.service == *service && l.port == *port && l.state != LinkState::Stopped
+                });
+                if !live {
+                    return Err(tf(Msg::NotOpened, &[&t(Msg::LinkGone)]));
+                }
                 let local = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, *port));
                 nlink_plat::open::open(*service, local, nlink_plat::platform::OS_KIND)
                     .map(|()| tf(Msg::Opened, &[service, &local]))
@@ -725,16 +735,14 @@ mod tests {
             )),
             "{dump}"
         );
-        // 그 아래에 그 주소를 여는 명령이 붙는다(OS마다 다른 글 — 주소가 들어 있는지만 본다).
+        // 그 아래에 그 주소를 여는 명령이 붙는다(OS마다 다른 글 — macOS의 rdp 주소는 콜론을 %3A로 적으므로
+        // 포트가 들어 있는지만 본다).
         let hint = dump
             .lines()
             .skip_while(|l| !l.contains("[2 Disconnect]"))
             .nth(1)
             .unwrap_or_default();
-        assert!(
-            hint.starts_with(". ") && hint.contains("127.0.0.1:13389"),
-            "{dump}"
-        );
+        assert!(hint.starts_with(". ") && hint.contains("13389"), "{dump}");
         // OS가 정해 둔 프로그램이 있는 곳(Windows · macOS의 RDP)에서는 그 줄에 열기 버튼이 붙는다.
         let opens = cfg!(any(windows, target_os = "macos"));
         assert_eq!(hint.ends_with("[3 Open]"), opens, "{dump}");
@@ -758,6 +766,15 @@ mod tests {
             status.links[0].state = LinkState::Stopped;
         }
         assert!(!stopped.dump_at(0).contains("Open]"));
+        // 누르는 순간 그 연결이 없으면(화면이 낡았다) 아무것도 띄우지 않는다.
+        let gone = open.perform(|request| {
+            assert_eq!(request, Request::Status.encode());
+            Ok(self::status().encode())
+        });
+        assert_eq!(
+            gone,
+            Err("not opened: that connection is no longer there".to_owned())
+        );
         // 내놓는 서비스는 포트 없이 맡겨도 에이전트가 받는 것뿐이다(ssh를 내놓으면 누를 때마다 거절된다).
         assert!(LINKABLE.iter().all(|s| s.default_local_port().is_some()));
         let link = Action::Link {

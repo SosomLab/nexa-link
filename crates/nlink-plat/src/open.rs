@@ -14,7 +14,8 @@ pub fn connect_hint(service: Service, local: SocketAddr, os: OsKind) -> Option<S
     match (service, os) {
         (Service::Rdp, OsKind::Windows) => Some(format!("mstsc /v:{ip}:{port}")),
         (Service::Rdp, OsKind::MacOs) => Some(format!(
-            "open 'rdp://full%20address=s:{ip}:{port}'  (needs the Windows App)"
+            "open '{}'  (needs the Windows App)",
+            mac_rdp_url(local)
         )),
         (Service::Rdp, OsKind::Xdg) => Some(format!("xfreerdp /v:{ip}:{port}")),
         (Service::Vnc, OsKind::MacOs) => Some(format!("open vnc://{ip}:{port}")),
@@ -26,6 +27,13 @@ pub fn connect_hint(service: Service, local: SocketAddr, os: OsKind) -> Option<S
         )),
         (Service::Port(_) | Service::UdpPort(_), _) => None,
     }
+}
+
+/// macOS에서 RDP를 여는 주소. 주소와 포트 사이의 콜론은 `%3A`로 적는다 — 그대로 두면 macOS가 URL로 읽지
+/// 못해 `open`이 "Unable to interpret … as a path or URL"로 끝난다(0.2.3까지의 안내 줄이 그랬다 · T-91).
+fn mac_rdp_url(local: SocketAddr) -> String {
+    let ip = local.ip().to_string().replace(':', "%3A");
+    format!("rdp://full%20address=s%3A{ip}%3A{}", local.port())
 }
 
 /// `local`에 열린 `service`를 여는 프로그램과 인자 — OS가 정해 둔 프로그램이 있는 조합만(`None` = 없다).
@@ -52,10 +60,7 @@ pub fn open_command(
             .join("mstsc.exe"),
             vec![format!("/v:{ip}:{port}")],
         )),
-        (Service::Rdp, OsKind::MacOs) => Some((
-            mac_open(),
-            vec![format!("rdp://full%20address=s:{ip}:{port}")],
-        )),
+        (Service::Rdp, OsKind::MacOs) => Some((mac_open(), vec![mac_rdp_url(local)])),
         (Service::Vnc, OsKind::MacOs) => Some((mac_open(), vec![format!("vnc://{ip}:{port}")])),
         _ => None,
     }
@@ -80,13 +85,12 @@ pub fn open(service: Service, local: SocketAddr, os: OsKind) -> Result<(), Strin
     if os == OsKind::MacOs {
         let status = command.status().map_err(|e| format!("{shown}: {e}"))?;
         if !status.success() {
-            return Err(match service {
-                Service::Rdp => {
-                    "nothing on this Mac opens rdp:// addresses (install the Windows App)"
-                        .to_owned()
-                }
-                _ => format!("{shown} could not open {}", args.join(" ")),
-            });
+            // 끝 코드만으로는 까닭을 알 수 없다 — 단정하지 않는다.
+            let guess = match service {
+                Service::Rdp => " (is the Windows App installed?)",
+                _ => "",
+            };
+            return Err(format!("{shown} could not open {}{guess}", args.join(" ")));
         }
         return Ok(());
     }
@@ -120,7 +124,12 @@ mod tests {
         }
         let (program, args) = open_command(Service::Rdp, local(), OsKind::MacOs, None).unwrap();
         assert_eq!(program, PathBuf::from("/usr/bin/open"));
-        assert_eq!(args, ["rdp://full%20address=s:127.0.0.1:13389"]);
+        // 콜론은 %3A로(그대로면 macOS가 URL로 읽지 못한다) — 안내 줄도 같은 주소를 쓴다.
+        assert_eq!(args, ["rdp://full%20address=s%3A127.0.0.1%3A13389"]);
+        let hint = connect_hint(Service::Rdp, local(), OsKind::MacOs).unwrap();
+        assert!(hint.starts_with(&format!("open '{}'", args[0])), "{hint}");
+        let v6 = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 13389));
+        assert!(!mac_rdp_url(v6)["rdp://".len()..].contains(':'));
         let (_, args) = open_command(Service::Vnc, local(), OsKind::MacOs, None).unwrap();
         assert_eq!(args, ["vnc://127.0.0.1:13389"]);
         // 정해진 프로그램이 없는 조합 — 띄우지 않는다.
