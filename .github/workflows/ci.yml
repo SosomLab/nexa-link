@@ -270,7 +270,9 @@ jobs:
           "$UI" --dump --home "$HOME_DIR"
           bash ../../scripts/ci/ui-window.sh running "$UI" "$HOME_DIR" || FAIL=1
           # ③ 설정 화면을 연 채 — 구역(로그인 스위치 · 공용 릴레이 · 시스템 서비스)이 창 안에 다 보이는지 그림으로 본다.
-          bash ../../scripts/ci/ui-window.sh settings "$UI" "$HOME_DIR" --settings || FAIL=1
+          #    공용 릴레이 스위치는 창이 nexa-link를 돌려 값을 읽어야 나온다 — 러너에서는 창 옆에도 PATH에도 그
+          #    프로그램이 없으므로 NLINK_BIN으로 가리킨다(debug 빌드만 이 변수를 본다).
+          NLINK_BIN="$PWD/$NL" bash ../../scripts/ci/ui-window.sh settings "$UI" "$HOME_DIR" --settings || FAIL=1
           "$NL" stop --home "$HOME_DIR" || kill "$AGENT"
           wait "$AGENT"
           [ -n "${XVFB:-}" ] && kill "$XVFB"
