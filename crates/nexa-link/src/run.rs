@@ -969,6 +969,13 @@ pub(crate) fn autostart(
                     "off"
                 }
             );
+            // 포터블 폴더를 옮기거나 지우면 항목은 옛 경로를 가리킨 채 남는다 — 답("on")은 그대로 두고 알린다.
+            if let Some(gone) = login::lost_program(Item::Agent) {
+                eprintln!(
+                    "note: the login item starts {}, which is no longer there; run 'nexa-link autostart --enable' again from where the program is now",
+                    gone.display()
+                );
+            }
             return Ok(());
         }
         Some(Login::Disable) => {

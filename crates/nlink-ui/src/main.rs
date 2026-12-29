@@ -457,6 +457,13 @@ pub(crate) fn logins() -> (Option<bool>, bool) {
     )
 }
 
+/// 로그인 항목 가운데 하나라도 이제 없는 프로그램을 가리키는가(포터블 폴더를 옮겼다 — 설정 화면이 알린다).
+pub(crate) fn login_lost() -> bool {
+    use nlink_plat::login::{lost_program, Item};
+    let system = WATCHING_SYSTEM.load(std::sync::atomic::Ordering::Relaxed);
+    (!system && lost_program(Item::Agent).is_some()) || lost_program(Item::Window).is_some()
+}
+
 /// 로그인 항목에 적을 것: (프로그램, 인자, 그 프로그램을 그대로 적는가 — Windows의 에이전트는 아니다).
 fn login_plan(
     item: nlink_plat::login::Item,

@@ -63,6 +63,8 @@ enum PaneJob {
 struct PaneValues {
     /// 에이전트 · 창의 로그인 항목(에이전트 쪽 `None` = 스위치를 보이지 않는다).
     logins: (Option<bool>, bool),
+    /// 로그인 항목이 이제 없는 프로그램을 가리킨다.
+    login_lost: bool,
     /// 시스템 서비스가 등록돼 있는가(`None` = 알 수 없어 그 구역을 그리지 않는다 — 틀린 상태를 보이지 않는다).
     service: Option<bool>,
     /// 공용 릴레이 스위치(`None` = 읽지 못해 보이지 않는다).
@@ -148,6 +150,7 @@ fn pane_worker(
             }
             let values = PaneValues {
                 logins: crate::logins(),
+                login_lost: crate::login_lost(),
                 service: nlink_plat::service::state(nlink_plat::platform::OS_KIND).ok(),
                 relay: crate::relay_state(&home).map(|s| s.on),
             };
@@ -771,6 +774,7 @@ impl App {
     fn fill_pane(&mut self) {
         if let Some(values) = self.pane_values {
             self.pane.set_logins(values.logins.0, values.logins.1);
+            self.pane.set_login_lost(values.login_lost);
             self.pane.set_service(values.service);
             self.pane.set_relay(values.relay);
         }

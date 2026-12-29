@@ -46,6 +46,8 @@ pub(crate) struct Pane {
     service: Option<bool>,
     /// 알릴 것(실패는 아니다 — 예: 다른 정의를 덮었다). `problem`이 없을 때 안내 줄 자리에 보인다.
     remark: Option<String>,
+    /// 로그인 항목이 이제 없는 프로그램을 가리킨다(포터블 폴더를 옮겼다) — 스위치 아래에 알린다.
+    login_lost: bool,
     /// 위로 밀어 올린 만큼(px) — 창이 모니터보다 커질 수 없어 몸통이 잘릴 때 휠로 민다(평소 0).
     shift: i32,
     /// 마지막으로 그렸을 때 창 아래로 넘친 만큼(px) = 밀 수 있는 끝.
@@ -181,6 +183,7 @@ impl Pane {
             problem: None,
             service: None,
             remark: None,
+            login_lost: false,
             shift: 0,
             over: 0,
             stale: false,
@@ -192,6 +195,11 @@ impl Pane {
         self.agent_switch = agent.is_some();
         self.agent_login.set_on(agent.unwrap_or(false));
         self.window_login.set_on(window);
+    }
+
+    /// 로그인 항목이 이제 없는 프로그램을 가리키는지 올린다.
+    pub(crate) fn set_login_lost(&mut self, lost: bool) {
+        self.login_lost = lost;
     }
 
     /// 공용 릴레이 스위치의 지금 값을 올린다(`None` = 읽지 못했다 — 스위치를 숨긴다).
@@ -389,6 +397,13 @@ impl Pane {
             }
             y += line_h + px(4.0);
         }
+        if self.login_lost {
+            let room = w - 2 * pad - px(10.0);
+            for line in wrap(t(Msg::LoginLost), room, 2, &mut |s| dc.text_width(s)) {
+                text_below(dc, top, (pad + px(10.0), y), full, &line, theme.warn);
+                y += line_h;
+            }
+        }
         if self.relay_switch {
             y += px(8.0);
             text_below(
@@ -527,6 +542,7 @@ mod tests {
         pane.set_logins(Some(true), true);
         pane.set_relay(Some(false));
         pane.set_service(Some(false));
+        pane.set_login_lost(true);
         pane.set_problem(Some("word ".repeat(200)));
         let mut dc = Probe::default();
         let full = pane.paint_body(&mut dc, &theme, 640, 560, 1.0);

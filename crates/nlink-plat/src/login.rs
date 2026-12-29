@@ -395,16 +395,118 @@ pub fn is_registered(item: Item) -> bool {
         .is_some_and(|e| entry_exists(&e))
 }
 
-const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+/// 등록물의 글에서 띄울 프로그램의 경로를 읽는다(순수) — 이 모듈과 [`autostart::definition`]이 적는 모양만
+/// 안다. 손으로 고쳐 모양이 다르면 `None`(모른다 — 없어졌다고 말하지 않는다).
+/// macOS = `ProgramArguments`의 첫 `<string>` · Linux = `ExecStart=` · `Exec=` 줄의 첫 칸.
+pub fn program_in(os: OsKind, item: Item, text: &str) -> Option<String> {
+    match (os, item) {
+        (OsKind::Windows, _) => None,
+        (OsKind::MacOs, _) => {
+            let rest = text.split_once("<key>ProgramArguments</key>")?.1;
+            let word = rest.split_once("<string>")?.1.split_once("</string>")?.0;
+            Some(
+                word.replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&amp;", "&"),
+            )
+        }
+        (OsKind::Xdg, Item::Agent) => quoted(line_value(text, "ExecStart=")?, &SYSTEMD_ESCAPES),
+        (OsKind::Xdg, Item::Window) => quoted(line_value(text, "Exec=")?, &DESKTOP_ESCAPES),
+    }
+}
 
-/// `reg.exe`를 돌린다(콘솔 창 없이 — 깔때기 `background_command`). 실패 코드면 `Err`.
-fn reg(args: &[&str]) -> io::Result<()> {
+/// `systemd_word` · `desktop_word`가 풀어 쓴 것과 그 본디 글자(긴 것부터 견준다).
+const SYSTEMD_ESCAPES: [(&str, char); 4] =
+    [("\\\\", '\\'), ("\\\"", '"'), ("%%", '%'), ("$$", '$')];
+const DESKTOP_ESCAPES: [(&str, char); 5] = [
+    ("\\\\\\\\", '\\'),
+    ("\\\\\"", '"'),
+    ("\\\\`", '`'),
+    ("\\\\$", '$'),
+    ("%%", '%'),
+];
+
+fn line_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines().find_map(|line| line.strip_prefix(key))
+}
+
+/// 큰따옴표로 감싼 첫 칸을 풀어 읽는다. 따옴표로 시작하지 않거나 닫히지 않으면 `None`.
+fn quoted(value: &str, escapes: &[(&str, char)]) -> Option<String> {
+    let mut rest = value.strip_prefix('"')?;
+    let mut out = String::new();
+    'next: loop {
+        for (written, c) in escapes {
+            if let Some(after) = rest.strip_prefix(written) {
+                out.push(*c);
+                rest = after;
+                continue 'next;
+            }
+        }
+        let c = rest.chars().next()?;
+        if c == '"' {
+            return Some(out);
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+}
+
+/// `reg query`가 찍은 글에서 `Run` 값의 프로그램 경로를 읽는다(순수 · [`run_value`]가 적는 모양 `"프로그램" …`).
+/// ASCII가 아닌 글자가 있으면 `None` — `reg.exe`는 콘솔 코드 페이지로 찍어, 그런 경로는 믿을 수 없다.
+pub fn program_in_run_query(output: &str) -> Option<String> {
+    let value = output.split_once("REG_SZ")?.1.trim();
+    let word = value.strip_prefix('"')?.split_once('"')?.0;
+    (word.is_ascii() && !word.is_empty()).then(|| word.to_owned())
+}
+
+/// 로그인 항목이 가리키는 프로그램이 **이제 없는가** — 있으면 그 경로. 포터블 폴더를 옮기거나 지우면 항목은
+/// 옛 경로를 가리킨 채 남고, 로그인할 때 조용히 아무것도 뜨지 않는다. 등록돼 있지 않거나, 경로를 읽지 못했거나,
+/// 프로그램이 그 자리에 있으면 `None`.
+pub fn lost_program(item: Item) -> Option<PathBuf> {
+    let os = crate::platform::OS_KIND;
+    let program = if os == OsKind::Windows {
+        program_in_run_query(&reg_output(&["query", RUN_KEY, "/v", run_name(item)])?)?
+    } else {
+        let home = user_home().ok()?;
+        let entry = entry(os, item, &home, &here(&home), "", &[])?;
+        if !entry_exists(&entry) {
+            return None;
+        }
+        program_in(os, item, &std::fs::read_to_string(&entry.path).ok()?)?
+    };
+    let path = PathBuf::from(program);
+    // 읽을 수 없는 자리(권한)는 없다고 말하지 않는다 — "없다"가 확실할 때만.
+    matches!(path.try_exists(), Ok(false)).then_some(path)
+}
+
+/// `reg.exe`가 찍은 글(실패 코드 · UTF-8이 아닌 출력이면 `None`).
+fn reg_output(args: &[&str]) -> Option<String> {
+    let out = crate::platform::background_command(&reg_exe())
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8(out.stdout).ok()
+}
+
+fn reg_exe() -> PathBuf {
     // 이름만으로 부르지 않는다 — 프로그램을 찾는 차례에 이 프로그램이 든 폴더가 먼저 올 수 있다(내려받기
     // 폴더에서 쓰는 포터블 옆에 놓인 `reg.exe`가 돌게 된다).
     let system = std::env::var_os("SystemRoot")
         .filter(|root| !root.is_empty())
         .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-    let status = crate::platform::background_command(&system.join("System32").join("reg.exe"))
+    system.join("System32").join("reg.exe")
+}
+
+const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+
+/// `reg.exe`를 돌린다(콘솔 창 없이 — 깔때기 `background_command`). 실패 코드면 `Err`.
+fn reg(args: &[&str]) -> io::Result<()> {
+    let status = crate::platform::background_command(&reg_exe())
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -422,6 +524,71 @@ fn reg(args: &[&str]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// 등록물에 적은 프로그램 경로를 도로 읽는다 — 풀어 쓴 글자가 있어도 같은 경로가 나온다(다르게 읽으면
+    /// 멀쩡한 항목을 "프로그램이 없다"고 알리게 된다). 모르는 모양은 `None`.
+    #[test]
+    fn the_program_written_to_a_login_item_reads_back_the_same() {
+        let home = Path::new("/h");
+        let config = Path::new("/h/.config");
+        let args = ["--home".to_owned(), "/h/a \"b\"".to_owned()];
+        for exe in [
+            "/opt/nexa link/nexa-link",
+            "/x/100%/$HOME/a&b<c>/`q`/back\\slash/\"quoted\"",
+            "/한글/폴더/nexa-link",
+        ] {
+            for os in [OsKind::MacOs, OsKind::Xdg] {
+                for item in [Item::Agent, Item::Window] {
+                    let entry = entry(os, item, home, config, exe, &args).expect("entry");
+                    assert_eq!(
+                        program_in(os, item, &entry.text).as_deref(),
+                        Some(exe),
+                        "{os:?} {item:?}\n{}",
+                        entry.text
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            program_in(OsKind::Xdg, Item::Agent, "ExecStart=/bin/x expose\n"),
+            None
+        );
+        assert_eq!(
+            program_in(OsKind::Xdg, Item::Window, "Exec=\"/bin/x\n"),
+            None
+        );
+        assert_eq!(program_in(OsKind::MacOs, Item::Agent, "<plist/>"), None);
+        assert_eq!(
+            program_in(OsKind::Windows, Item::Agent, "\"C:\\x.exe\""),
+            None
+        );
+    }
+
+    #[test]
+    fn the_program_of_a_run_value_is_read_from_what_reg_prints() {
+        let value = run_value(
+            r"C:\Tools\Nexa Link\nexa-link-ui.exe",
+            &["--hidden".to_owned()],
+        )
+        .expect("value");
+        let printed = format!(
+            "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    Nexa Link Window    REG_SZ    {value}\r\n\r\n"
+        );
+        assert_eq!(
+            program_in_run_query(&printed).as_deref(),
+            Some(r"C:\Tools\Nexa Link\nexa-link-ui.exe")
+        );
+        // 콘솔 코드 페이지로 찍힌 글자는 믿지 않는다 · 따옴표 없는 값(손으로 적은 것)은 모른다.
+        assert_eq!(
+            program_in_run_query("    x    REG_SZ    \"C:\\사용자\\a.exe\"\r\n"),
+            None
+        );
+        assert_eq!(
+            program_in_run_query("    x    REG_SZ    C:\\a.exe --hidden\r\n"),
+            None
+        );
+        assert_eq!(program_in_run_query("ERROR: not found"), None);
+    }
+
     use super::*;
 
     fn words(list: &[&str]) -> Vec<String> {

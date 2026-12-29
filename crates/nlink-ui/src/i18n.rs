@@ -140,6 +140,7 @@ catalog! {
     OpenWindowAtLogin => "Open this window", "이 창 열기";
     StartAgentAtLogin => "Start the agent", "에이전트 시작";
     LoginNotChanged => "Not changed: {}", "바꾸지 못했습니다: {}";
+    LoginLost => "A login item starts a program that is no longer there. Turn the switch off and on again.", "로그인 항목이 이제 없는 프로그램을 가리킵니다. 스위치를 껐다가 다시 켜세요.";
     LoginReplaced => "On. It replaced a different definition at {}", "켰습니다. {}에 있던 다른 정의를 덮어썼습니다";
     LoginRemovedOther => "Off. The definition it removed was not the one this window writes: {}", "껐습니다. 지운 정의는 이 창이 적는 것과 달랐습니다: {}";
     SystemService => "System service (starts at boot, before anyone logs in)", "시스템 서비스(부팅할 때 · 로그인 전부터)";
