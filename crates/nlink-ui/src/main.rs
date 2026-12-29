@@ -56,6 +56,12 @@ macro_rules! say {
     }};
 }
 
+/// 줄바꿈을 붙이지 않는 것(`--help` · `--dump`의 여러 줄 — 같은 까닭으로 쓰기 실패를 무시한다).
+fn say_text(text: &str) {
+    use std::io::Write as _;
+    let _ = std::io::stdout().write_all(text.as_bytes());
+}
+
 /// 명령줄에서 읽은 것.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Args {
@@ -526,7 +532,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     if args.iter().any(|a| matches!(*a, "--help" | "-h")) {
-        print!("{USAGE}");
+        say_text(USAGE);
         return ExitCode::SUCCESS;
     }
     let args = match parse(&args) {
@@ -545,7 +551,7 @@ fn main() -> ExitCode {
     };
     WATCHING_SYSTEM.store(args.system, std::sync::atomic::Ordering::Relaxed);
     if args.dump {
-        print!("{}", load(&home).dump());
+        say_text(&load(&home).dump());
         return ExitCode::SUCCESS;
     }
     if let Some((key, value)) = &args.set {
