@@ -1,6 +1,11 @@
-# Nexa Link 0.2.3
+# Nexa Link 0.2.4
 
 Peer-to-peer tunnel for RDP, Screen Sharing, SSH, and PowerShell. No port forwarding or VPN required.
+
+## New in 0.2.4
+
+- **`nexa-link open <peer-id> <service>`: open a kept connection in this PC's remote program.** For a connection made with `link`, it starts Remote Desktop Connection (`mstsc`) on Windows for `rdp`, the Windows App on macOS for `rdp`, and Screen Sharing on macOS for `vnc`, pointed at the local port of that link, and prints `opened <service> 127.0.0.1:<port> (<state>)`. For any other pair (Linux, `ssh`, `vnc` on Windows) it starts nothing and prints the command to type instead. It refuses when there is no such link or the link is `stopped`. What was checked: the command line it builds, and on one Mac that the address is a valid URL that the Windows App is registered for. A remote program actually opening and reaching the other PC through it has not been tried yet. On Windows, a script that reads this command's output through a pipe may wait until the remote program closes: send the output to a file instead.
+- Fixed (macOS): the `open 'rdp://…'` line printed for an RDP connection did not open when typed as printed, in every version up to 0.2.3. The colons of the address are now written as `%3A`.
 
 ## New in 0.2.3
 
