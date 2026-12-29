@@ -45,6 +45,11 @@ ui_check() {
     cd crates/nlink-ui || exit 1
     cargo fmt --check || exit 1
     cargo clippy --all-targets -- -D warnings || exit 1
+    # 창의 OS별 코드(cfg(windows) · Linux)는 이 맥의 clippy가 보지 않는다 — 교차로도 본다(설치된 대상만).
+    for target in x86_64-pc-windows-msvc x86_64-unknown-linux-gnu; do
+      rustup target list --installed 2>/dev/null | grep -qx "${target}" || { echo "target ${target} 미설치 — 창 교차 clippy 건너뜀"; continue; }
+      cargo clippy --all-targets --target "${target}" -- -D warnings || exit 1
+    done
     cargo test --quiet || exit 1
     # 이름이 바뀌거나 #[ignore]가 빠지면 0개를 돌리고도 통과하므로 "1 passed"를 확인한다.
     out="$(NLINK_BIN="${bin}" cargo test --quiet --test dump -- --ignored 2>&1)"; rc=$?
