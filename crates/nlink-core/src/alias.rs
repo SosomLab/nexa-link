@@ -283,6 +283,15 @@ impl Aliases {
             .map(|(name, _)| name.as_str())
     }
 
+    /// 화면에 보일 글 — 이름이 있으면 `이름 (ID 앞부분…)`, 없으면 전체 ID. **보여 줄 때만** 쓴다:
+    /// 이 글은 어디에도 다시 넣지 않는다(명령은 전체 ID로 나간다).
+    pub fn shown(&self, id: &PeerId) -> String {
+        match self.name_of(id) {
+            Some(name) => format!("{name} ({}…)", id.short()),
+            None => id.to_string(),
+        }
+    }
+
     /// 이름과 기기(이름순).
     pub fn iter(&self) -> impl Iterator<Item = (&str, &PeerId)> {
         self.0.iter().map(|(name, id)| (name.as_str(), id))
@@ -493,6 +502,11 @@ mod tests {
         assert_eq!(Aliases::parse(&noted), Ok(aliases.clone()));
         assert_eq!(aliases.name_of(&id(1)), Some("office"));
         assert_eq!(aliases.name_of(&id(3)), None);
+        assert_eq!(
+            aliases.shown(&id(1)),
+            format!("office ({}…)", id(1).short())
+        );
+        assert_eq!(aliases.shown(&id(3)), id(3).to_string());
         for (bad, line) in [
             (format!("{text}alias office {}\n", id(3)), 3),
             (format!("alias Office {}\n", id(1)), 1),

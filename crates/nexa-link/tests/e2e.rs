@@ -340,6 +340,12 @@ fn a_name_or_the_start_of_an_id_stands_for_the_whole_id() {
         !allow_file.contains("office"),
         "names never reach the allow list"
     );
+    // 보여 주는 명령은 이름을 줄 끝의 주석으로만 단다(줄의 앞부분은 파일 형식 그대로).
+    let (_, out, _) = run(&["allowed"]);
+    assert!(
+        out.contains(&format!("allow {office} ssh  # office\n")),
+        "{out}"
+    );
     // 모르는 기기는 앞부분으로 찾지 않는다 — 전체 ID로 한 번 알려 준 뒤에는 앞부분이 그 기기다.
     let short = &other[..10];
     let (code, _, err) = run(&["allow", short, "rdp"]);
@@ -369,6 +375,10 @@ fn a_name_or_the_start_of_an_id_stands_for_the_whole_id() {
     assert!(err.contains("cannot be read"), "{err}");
     assert_eq!(run(&["allow", "office", "ssh"]).0, Some(0));
     assert_eq!(run(&["revoke", &other, "rdp"]).0, Some(0));
+    let (code, out, err) = run(&["aliases"]);
+    assert_eq!(code, Some(0), "listing names does not need the links file");
+    assert!(out.contains("alias office "), "{out}");
+    assert!(err.contains("not listed"), "{err}");
     std::fs::remove_file(home.0.join("links.conf")).expect("remove links.conf");
     // 이름을 떼도 허용은 그대로다(전체 ID로 적혀 있다) — 이름만 더는 풀리지 않는다.
     let (code, out, _) = run(&["unalias", "office"]);

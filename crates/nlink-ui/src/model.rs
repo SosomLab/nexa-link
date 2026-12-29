@@ -4,6 +4,7 @@
 use crate::i18n::{t, tf, Msg};
 use std::path::{Path, PathBuf};
 
+use nlink_core::alias::Aliases;
 use nlink_core::control::{self, Changes, ControlError, LinkState, Request, Status};
 use nlink_core::id::PeerId;
 use nlink_core::service::Service;
@@ -31,6 +32,9 @@ pub(crate) enum Agent {
 pub(crate) struct Model {
     pub(crate) home: PathBuf,
     pub(crate) agent: Agent,
+    /// 이 PC에서 기기에 붙인 이름(`nexa-link alias`) — **보여 줄 때만** 쓴다. 버튼이 내는 요청은
+    /// 전체 ID로 나간다(`Action`은 `PeerId`만 가진다).
+    pub(crate) names: Aliases,
 }
 
 /// 줄에 붙는 동작 — 창에서는 그 줄 오른쪽의 버튼, 덤프에서는 꼬리표. 모두 명령줄에도 있는 것이다
@@ -269,7 +273,7 @@ impl Row {
 
 /// 허용 목록의 한 줄(`allow <기기> <서비스들> [until=<초>]`)을 화면의 줄로 — 서비스를 앞에 둔다(기기 ID가
 /// 길어 뒤가 잘려도 무엇을 허용했는지는 보이게). 읽지 못한 줄은 그대로 보여 주고 버튼을 달지 않는다.
-fn rule_row(line: &str, now: u64) -> Row {
+fn rule_row(line: &str, now: u64, shown: &Aliases) -> Row {
     let mut words = line.split_whitespace();
     let parsed = match (words.next(), words.next(), words.next()) {
         (Some("allow"), Some(peer), Some(names)) => peer.parse::<PeerId>().ok().and_then(|peer| {
@@ -283,7 +287,7 @@ fn rule_row(line: &str, now: u64) -> Row {
     };
     // 기한은 남은 시간으로(명령줄 `allowed`처럼). 읽지 못한 기한은 적힌 그대로 둔다.
     let text = match words.next() {
-        None => format!("{names}  {peer}"),
+        None => format!("{names}  {}", shown.shown(&peer)),
         Some(expiry) => {
             let left = expiry
                 .strip_prefix("until=")
@@ -295,7 +299,7 @@ fn rule_row(line: &str, now: u64) -> Row {
                         Some(secs) => tf(Msg::TimeLeft, &[&duration(secs)]),
                     },
                 );
-            format!("{names}  {left}  {peer}")
+            format!("{names}  {left}  {}", shown.shown(&peer))
         }
     };
     Row {
@@ -338,6 +342,8 @@ impl Model {
         Self {
             home: home.to_path_buf(),
             agent,
+            // 읽지 못하면 이름 없이 ID로 보인다(까닭은 명령줄 `aliases`가 말해 준다).
+            names: nlink_plat::home::load_aliases(home).unwrap_or_default(),
         }
     }
 
@@ -436,7 +442,7 @@ impl Model {
                             "{}  {kind}{udp}  {}  {}",
                             s.service,
                             duration(s.age_secs),
-                            s.peer
+                            self.names.shown(&s.peer)
                         ),
                     ));
                 }
@@ -466,7 +472,7 @@ impl Model {
                             link.service,
                             link.port,
                             link.state.word(),
-                            link.peer
+                            self.names.shown(&link.peer)
                         ),
                     ));
                     // 그 주소를 여는 명령(명령줄의 `hint:` 줄과 같은 글). OS가 정해 둔 프로그램이 있는 조합이고
@@ -514,7 +520,7 @@ impl Model {
                             out.push((Tone::Dim, t(Msg::NoneAllowed).to_owned()));
                         }
                         for line in rows {
-                            let row = rule_row(line, now);
+                            let row = rule_row(line, now, &self.names);
                             if let Some(action) = row.action {
                                 actions.push((out.len(), action));
                             }
@@ -549,7 +555,10 @@ impl Model {
                         }
                         for (peer, service) in offers {
                             actions.push((out.len(), Action::Link { peer, service }));
-                            out.push((Tone::Text, format!("{service}  {peer}")));
+                            out.push((
+                                Tone::Text,
+                                format!("{service}  {}", self.names.shown(&peer)),
+                            ));
                         }
                     }
                 }
@@ -702,6 +711,7 @@ mod tests {
             let mut status = status();
             status.sessions[0].udp_sending = Some(sending);
             Model {
+                names: Default::default(),
                 home: PathBuf::from("/x"),
                 agent: Agent::Running {
                     status,
@@ -732,6 +742,49 @@ mod tests {
 
     /// 나가는 연결: 맡긴 것은 끊기 버튼과 함께 보이고, 허용 목록의 기기마다 아직 맡기지 않은 서비스에 연결
     /// 버튼이 붙는다. 버튼은 명령줄 `link` · `unlink`와 같은 요청을 보낸다.
+    /// 이름을 붙인 기기는 이름과 ID 앞부분으로 보인다 — 보이는 글만 바뀌고, 버튼이 내는 요청은 전체 ID다.
+    #[test]
+    fn a_named_device_is_shown_by_its_name_and_acted_on_by_its_whole_id() {
+        use nlink_core::control::LinkInfo;
+        let (named, plain) = (PeerId::from_bytes([5; 32]), PeerId::from_bytes([8; 32]));
+        let mut names = Aliases::new();
+        assert_eq!(names.set("office", named), Ok(None));
+        let mut status = status();
+        status.links = vec![LinkInfo {
+            peer: named,
+            service: Service::Rdp,
+            port: 13389,
+            state: LinkState::Direct,
+        }];
+        let model = Model {
+            names,
+            home: PathBuf::from("/x"),
+            agent: Agent::Running {
+                status,
+                rules: Ok(format!("allow {named} ssh\nallow {plain} ssh\n")),
+            },
+        };
+        let dump = model.dump_at(0);
+        let shown = format!("office ({}…)", named.short());
+        assert!(dump.contains(&format!("direct  {shown}  [")), "{dump}");
+        assert!(dump.contains(&format!("ssh  {shown}  [")), "{dump}");
+        assert!(dump.contains(&format!("vnc  {shown}  [")), "{dump}");
+        // 이름 없는 기기는 지금처럼 전체 ID로 보인다.
+        assert!(dump.contains(&format!("ssh  {plain}  [")), "{dump}");
+        // 이름 붙인 기기의 전체 ID는 화면에 없지만, 줄에 붙은 동작은 그 전체 ID를 쥐고 있다.
+        assert!(!dump.contains(&named.to_string()), "{dump}");
+        let (_, actions) = model.build(0);
+        assert!(actions
+            .iter()
+            .any(|(_, a)| matches!(a, Action::Unlink { peer, .. } if *peer == named)));
+        assert!(actions
+            .iter()
+            .any(|(_, a)| matches!(a, Action::Revoke { peer, .. } if *peer == named)));
+        assert!(actions
+            .iter()
+            .any(|(_, a)| matches!(a, Action::Link { peer, .. } if *peer == named)));
+    }
+
     #[test]
     fn links_are_listed_with_disconnect_and_allowed_devices_offer_connect() {
         use nlink_core::control::LinkInfo;
@@ -744,6 +797,7 @@ mod tests {
             state: LinkState::Direct,
         }];
         let model = Model {
+            names: Default::default(),
             home: PathBuf::from("/x"),
             agent: Agent::Running {
                 status,
@@ -936,7 +990,7 @@ mod tests {
     #[test]
     fn an_allow_line_carries_the_button_that_revokes_just_that_line() {
         let peer = PeerId::from_bytes([9; 32]);
-        let row = rule_row(&format!("allow {peer} rdp,ssh"), 0);
+        let row = rule_row(&format!("allow {peer} rdp,ssh"), 0, &Aliases::new());
         assert_eq!(row.text, format!("rdp,ssh  {peer}"));
         assert_eq!(
             row.action,
@@ -946,15 +1000,15 @@ mod tests {
             })
         );
         let line = format!("allow {peer} tcp:8080 until=4102444800");
-        let timed = rule_row(&line, 4_102_444_800 - 90);
+        let timed = rule_row(&line, 4_102_444_800 - 90, &Aliases::new());
         assert_eq!(timed.text, format!("tcp:8080  1m left  {peer}"));
         for now in [4_102_444_800, 4_102_444_801] {
             assert_eq!(
-                rule_row(&line, now).text,
+                rule_row(&line, now, &Aliases::new()).text,
                 format!("tcp:8080  expired  {peer}")
             );
         }
-        let odd = rule_row(&format!("allow {peer} ssh until=soon"), 0);
+        let odd = rule_row(&format!("allow {peer} ssh until=soon"), 0, &Aliases::new());
         assert_eq!(odd.text, format!("ssh  until=soon  {peer}"));
         assert_eq!(
             timed.action,
@@ -969,7 +1023,10 @@ mod tests {
             format!("deny {peer} rdp"),
             format!("allow {peer}"),
         ] {
-            assert_eq!(rule_row(&odd, 0), Row::new(Tone::Text, odd.clone()));
+            assert_eq!(
+                rule_row(&odd, 0, &Aliases::new()),
+                Row::new(Tone::Text, odd.clone())
+            );
         }
     }
 
@@ -1091,7 +1148,11 @@ mod tests {
     fn a_line_with_more_services_than_one_request_carries_is_revoked_in_parts() {
         let peer = PeerId::from_bytes([9; 32]);
         let names: Vec<String> = (1..=9).map(|n| format!("tcp:{n}")).collect();
-        let row = rule_row(&format!("allow {peer} {}", names.join(",")), 0);
+        let row = rule_row(
+            &format!("allow {peer} {}", names.join(",")),
+            0,
+            &Aliases::new(),
+        );
         let action = row.action.expect("a revoke button");
         let asked = std::cell::RefCell::new(Vec::new());
         // 에이전트처럼 답한다: 받은 서비스를 그대로 "바뀜"으로 · 9개 이상이면 거절.

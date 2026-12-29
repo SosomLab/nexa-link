@@ -498,6 +498,7 @@ mod tests {
 
     fn lines() -> Vec<Row> {
         Model {
+            names: Default::default(),
             home: "/home".into(),
             agent: Agent::NotRunning(
                 "no running 'nexa-link expose' answers for this folder".into(),

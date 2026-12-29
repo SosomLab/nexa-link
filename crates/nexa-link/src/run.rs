@@ -766,6 +766,14 @@ pub(crate) fn revoke(home_dir: &Path, peer: PeerId, services: &[Service]) -> Res
     Ok(())
 }
 
+/// 보여 줄 때 쓰는 이름 — 별칭 파일을 읽지 못하면 이름 없이 보이고 한 줄 알린다(보는 명령을 멈추지 않는다).
+fn names_to_show(home_dir: &Path) -> Aliases {
+    alias_file(home_dir).unwrap_or_else(|e| {
+        eprintln!("warning: names are not shown ({e})");
+        Aliases::new()
+    })
+}
+
 fn alias_file(home_dir: &Path) -> Result<Aliases, String> {
     home::load_aliases(home_dir).map_err(|e| format!("names in {}: {e}", home_dir.display()))
 }
@@ -780,7 +788,7 @@ fn known_peers(home_dir: &Path) -> Result<Vec<PeerId>, String> {
     // 읽지 못한 줄에 앞부분이 겹치는 기기가 있을 수 있다 — 모르는 채로 고르지 않는다.
     if !unread.is_empty() {
         return Err(format!(
-            "links in {}: {} line(s) cannot be read, so the start of a device ID is not looked up; give the whole ID or a name",
+            "links in {}: {} line(s) cannot be read",
             home_dir.display(),
             unread.len()
         ));
@@ -804,7 +812,9 @@ pub(crate) fn peer(home_dir: &Path, peer: &PeerRef, note: bool) -> Result<PeerId
     let known = if named {
         Vec::new()
     } else {
-        known_peers(home_dir)?
+        known_peers(home_dir).map_err(|e| {
+            format!("{e}; the start of a device ID is not looked up, give the whole ID or a name")
+        })?
     };
     let id = alias::resolve(peer, &aliases, known).map_err(|e| e.to_string())?;
     if note {
@@ -846,7 +856,11 @@ pub(crate) fn unalias(home_dir: &Path, name: &str) -> Result<(), String> {
 pub(crate) fn aliases(home_dir: &Path) -> Result<(), String> {
     let aliases = alias_file(home_dir)?;
     print!("{}", aliases.to_text());
-    let mut unnamed = known_peers(home_dir)?;
+    // 붙인 이름은 이미 보였다 — 아는 기기를 읽지 못해도 이 명령은 성공이고, 못 보인 것만 알린다.
+    let mut unnamed = known_peers(home_dir).unwrap_or_else(|e| {
+        eprintln!("warning: devices without a name are not listed ({e})");
+        Vec::new()
+    });
     unnamed.sort_unstable();
     unnamed.dedup();
     for id in unnamed.iter().filter(|id| aliases.name_of(id).is_none()) {
@@ -862,8 +876,12 @@ pub(crate) fn aliases(home_dir: &Path) -> Result<(), String> {
 /// (주석이라 출력을 그대로 파일로 써도 읽힌다).
 pub(crate) fn allowed(home_dir: &Path) -> Result<(), String> {
     let now = nlink_core::acl::unix_now();
+    let names = names_to_show(home_dir);
     for line in acl_file(home_dir)?.to_text().lines() {
-        println!("{}", hint::with_expiry_note(line, now));
+        print!(
+            "{}",
+            hint::with_names(&hint::with_expiry_note(line, now), &names)
+        );
     }
     Ok(())
 }
@@ -1416,7 +1434,8 @@ pub(crate) fn stop(home_dir: &Path) -> Result<(), String> {
 pub(crate) fn status(home_dir: &Path) -> Result<(), String> {
     let reply = ask_agent(home_dir, "status", &control::Request::Status)?;
     let status = control::Status::parse(&reply).map_err(|e| format!("status: {e}"))?;
-    print!("{}", hint::status_text(&status));
+    let text = hint::status_text(&status);
+    print!("{}", hint::with_names(&text, &names_to_show(home_dir)));
     Ok(())
 }
 
@@ -1437,7 +1456,10 @@ pub(crate) fn link(
     let reply = ask_agent(home_dir, "link", &request)?;
     let links = control::parse_links(&reply).map_err(|e| format!("link: {e}"))?;
     for link in &links {
-        print!("{}", hint::link_line(link));
+        print!(
+            "{}",
+            hint::with_names(&hint::link_line(link), &names_to_show(home_dir))
+        );
         if let Some(hint) = hint::connect_hint(
             link.service,
             std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, link.port)),

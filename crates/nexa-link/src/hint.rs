@@ -226,6 +226,30 @@ pub(crate) fn duration(secs: u64) -> String {
     }
 }
 
+/// 기기 ID가 둘째 낱말인 줄(`allow` · `session` · `link` …)에 붙인 이름을 주석으로 단다 — `  # office`.
+/// 줄의 앞부분은 그대로라 출력을 읽는 스크립트와 파일 형식이 깨지지 않는다. 이미 주석이 있으면 그 뒤에 잇는다.
+pub(crate) fn with_names(text: &str, names: &nlink_core::alias::Aliases) -> String {
+    if names.is_empty() {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let name = line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|word| word.parse::<nlink_core::id::PeerId>().ok())
+            .and_then(|id| names.name_of(&id));
+        out.push_str(line);
+        match name {
+            Some(name) if line.contains("  # ") => out.push_str(&format!(" · {name}")),
+            Some(name) => out.push_str(&format!("  # {name}")),
+            None => {}
+        }
+        out.push('\n');
+    }
+    out
+}
+
 /// 허용 목록의 한 줄에 `until=<유닉스 초>`가 있으면 남은 시간을 주석으로 붙인다.
 pub(crate) fn with_expiry_note(line: &str, now: u64) -> String {
     let until = line
@@ -235,6 +259,33 @@ pub(crate) fn with_expiry_note(line: &str, now: u64) -> String {
         None => line.to_owned(),
         Some(t) if now < t => format!("{line}  # expires in {}", duration(t - now)),
         Some(_) => format!("{line}  # expired"),
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use nlink_core::alias::Aliases;
+    use nlink_core::id::PeerId;
+
+    /// 이름은 줄 끝의 주석으로만 붙는다 — 앞부분(전체 ID 포함)은 한 글자도 바뀌지 않는다.
+    #[test]
+    fn names_are_added_as_a_trailing_comment_and_nothing_else_changes() {
+        let (a, b) = (PeerId::from_bytes([1; 32]), PeerId::from_bytes([2; 32]));
+        let mut names = Aliases::new();
+        assert_eq!(names.set("office", a), Ok(None));
+        let text = format!(
+            "id {b}\nsessions 1\nsession {a} rdp tcp 5s\nlink {b} vnc 127.0.0.1:15900 direct\n\
+             allow {a} ssh until=9  # expires in 1m\n"
+        );
+        let named = super::with_names(&text, &names);
+        assert_eq!(
+            named,
+            format!(
+                "id {b}\nsessions 1\nsession {a} rdp tcp 5s  # office\nlink {b} vnc 127.0.0.1:15900 direct\n\
+                 allow {a} ssh until=9  # expires in 1m · office\n"
+            )
+        );
+        assert_eq!(super::with_names(&text, &Aliases::new()), text);
     }
 }
 

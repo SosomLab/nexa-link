@@ -954,6 +954,7 @@ pub(crate) fn run(
     el.set_control_flow(ControlFlow::Wait);
     // 첫 물음도 화면 스레드에서 하지 않는다(답이 늦으면 창이 그만큼 늦게 뜬다).
     let model = Model {
+        names: Default::default(),
         home: home.clone(),
         agent: Agent::Loading,
     };
@@ -1135,6 +1136,7 @@ mod tests {
     #[test]
     fn the_result_of_the_last_action_is_shown_above_the_status() {
         let model = Model {
+            names: Default::default(),
             home: "/home".into(),
             agent: Agent::Loading,
         };
