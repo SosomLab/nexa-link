@@ -22,13 +22,14 @@ git rev-parse -q --verify "refs/tags/v${NEW}" >/dev/null && fail "tag v${NEW} al
 for f in Cargo.toml crates/nlink-iroh/Cargo.toml crates/nlink-ui/Cargo.toml; do
   [ "$(grep -c "^version = \"${OLD}\"\$" "$f")" = 1 ] || fail "${f}: expected exactly one 'version = \"${OLD}\"'"
 done
+# 검사는 고치기 전에 모두 한다 — 반만 고친 채 끝나면 다시 돌릴 때 "already at"에 막힌다.
+NOTES=packaging/RELEASE-NOTES.md
+[ "$(head -1 "$NOTES")" = "# Nexa Link ${OLD}" ] || fail "${NOTES}: first line is not '# Nexa Link ${OLD}'"
 for f in Cargo.toml crates/nlink-iroh/Cargo.toml crates/nlink-ui/Cargo.toml; do
   sed -i.bak "s/^version = \"${OLD}\"\$/version = \"${NEW}\"/" "$f" && rm -f "$f.bak"
 done
 cargo update -q -w --offline || fail "cargo update (workspace)"
 ( cd crates/nlink-ui && cargo update -q -w --offline ) || fail "cargo update (crates/nlink-ui)"
-NOTES=packaging/RELEASE-NOTES.md
-[ "$(head -1 "$NOTES")" = "# Nexa Link ${OLD}" ] || fail "${NOTES}: first line is not '# Nexa Link ${OLD}'"
 sed -i.bak "1s/.*/# Nexa Link ${NEW}/" "$NOTES" && rm -f "$NOTES.bak"
 echo "version ${OLD} -> ${NEW}: Cargo.toml · crates/nlink-iroh/Cargo.toml · crates/nlink-ui/Cargo.toml · two Cargo.lock"
 if grep -q "^## New in ${NEW}\$" "$NOTES"; then

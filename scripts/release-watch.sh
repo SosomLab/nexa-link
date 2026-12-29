@@ -5,6 +5,8 @@
 #
 # 하는 일: 그 태그의 작업(v* = release · relay-v* = relay-kit)을 scripts/ci-watch.sh로 기다린다 →
 # 릴리스의 정식 여부 · 게시 시각 · 자산 수 · 최신 표시를 적는다.
+# 클라이언트 태그(v*)는 정식(prerelease 아님 · DR-32)이어야 하고, 서버 묶음(relay-v*)은 최신 표시를 가져가면
+# 안 된다. 최신 표시 = v* 가운데 가장 새 판 — 지난 판의 태그를 다시 볼 때는 최신이 아니어도 된다(적기만 한다).
 # 판정은 마지막 줄 "★ RELEASE OK <태그> assets=<수>" / "★ RELEASE 실패: <까닭>" 로만 한다.
 set -u
 cd "$(dirname "$0")/.."
@@ -23,4 +25,10 @@ EOF2
 LATEST="$(gh release list --limit 20 --json tagName,isLatest -q '.[] | select(.isLatest) | .tagName' 2>/dev/null)"
 echo "release ${TAG}: draft=${DRAFT} prerelease=${PRE} published=${AT} assets=${N} latest=${LATEST}"
 [ "$DRAFT" = false ] || { echo "★ RELEASE 실패: ${TAG} is still a draft"; exit 1; }
+case "$TAG" in
+  relay-v*) [ "$LATEST" != "$TAG" ] || { echo "★ RELEASE 실패: ${TAG} took the latest mark (it belongs to the client)"; exit 1; } ;;
+  *) [ "$PRE" = false ] || { echo "★ RELEASE 실패: ${TAG} is a prerelease (DR-32)"; exit 1; }
+     NEWEST="$(git tag --list 'v[0-9]*' --sort=-v:refname | head -1)"
+     if [ "$TAG" = "$NEWEST" ] && [ "$LATEST" != "$TAG" ]; then echo "★ RELEASE 실패: ${TAG} is the newest tag but latest=${LATEST}"; exit 1; fi ;;
+esac
 echo "★ RELEASE OK ${TAG} assets=${N}"
