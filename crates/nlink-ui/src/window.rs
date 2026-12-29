@@ -128,6 +128,8 @@ struct App {
     prefs: crate::prefs::Prefs,
     prefs_at: Option<PathBuf>,
     pane: Pane,
+    /// 설정 화면에 맞추려고 마지막으로 청한 창 높이(px · 0 = 청한 적 없음).
+    pane_asked: i32,
     scale: f32,
     home: PathBuf,
     proxy: EventLoopProxy<Msg>,
@@ -651,6 +653,7 @@ impl App {
         let mut buf = surface
             .buffer_mut()
             .map_err(|e| format!("cannot get the drawing buffer: {e}"))?;
+        let mut needed = 0;
         {
             let mut gfx = Surface::new(&mut buf, size.width as usize, size.height as usize);
             let mut dc = RasterCtx::new(&mut gfx, &self.font, self.scale);
@@ -663,7 +666,8 @@ impl App {
             if self.pane.is_open() {
                 // 바탕과 머리띠만 그리고(줄 없이) 그 아래에 설정 화면을 올린다.
                 view::paint(&mut dc, &self.theme, &[], &mut self.controls, frame);
-                self.pane
+                needed = self
+                    .pane
                     .paint_body(&mut dc, &self.theme, frame.w, frame.h, frame.scale);
                 self.scroll.hidden = 0;
             } else {
@@ -674,7 +678,17 @@ impl App {
                 .paint_toggle(&mut dc, &self.theme, frame.w, frame.scale);
         }
         buf.present()
-            .map_err(|e| format!("cannot show the drawn frame: {e}"))
+            .map_err(|e| format!("cannot show the drawn frame: {e}"))?;
+        // 설정 화면이 창보다 길면 창을 키운다(줄이지는 않는다). 같은 높이를 두 번 청하지 않는다 — 화면이 작아
+        // OS가 들어주지 않아도 그릴 때마다 되풀이하지 않게.
+        if needed > i32::try_from(size.height).unwrap_or(i32::MAX) && needed != self.pane_asked {
+            self.pane_asked = needed;
+            if let Ok(height) = u32::try_from(needed) {
+                let _ = win.request_inner_size(winit::dpi::PhysicalSize::new(size.width, height));
+                win.request_redraw();
+            }
+        }
+        Ok(())
     }
 }
 
@@ -742,6 +756,7 @@ pub(crate) fn run(
         conf_noticed,
         controls: view::Controls::with_confirm_ms(prefs.confirm_ms),
         pane: Pane::new(&prefs, false),
+        pane_asked: 0,
         prefs,
         prefs_at,
         cursor: (0, 0),

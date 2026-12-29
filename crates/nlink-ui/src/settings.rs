@@ -276,6 +276,7 @@ impl Pane {
     }
 
     /// 설정 화면의 몸통을 그린다(머리띠 아래 — 머리띠와 바탕은 `view::paint`가 그린 것 위에).
+    /// 돌려주는 값 = 그린 것의 아래 끝(px) — 창이 그보다 낮으면 창이 스스로 키운다(구역이 늘어도 잘리지 않게).
     pub(crate) fn paint_body(
         &mut self,
         dc: &mut dyn DrawCtx,
@@ -283,7 +284,7 @@ impl Pane {
         w: i32,
         h: i32,
         scale: f32,
-    ) {
+    ) -> i32 {
         #[allow(clippy::cast_possible_truncation)]
         let px = |v: f32| (v * scale).round() as i32;
         let pad = px(14.0);
@@ -362,6 +363,7 @@ impl Pane {
             dc.text(pad + px(10.0), y, full, &line, color);
             y += line_h;
         }
+        y + pad
     }
 }
 
@@ -401,6 +403,58 @@ mod tests {
             how.ends_with(": nexa-link autostart --system --disable"),
             "{how}"
         );
+    }
+
+    /// 그린 글의 자리만 받아 적는 가짜.
+    #[derive(Default)]
+    struct Probe {
+        lowest: i32,
+    }
+
+    impl DrawCtx for Probe {
+        fn fill_rect(&mut self, _rect: Rect, _color: nexa_ctl::theme::Color) {}
+        fn text_opaque(
+            &mut self,
+            x: i32,
+            y: i32,
+            clip: Rect,
+            text: &str,
+            fg: nexa_ctl::theme::Color,
+            _bg: nexa_ctl::theme::Color,
+        ) {
+            self.text(x, y, clip, text, fg);
+        }
+        fn text(&mut self, _x: i32, y: i32, _c: Rect, _t: &str, _fg: nexa_ctl::theme::Color) {
+            self.lowest = self.lowest.max(y);
+        }
+        fn text_width(&mut self, text: &str) -> i32 {
+            i32::try_from(text.chars().count()).unwrap_or(i32::MAX) * 7
+        }
+    }
+
+    /// 몸통이 알려 주는 아래 끝은 가장 아래에 그린 글보다 아래다 — 구역이 다 켜지고(스위치 셋 · 시스템 서비스)
+    /// 안내가 네 줄이어도. 창은 이 값으로 스스로 높이를 맞춘다(`window::App::paint`).
+    #[test]
+    fn the_body_reports_a_bottom_below_everything_it_draws() {
+        let mut pane = Pane::new(&Prefs::default(), true);
+        let mut dc = Probe::default();
+        let theme = Theme::dark();
+        let small = pane.paint_body(&mut dc, &theme, 640, 560, 1.0);
+        assert!(
+            small > dc.lowest + dc.text_height(),
+            "{small} {}",
+            dc.lowest
+        );
+        pane.set_logins(Some(true), true);
+        pane.set_relay(Some(false));
+        pane.set_service(Some(false));
+        pane.set_problem(Some("word ".repeat(200)));
+        let mut dc = Probe::default();
+        let full = pane.paint_body(&mut dc, &theme, 640, 560, 1.0);
+        assert!(full > small);
+        assert!(full > dc.lowest + dc.text_height(), "{full} {}", dc.lowest);
+        // 배율이 커지면 함께 커진다.
+        assert!(pane.paint_body(&mut Probe::default(), &theme, 1280, 1120, 2.0) > full);
     }
 
     #[test]
