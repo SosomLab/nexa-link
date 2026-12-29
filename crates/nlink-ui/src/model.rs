@@ -112,6 +112,16 @@ impl Action {
         &self,
         ask: impl Fn(&str) -> std::io::Result<String>,
     ) -> Result<String, String> {
+        self.perform_with(ask, launch)
+    }
+
+    /// `perform`의 몸통 — 원격 프로그램을 띄우는 일(`launch`)을 밖에서 받는다. 시험은 가짜를 넣는다:
+    /// 시험이 이 PC에 실제 프로그램(원격 데스크톱 · 화면 공유)을 띄우는 일이 없게.
+    fn perform_with(
+        &self,
+        ask: impl Fn(&str) -> std::io::Result<String>,
+        launch: impl Fn(Service, std::net::SocketAddr) -> Result<(), String>,
+    ) -> Result<String, String> {
         use std::io::ErrorKind;
         // 결과 줄은 맨 위에 오른다 — 확인할 곳은 그 아래다.
         let where_ = match self {
@@ -147,7 +157,7 @@ impl Action {
                     return Err(tf(Msg::NotOpened, &[&t(Msg::LinkGone)]));
                 }
                 let local = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, *port));
-                nlink_plat::open::open(*service, local, nlink_plat::platform::OS_KIND)
+                launch(*service, local)
                     .map(|()| tf(Msg::Opened, &[service, &local]))
                     .map_err(|why| tf(Msg::NotOpened, &[&why]))
             }
@@ -206,6 +216,18 @@ impl Action {
             }
         }
     }
+}
+
+/// 맡긴 연결을 OS의 원격 프로그램으로 연다(`nlink_plat::open` — 띄우는 한 곳).
+#[cfg(not(test))]
+fn launch(service: Service, local: std::net::SocketAddr) -> Result<(), String> {
+    nlink_plat::open::open(service, local, nlink_plat::platform::OS_KIND)
+}
+
+/// 시험 빌드에서는 띄우지 않는다 — 본보기 상태에 링크를 더한 시험이 `perform`을 불러도 프로그램이 뜨지 않는다.
+#[cfg(test)]
+fn launch(_service: Service, _local: std::net::SocketAddr) -> Result<(), String> {
+    Err("a test does not start programs".to_owned())
 }
 
 /// 창이 다루는 줄 수의 상한. 에이전트의 답은 믿을 수 없는 입력이다(답의 크기는 1 MiB까지) — 망가지거나 가짜인
@@ -774,6 +796,42 @@ mod tests {
         assert_eq!(
             gone,
             Err("not opened: that connection is no longer there".to_owned())
+        );
+        // 그 연결이 살아 있으면 그 주소로 띄운다(띄우는 일은 가짜 — 받은 서비스와 주소를 본다).
+        let live = || {
+            let mut status = self::status();
+            status.links = vec![LinkInfo {
+                peer,
+                service: Service::Rdp,
+                port: 13389,
+                state: LinkState::Opening,
+            }];
+            Ok(status.encode())
+        };
+        let asked = std::cell::Cell::new(None);
+        let opened = open.perform_with(
+            |_| live(),
+            |service, local| {
+                asked.set(Some((service, local)));
+                Ok(())
+            },
+        );
+        assert_eq!(
+            opened,
+            Ok("opened rdp at 127.0.0.1:13389 in this PC's remote program".to_owned())
+        );
+        assert_eq!(
+            asked.get(),
+            Some((Service::Rdp, "127.0.0.1:13389".parse().unwrap()))
+        );
+        // 띄우지 못한 까닭은 그대로 보인다. 시험 빌드의 `perform`은 살아 있는 연결에도 아무것도 띄우지 않는다.
+        assert_eq!(
+            open.perform_with(|_| live(), |_, _| Err("no such program".to_owned())),
+            Err("not opened: no such program".to_owned())
+        );
+        assert_eq!(
+            open.perform(|_| live()),
+            Err("not opened: a test does not start programs".to_owned())
         );
         // 내놓는 서비스는 포트 없이 맡겨도 에이전트가 받는 것뿐이다(ssh를 내놓으면 누를 때마다 거절된다).
         assert!(LINKABLE.iter().all(|s| s.default_local_port().is_some()));
