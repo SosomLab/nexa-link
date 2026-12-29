@@ -124,6 +124,8 @@ cargo build --release          # 이 저장소 옆에 형제 저장소 ../nexa-u
   | `ui.dock_icon` | `on`, `off` | `on` | macOS 전용: `off`면 Dock과 Cmd+Tab에서 앱이 사라집니다(메뉴 막대 아이콘이 있는 동안만) |
   | `ui.transparency` | 0-90 (%) | 5 | 포커스가 있는 동안의 창 투명도(0 = 불투명). 설정 창은 늘 이 값을 씁니다 |
   | `ui.transparency_blur` | 0-90 (%) | 10 | 다른 프로그램에 포커스가 있는 동안 주 창의 투명도 |
+  | `ui.dialog_keeps_active` | `on`, `off` | `on` | 켜면 설정 창에 포커스가 있는 동안 주 창이 포커스 있을 때의 투명도를 유지 |
+  | `ui.blur_grace_ms` | 0-2000 (ms) | 150 | 주 창이 포커스를 잃고 포커스 없을 때의 투명도로 바뀌기까지 기다리는 시간 |
   | `ui.confirm_ms` | 1000-30000 | 3000 | Stop · Revoke · Disconnect가 두 번째 누름을 기다리는 시간(ms) |
   | `ui.copy_feedback_ms` | 300-10000 | 2000 | 복사 버튼이 체크 표시를 보이는 시간(ms) |
   | `ui.flash_hold_ms` | 200-10000 | 1200 | "복사했습니다" 같은 알림이 사라지기 전에 머무는 시간(ms) |

@@ -402,6 +402,7 @@ impl ApplicationHandler<Msg> for App {
         }
         self.request_redraw();
         self.sync_icon();
+        self.tune_alpha();
         self.apply_alpha();
         self.start_tray();
         self.sync_dock();
@@ -943,6 +944,7 @@ impl App {
             }
         };
         self.theme_mode = self.prefs.theme;
+        self.tune_alpha();
         self.apply_alpha();
         let os = self.window.as_ref().and_then(|w| {
             w.set_theme(match self.theme_mode {
@@ -1202,6 +1204,15 @@ impl App {
         if self.alpha.set_settings(false, Instant::now()) {
             self.apply_alpha();
         }
+    }
+
+    /// 투명도의 설정값(유예 시간 · 설정 창이 주 창을 활성으로 지키는가)을 포커스 상태에 알린다.
+    fn tune_alpha(&mut self) {
+        self.alpha.configure(
+            self.prefs.blur_grace_ms,
+            self.prefs.dialog_keeps_active,
+            Instant::now(),
+        );
     }
 
     /// 창 투명도를 지금의 포커스와 설정대로 건다(주 창 = 포커스에 따라 · 설정 창 = 늘 "포커스 있음" 값).

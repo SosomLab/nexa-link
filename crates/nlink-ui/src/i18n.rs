@@ -172,10 +172,14 @@ catalog! {
     CopyTimeDesc => "How long a copy button shows its check mark, in milliseconds", "복사 버튼이 체크 표시를 보이는 시간(ms)";
     FlashHold => "Notice time", "알림 표시 시간";
     FlashHoldDesc => "How long a notice such as 'Copied' stays before it fades, in milliseconds", "'복사했습니다' 같은 알림이 사라지기 전에 머무는 시간(ms)";
-    Transparency => "Window transparency (focused)", "창 투명도(포커스 있음)";
-    TransparencyDesc => "How see-through the window is while it has focus, in percent (0 = opaque, up to 90). The settings window uses this value too. Not available on Wayland.", "창에 포커스가 있는 동안의 투명도(% · 0 = 불투명 · 최대 90). 설정 창도 이 값을 씁니다. Wayland에서는 적용되지 않습니다.";
-    TransparencyBlur => "Window transparency (not focused)", "창 투명도(포커스 없음)";
-    TransparencyBlurDesc => "How see-through the main window is while another program has focus, in percent (0 = opaque, up to 90)", "다른 프로그램을 쓰는 동안 주 창의 투명도(% · 0 = 불투명 · 최대 90)";
+    Transparency => "Window transparency while focused (%)", "창 투명도 - 포커스 있을 때(%)";
+    TransparencyDesc => "Transparency of the main window while it (or the settings window) has focus: 0 = opaque, up to 90. The settings window uses this value too. Not available on Wayland.", "주 창(또는 설정 창)에 포커스가 있는 동안의 투명도입니다(0 = 불투명 · 최대 90). 설정 창도 이 값을 씁니다. Wayland에서는 쓸 수 없습니다.";
+    TransparencyBlur => "Window transparency while unfocused (%)", "창 투명도 - 포커스 없을 때(%)";
+    TransparencyBlurDesc => "When focus moves to another app the main window becomes this transparent (0 = opaque, up to 90). Applied as focus leaves and restored when it returns.", "다른 앱으로 포커스가 가면 주 창이 이만큼 투명해집니다(0 = 불투명 · 최대 90). 포커스가 떠나면 적용되고 돌아오면 복원됩니다.";
+    DialogKeepsActive => "The settings window keeps the main window active", "설정 창이 열려 있을 때 주 창을 활성으로 유지";
+    DialogKeepsActiveDesc => "On: while the settings window has focus, the main window counts as active and keeps the focused transparency. Off: it gets the unfocused transparency.", "켜면 설정 창에 포커스가 있어도 주 창을 활성으로 보아 포커스 있을 때 투명도를 유지합니다. 끄면 포커스 없을 때 투명도를 적용합니다.";
+    BlurGraceMs => "Unfocused transparency delay (ms)", "포커스 없을 때 투명도 적용 지연(ms)";
+    BlurGraceMsDesc => "Grace period before the unfocused transparency applies when focus moves between this app's windows (0-2000). Prevents flicker; raise it on slow window managers.", "이 앱의 창들 사이에서 포커스가 옮겨 갈 때 포커스 없을 때 투명도가 적용되기까지의 유예(0~2000). 깜빡임을 막습니다 · 느린 창 관리자에서는 늘리세요.";
     FlashFade => "Notice fade time", "알림이 사라지는 시간";
     FlashFadeDesc => "How long a notice takes to fade out, in milliseconds", "알림이 사라지는 데 걸리는 시간(ms)";
     OpenWindowDesc => "Starts this window hidden, with only its tray icon, when you log in", "로그인할 때 이 창을 숨긴 채(트레이 아이콘만) 띄웁니다";

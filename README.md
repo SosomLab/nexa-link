@@ -124,6 +124,8 @@ cargo build --release          # needs the sibling repository ../nexa-ui next to
   | `ui.dock_icon` | `on`, `off` | `on` | macOS only: `off` hides the app from the Dock and Cmd+Tab, but only while its menu bar icon is there |
   | `ui.transparency` | 0-90 (%) | 5 | How see-through the window is while it has focus (0 = opaque); the settings window always uses this one |
   | `ui.transparency_blur` | 0-90 (%) | 10 | The same for the main window while another program has focus |
+  | `ui.dialog_keeps_active` | `on`, `off` | `on` | On: while the settings window has focus the main window keeps the focused transparency |
+  | `ui.blur_grace_ms` | 0-2000 (ms) | 150 | How long the main window waits after losing focus before it takes the unfocused transparency |
   | `ui.confirm_ms` | 1000-30000 | 3000 | How long Stop, Revoke and Disconnect wait for the second press (ms) |
   | `ui.copy_feedback_ms` | 300-10000 | 2000 | How long a copy button shows its check mark (ms) |
   | `ui.flash_hold_ms` | 200-10000 | 1200 | How long a notice such as "Copied" stays before it fades (ms) |

@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 
 use winit::window::Window;
 
-/// 포커스를 잃고 "없을 때" 값으로 바꾸기까지의 시간(형제 저장소의 `blur_grace_ms` 기본값).
+/// 포커스를 잃고 "없을 때" 값으로 바꾸기까지의 시간의 기본값(`ui.blur_grace_ms` — 형제 nexa-sql의
+/// `window.blur_grace_ms`와 같다).
+#[cfg(test)]
 pub(crate) const GRACE: Duration = Duration::from_millis(150);
 
 /// 두 창의 포커스와, 주 창이 지금 어느 값을 쓰는가.
@@ -24,9 +26,20 @@ pub(crate) struct Focus {
     blur_at: Option<Instant>,
     /// 주 창이 "없을 때" 값을 쓰는 중인가.
     blurred: bool,
+    /// 포커스를 잃고 "없을 때" 값으로 바꾸기까지 기다리는 시간(`ui.blur_grace_ms`).
+    grace: Duration,
+    /// 설정 창이 포커스를 쥔 동안 주 창을 활성으로 볼 것인가(`ui.dialog_keeps_active`).
+    keep: bool,
 }
 
 impl Focus {
+    /// 설정값을 받는다(처음과, 설정이 바뀔 때). 주 창에 걸 값이 바뀌었으면 `true`.
+    pub(crate) fn configure(&mut self, grace_ms: u64, keep: bool, now: Instant) -> bool {
+        self.grace = Duration::from_millis(grace_ms);
+        self.keep = keep;
+        self.changed(now)
+    }
+
     /// 주 창의 포커스가 바뀌었다. 주 창에 걸 값이 바뀌었으면 `true`.
     pub(crate) fn set_main(&mut self, focused: bool, now: Instant) -> bool {
         self.main = focused;
@@ -40,12 +53,12 @@ impl Focus {
     }
 
     fn changed(&mut self, now: Instant) -> bool {
-        if self.main || self.settings {
+        if self.main || (self.keep && self.settings) {
             self.blur_at = None;
             std::mem::take(&mut self.blurred)
         } else {
             if !self.blurred && self.blur_at.is_none() {
-                self.blur_at = Some(now + GRACE);
+                self.blur_at = Some(now + self.grace);
             }
             false
         }
@@ -174,6 +187,7 @@ mod tests {
     fn losing_focus_waits_a_moment_and_moving_to_the_settings_window_does_not_blur() {
         let t0 = Instant::now();
         let mut f = Focus::default();
+        f.configure(150, true, Instant::now());
         assert_eq!(f.main_pct(5, 10), 5, "starts with the focused value");
         assert!(!f.set_main(true, t0));
         // 주 창에서 설정 창으로: 잃고 곧 얻는다 — 그 사이에 흐려지지 않는다.
@@ -196,6 +210,23 @@ mod tests {
         assert_eq!(f.due(), None);
         // 돌아오면 곧바로 또렷해진다.
         assert!(f.set_main(true, t0 + GRACE * 10));
+        assert_eq!(f.main_pct(5, 10), 5);
+    }
+
+    #[test]
+    fn the_delay_and_whether_the_settings_window_keeps_the_main_one_active_are_settings() {
+        let t0 = Instant::now();
+        // 끄면 설정 창이 포커스를 쥐어도 주 창은 "없을 때" 값으로 간다 — 기다리는 시간도 설정대로.
+        let mut f = Focus::default();
+        f.configure(400, false, t0);
+        f.set_main(true, t0);
+        assert!(!f.set_main(false, t0));
+        assert!(!f.set_settings(true, t0));
+        assert!(!f.tick(t0 + Duration::from_millis(399)));
+        assert!(f.tick(t0 + Duration::from_millis(400)));
+        assert_eq!(f.main_pct(5, 10), 10);
+        // 켜면 곧바로 돌아온다.
+        assert!(f.configure(400, true, t0 + Duration::from_millis(500)));
         assert_eq!(f.main_pct(5, 10), 5);
     }
 }
