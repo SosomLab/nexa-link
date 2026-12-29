@@ -94,6 +94,15 @@ fn pane_notes(answer: &PaneAnswer) -> Option<(Option<String>, Option<String>)> {
     Some((problem, remark))
 }
 
+/// 창과 일꾼이 나눠 보는 표시.
+#[derive(Clone, Debug, Default)]
+struct PaneFlags {
+    /// 아직 끝나지 않은 켜고 끄기의 수 — 끝낼 때 이것이 있으면 기다린다(읽기만 남았으면 기다리지 않는다).
+    switching: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// 창이 끝나는 중 — 일꾼은 더 읽지 않는다.
+    closing: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
 /// 끝낼 때 일꾼이 맡은 일을 마치기를 기다리는 상한 — 스위치를 누른 직후 창을 끝내도 그 변경이 버려지지 않게.
 const PANE_DRAIN: Duration = Duration::from_secs(3);
 
@@ -102,6 +111,7 @@ const PANE_DRAIN: Duration = Duration::from_secs(3);
 fn pane_worker(
     home: PathBuf,
     proxy: EventLoopProxy<Msg>,
+    flags: PaneFlags,
 ) -> (
     std::sync::mpsc::Sender<(u64, PaneJob)>,
     std::sync::mpsc::Receiver<()>,
@@ -109,9 +119,11 @@ fn pane_worker(
     let (tx, rx) = std::sync::mpsc::channel::<(u64, PaneJob)>();
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
+        use std::sync::atomic::Ordering::SeqCst;
         // 창이 닫힌 뒤에는 답을 받을 곳이 없다 — 그래도 맡은 일(켜고 끄기)은 끝까지 하고, 읽기는 건너뛴다.
         let mut listening = true;
         for (seq, job) in rx {
+            let switching = !matches!(job, PaneJob::Read);
             let (mut logins, mut relay) = (Vec::new(), None);
             match job {
                 PaneJob::Read => {}
@@ -123,7 +135,11 @@ fn pane_worker(
                 }
                 PaneJob::Relay(on) => relay = Some(crate::set_public_relay(&home, on)),
             }
-            if !listening {
+            if switching {
+                flags.switching.fetch_sub(1, SeqCst);
+            }
+            // 끝내는 중이면 읽지 않는다(이벤트 루프는 아직 살아 있어 보내기는 성공한다 — 표시로 가린다).
+            if !listening || flags.closing.load(SeqCst) {
                 continue;
             }
             let values = PaneValues {
@@ -241,6 +257,9 @@ struct App {
     /// 설정 화면의 일꾼에게 일을 보내는 곳 · 마지막으로 보낸 차례 · 마지막으로 받은 값(화면을 다시 만들 때
     /// OS에 또 묻지 않고 이것을 올린다).
     pane_tx: Option<std::sync::mpsc::Sender<(u64, PaneJob)>>,
+    /// 일꾼이 끝났다고 알리는 곳 · 일꾼과 나눠 보는 표시.
+    pane_done: Option<std::sync::mpsc::Receiver<()>>,
+    pane_flags: PaneFlags,
     pane_seq: u64,
     pane_values: Option<PaneValues>,
     /// 설정 화면을 연 채 띄운 시험(`--settings`)인가 — 그러면 일꾼의 첫 답이 온 뒤에 그린 것만 센다.
@@ -409,6 +428,25 @@ impl ApplicationHandler<Msg> for App {
             self.request_redraw();
         }
         self.sync_tray();
+    }
+
+    /// 이벤트 루프가 끝난다 — 어느 길로 끝나든 여기를 지난다(macOS의 ⌘Q · 앱 메뉴 Quit · 로그아웃은 `run_app`
+    /// 다음 줄에 닿지 않고 프로세스가 끝난다). 막 누른 스위치의 일이 남아 있으면 일꾼이 마치기를 잠깐 기다린다.
+    fn exiting(&mut self, _el: &ActiveEventLoop) {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.pane_flags.closing.store(true, SeqCst);
+        // 보내는 쪽을 놓으면 일꾼은 줄을 비우고 끝난다.
+        self.pane_tx = None;
+        if self.pane_flags.switching.load(SeqCst) == 0 {
+            return;
+        }
+        // 기다리는 동안 멈춘 창이 보이지 않게 숨긴다.
+        if let Some(w) = &self.window {
+            w.set_visible(false);
+        }
+        if let Some(done) = self.pane_done.take() {
+            let _ = done.recv_timeout(PANE_DRAIN);
+        }
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
@@ -604,10 +642,14 @@ impl App {
         }
     }
 
-    fn reveal(&self) {
+    fn reveal(&mut self) {
         if let Some(w) = &self.window {
             w.set_visible(true);
             w.request_redraw();
+        }
+        // 숨겨서 뜬 창은 미리 읽지 않았다 — 처음 보일 때 읽어 둔다(설정 화면의 스위치가 꺼짐으로 잠깐 보이지 않게).
+        if self.pane_values.is_none() && self.pane_seq == 0 {
+            self.ask_pane(PaneJob::Read);
         }
     }
 
@@ -689,6 +731,11 @@ impl App {
     /// 설정 화면의 일꾼에게 일을 맡긴다(답은 `Msg::Pane`으로 온다).
     fn ask_pane(&mut self, job: PaneJob) {
         self.pane_seq += 1;
+        if !matches!(job, PaneJob::Read) {
+            self.pane_flags
+                .switching
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         // 일꾼이 사라졌으면(있을 수 없다 — 창과 함께 산다) 스위치는 다음에 열 때 맞춰진다.
         if let Some(tx) = &self.pane_tx {
             let _ = tx.send((self.pane_seq, job));
@@ -897,7 +944,8 @@ pub(crate) fn run(
     // 설정 파일에서 쓰지 못한 것이 있으면 첫 줄에 알린다(값이 틀렸다 · 읽지 못했다 — 기본값으로 떴다).
     let notice = conf_notice(&prefs.problems);
     let conf_noticed = notice.is_some();
-    let (pane_tx, pane_done) = pane_worker(home.clone(), el.create_proxy());
+    let pane_flags = PaneFlags::default();
+    let (pane_tx, pane_done) = pane_worker(home.clone(), el.create_proxy(), pane_flags.clone());
     let mut app = App {
         window: None,
         surface: None,
@@ -921,6 +969,8 @@ pub(crate) fn run(
         pane_fit: None,
         start_height: trial.height,
         pane_tx: Some(pane_tx),
+        pane_done: Some(pane_done),
+        pane_flags,
         pane_seq: 0,
         pane_values: None,
         await_pane: trial.settings,
@@ -951,9 +1001,6 @@ pub(crate) fn run(
     if let Some(tray) = app.tray.take() {
         tray.remove();
     }
-    // 일꾼이 맡은 일(막 누른 스위치)을 마치기를 잠깐 기다린다 — 보내는 쪽을 놓으면 줄을 비우고 끝난다.
-    app.pane_tx = None;
-    let _ = pane_done.recv_timeout(PANE_DRAIN);
     ran.map_err(|e| format!("the window system stopped: {e}"))?;
     app.error.map_or(Ok(()), Err)
 }
