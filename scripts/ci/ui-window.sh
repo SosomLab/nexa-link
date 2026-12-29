@@ -64,4 +64,9 @@ if grep -q '^settings pane cut' "$LOG"; then
   echo "the settings pane did not fit in the window"
   exit 1
 fi
+# 그 줄이 아예 없어도 통과로 보지 않는다(문구가 바뀌었거나 설정 화면이 그려지지 않았다).
+case " $* " in
+  *" --settings "*)
+    grep -q '^settings pane fits' "$LOG" || { echo "the window did not say whether the settings pane fits"; exit 1; } ;;
+esac
 exit 0

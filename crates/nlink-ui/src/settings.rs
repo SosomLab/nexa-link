@@ -216,6 +216,8 @@ impl Pane {
     pub(crate) fn on_event(&mut self, ev: &InputEvent) -> Outcome {
         let mut inv = Invalidations::default();
         self.toggle.on_event(ev, &mut inv);
+        // 누른 버튼에 포커스 테가 남지 않게(`view::Controls::input`과 같은 까닭).
+        self.toggle.set_focused(false);
         let mut redraw = false;
         let mut opened = false;
         if self.toggle.take_clicked() {
@@ -268,6 +270,7 @@ impl Pane {
         let line_h = dc.text_height() + px(6.0);
         let width = dc.text_width(self.toggle.label()) + px(24.0);
         let mut inv = Invalidations::default();
+        self.toggle.set_scale(scale);
         self.toggle.set_bounds(
             Rect::new(w - px(14.0) - width, px(5.0), width, line_h),
             &mut inv,

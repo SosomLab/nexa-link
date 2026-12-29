@@ -47,6 +47,15 @@ const USAGE: &str = "usage: nexa-link-ui [--dump] [--set <key>=<value>] [--home 
                  running, and exit (no window)
 ";
 
+/// 표준 출력에 한 줄 — 쓰지 못해도 죽지 않는다. `println!`은 받는 쪽이 파이프를 먼저 닫으면 패닉한다
+/// (형제 저장소에서 PowerShell 파이프로 겪은 것). 창 프로그램은 출력이 없는 채로도 일을 마쳐야 한다.
+macro_rules! say {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($arg)*);
+    }};
+}
+
 /// 명령줄에서 읽은 것.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Args {
@@ -542,7 +551,7 @@ fn main() -> ExitCode {
     if let Some((key, value)) = &args.set {
         return match set_pref(prefs_path(&args, &home).as_deref(), key, value) {
             Ok(path) => {
-                println!("saved {key}={value} ({})", path.display());
+                say!("saved {key}={value} ({})", path.display());
                 ExitCode::SUCCESS
             }
             Err(e) => {
@@ -559,7 +568,7 @@ fn main() -> ExitCode {
         }
         return match spawn_agent(&home) {
             Ok(what) => {
-                println!("{what}");
+                say!("{what}");
                 ExitCode::SUCCESS
             }
             Err(e) => {
@@ -577,7 +586,7 @@ fn main() -> ExitCode {
     if let Some(nth) = args.press {
         return match press(&home, nth) {
             Ok(what) => {
-                println!("{what}");
+                say!("{what}");
                 ExitCode::SUCCESS
             }
             Err(e) => {

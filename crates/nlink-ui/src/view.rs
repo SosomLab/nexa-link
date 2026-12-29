@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use nexa_ctl::controls::button::{Button, ButtonTone};
 use nexa_ctl::controls::timeout_button::TimeoutButton;
+use nexa_ctl::controls::Control;
 use nexa_ctl::draw::{DrawCtx, FontSlot};
 use nexa_ctl::event::InputEvent;
 use nexa_ctl::geom::{Point, Rect};
@@ -224,6 +225,9 @@ impl Controls {
         let mut clicked = None;
         for slot in &mut self.slots {
             slot.button.on_event(ev, &mut inv);
+            // 누른 버튼은 스스로 포커스를 쥐고 놓지 않는다 — 그대로 두면 누른 버튼마다 포커스 테가 남는다
+            // (형제 저장소의 되풀이된 결함). 이 창에는 키보드로 옮겨 다니는 포커스가 없으므로 늘 끈다.
+            slot.button.set_focused(false);
             if slot.button.take_clicked() {
                 clicked = Some(slot.action.clone());
             }
@@ -441,6 +445,8 @@ pub(crate) fn paint(
                     &text,
                     color,
                 );
+                // 자리와 배율은 한 쌍이다 — 배율을 빼면 고배율 화면에서 모서리 · 테가 1배로 그려진다.
+                button.set_scale(frame.scale);
                 button.set_bounds(
                     // 줄보다 조금 낮게 — 이어진 줄의 버튼끼리, 구역 밑줄과 맞닿지 않게.
                     Rect::new(x, y - px(1.0), button_w, line_h - px(4.0)),
@@ -448,6 +454,7 @@ pub(crate) fn paint(
                 );
                 match gauge.as_mut().filter(|_| waiting) {
                     Some(gauge) => {
+                        gauge.set_scale(frame.scale);
                         gauge.set_bounds(button.bounds(), &mut inv);
                         gauge.paint(dc, theme);
                     }
@@ -715,6 +722,21 @@ mod tests {
         assert_eq!(screen.labels(), ["Stop?", "Revoke"]);
         assert!(screen.controls.disarm());
         assert!(!screen.controls.disarm());
+    }
+
+    /// 버튼을 차례로 눌러도 포커스 테는 남지 않는다(버튼은 누르면 스스로 포커스를 쥐고 놓지 않는다 — 형제
+    /// 저장소에서 되풀이된 "포커스 테가 여럿" 결함).
+    #[test]
+    fn no_button_keeps_the_focus_ring_after_it_was_pressed() {
+        let (mut screen, _) = Screen::new(600);
+        for nth in [0, 1, 0] {
+            let (x, y) = screen.center(nth);
+            screen.click(x, y);
+            assert!(
+                screen.controls.slots.iter().all(|s| !s.button.is_focused()),
+                "after pressing button {nth}"
+            );
+        }
     }
 
     #[test]

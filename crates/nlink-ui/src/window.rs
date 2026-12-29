@@ -311,9 +311,15 @@ impl ApplicationHandler<Msg> for App {
                 }
                 self.request_redraw();
             }
-            WindowEvent::KeyboardInput { event, .. }
-                if event.state == ElementState::Pressed
-                    && event.logical_key == Key::Named(NamedKey::Escape) =>
+            // 누르고 있어 되풀이되는 키와, 창이 포커스를 얻을 때 OS가 지어내는 누름은 받지 않는다 — Esc를 누르고
+            // 있으면 설정 화면을 닫고 이어서 창까지 닫는다(형제 저장소에서 겪은 것).
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } if event.state == ElementState::Pressed
+                && !event.repeat
+                && event.logical_key == Key::Named(NamedKey::Escape) =>
             {
                 // 설정 화면이 떠 있으면 그것부터 닫고, 확인을 기다리는 버튼이 있으면 그것을 물린다 · 없으면 창을 닫는다.
                 if self.pane.close() || self.controls.disarm() {
