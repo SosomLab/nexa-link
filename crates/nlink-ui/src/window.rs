@@ -37,6 +37,98 @@ pub(crate) enum Msg {
     Done(&'static str, Result<String, String>),
     /// 트레이 아이콘에서 온 것(아이콘 누름 · 메뉴).
     Tray(nexa_tray::TrayEvent),
+    /// 설정 화면이 시킨 일의 답과, 시킬 때의 차례.
+    Pane(u64, PaneAnswer),
+}
+
+/// 설정 화면이 OS에 시키는 일. 화면 스레드에서 하지 않는다 — 로그인 항목 · 시스템 서비스 · 공용 릴레이는 모두
+/// 자식 프로세스를 돌려 읽고 쓰므로, 그동안 창이 멈춘다(형제 저장소에서 "응답 없음"으로 겪은 것). 일꾼 스레드
+/// 하나가 받은 차례대로 한다(켜고 끄는 일이 서로 앞지르지 않게).
+#[derive(Debug)]
+enum PaneJob {
+    /// 지금 값을 읽기만 한다(설정 화면을 열 때).
+    Read,
+    /// 로그인 항목을 켜거나 끈다.
+    Logins(Vec<(nlink_plat::login::Item, bool)>),
+    /// 공용 릴레이 스위치를 켜거나 끈다.
+    Relay(bool),
+}
+
+/// 일을 마친 뒤 OS에서 읽은 값 — 스위치는 된 대로 보인다(못 했으면 제자리로 돌아간다).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PaneValues {
+    /// 에이전트 · 창의 로그인 항목(에이전트 쪽 `None` = 스위치를 보이지 않는다).
+    logins: (Option<bool>, bool),
+    /// 시스템 서비스가 등록돼 있는가(`None` = 알 수 없어 그 구역을 그리지 않는다 — 틀린 상태를 보이지 않는다).
+    service: Option<bool>,
+    /// 공용 릴레이 스위치(`None` = 읽지 못해 보이지 않는다).
+    relay: Option<bool>,
+}
+
+/// 일꾼의 답: 읽은 값과, 켜고 끈 일이 있었으면 그 결과(글은 화면 스레드가 지금 언어로 만든다).
+#[derive(Debug)]
+pub(crate) struct PaneAnswer {
+    values: PaneValues,
+    logins: Vec<Result<Option<String>, String>>,
+    relay: Option<Result<String, String>>,
+}
+
+/// 답에서 설정 화면 아래에 적을 것(문제 · 알림)을 고른다. 켜고 끈 일이 없었으면 `None` — 적혀 있던 것을 둔다.
+fn pane_notes(answer: &PaneAnswer) -> Option<(Option<String>, Option<String>)> {
+    if answer.logins.is_empty() && answer.relay.is_none() {
+        return None;
+    }
+    let (mut problem, mut remark) = (None, None);
+    for done in &answer.logins {
+        match done {
+            Ok(None) => {}
+            Ok(Some(note)) => remark = Some(note.clone()),
+            Err(why) => problem = Some(tf(Text::LoginNotChanged, &[why])),
+        }
+    }
+    match &answer.relay {
+        None => {}
+        Some(Ok(note)) => remark = Some(note.clone()),
+        Some(Err(why)) => problem = Some(tf(Text::RelayNotChanged, &[why])),
+    }
+    Some((problem, remark))
+}
+
+/// 설정 화면의 일꾼 스레드를 띄운다. 보내는 쪽(창)이 사라지면 끝난다.
+fn pane_worker(
+    home: PathBuf,
+    proxy: EventLoopProxy<Msg>,
+) -> std::sync::mpsc::Sender<(u64, PaneJob)> {
+    let (tx, rx) = std::sync::mpsc::channel::<(u64, PaneJob)>();
+    std::thread::spawn(move || {
+        for (seq, job) in rx {
+            let (mut logins, mut relay) = (Vec::new(), None);
+            match job {
+                PaneJob::Read => {}
+                PaneJob::Logins(items) => {
+                    logins = items
+                        .into_iter()
+                        .map(|(item, on)| crate::set_login(item, on, &home))
+                        .collect();
+                }
+                PaneJob::Relay(on) => relay = Some(crate::set_public_relay(&home, on)),
+            }
+            let values = PaneValues {
+                logins: crate::logins(),
+                service: nlink_plat::service::state(nlink_plat::platform::OS_KIND).ok(),
+                relay: crate::relay_state(&home).map(|s| s.on),
+            };
+            let answer = PaneAnswer {
+                values,
+                logins,
+                relay,
+            };
+            if proxy.send_event(Msg::Pane(seq, answer)).is_err() {
+                return;
+            }
+        }
+    });
+    tx
 }
 
 /// 창을 닫으라고 했을 때 할 일 — 트레이 아이콘이 있으면 숨기기만 한다(아이콘으로 다시 연다 · 끝내기는 메뉴에).
@@ -134,6 +226,13 @@ struct App {
     pane_fit: Option<(i32, i32)>,
     /// 처음 창 높이(`--height` · 시험용 — 낮게 띄워 창이 스스로 커지는지 본다).
     start_height: Option<u32>,
+    /// 설정 화면의 일꾼에게 일을 보내는 곳 · 마지막으로 보낸 차례 · 마지막으로 받은 값(화면을 다시 만들 때
+    /// OS에 또 묻지 않고 이것을 올린다).
+    pane_tx: std::sync::mpsc::Sender<(u64, PaneJob)>,
+    pane_seq: u64,
+    pane_values: Option<PaneValues>,
+    /// 설정 화면을 연 채 띄운 시험(`--settings`)인가 — 그러면 일꾼의 첫 답이 온 뒤에 그린 것만 센다.
+    await_pane: bool,
     scale: f32,
     home: PathBuf,
     proxy: EventLoopProxy<Msg>,
@@ -259,6 +358,21 @@ impl ApplicationHandler<Msg> for App {
                 }
             }
             Msg::Tray(ev) => return self.on_tray(el, ev),
+            Msg::Pane(seq, answer) => {
+                // 켜고 끈 일의 결과는 늘 적는다. 값은 마지막으로 시킨 일의 답만 올린다 — 그 뒤에 사용자가 또
+                // 바꿨으면 이 답은 옛 모습이다(뒤따라오는 답이 맞춘다).
+                if let Some((problem, remark)) = pane_notes(&answer) {
+                    self.pane.set_problem(problem);
+                    self.pane.set_remark(remark);
+                }
+                if seq == self.pane_seq {
+                    self.pane_values = Some(answer.values);
+                    self.fill_pane();
+                    self.await_pane = false;
+                }
+                self.request_redraw();
+                return;
+            }
             Msg::Done(label, result) => {
                 self.notice = Some(notice(label, result));
                 self.conf_noticed = false;
@@ -385,7 +499,8 @@ impl ApplicationHandler<Msg> for App {
                 // 평소에는 한 장을 못 그려도 다음 장을 기다린다(창을 줄여 넓이가 0인 때 등).
                 Err(_) => {}
                 Ok(()) => {
-                    if let (Some(left @ 1..), true) = (&mut self.frames_left, self.loaded) {
+                    let ready = self.loaded && !self.await_pane;
+                    if let (Some(left @ 1..), true) = (&mut self.frames_left, ready) {
                         *left -= 1;
                         if *left == 0 {
                             // 시험 스크립트가 이 줄을 보고 화면을 찍는다. 띄워 두는 동안에도 이벤트 루프는 돈다
@@ -519,9 +634,10 @@ impl App {
     fn input(&mut self, ev: &InputEvent) {
         let did = self.pane.on_event(ev);
         if did.opened {
-            // 열 때마다 OS에 다시 묻는다(밖에서 켜고 껐을 수 있다 — 평소에는 묻지 않는다).
-            self.show_logins();
-            self.show_relay();
+            // 열 때마다 OS에 다시 묻는다(밖에서 켜고 껐을 수 있다 — 평소에는 묻지 않는다). 답이 오기 전에는
+            // 지난번에 받은 값을 보인다.
+            self.fill_pane();
+            self.ask_pane(PaneJob::Read);
         }
         if did.redraw {
             // 설정 화면을 여닫으면 확인을 기다리던 버튼은 물린다.
@@ -536,30 +652,13 @@ impl App {
         if !did.changes.is_empty() {
             self.apply(&did.changes);
         }
+        // 켜고 끄는 일은 일꾼이 한다 — 답이 오면 된 대로 다시 보인다(못 했으면 스위치가 제자리로 돌아간다).
         if !did.logins.is_empty() {
-            let (mut problem, mut remark) = (None, None);
-            for (item, on) in did.logins {
-                match crate::set_login(item, on, &self.home) {
-                    Ok(None) => {}
-                    Ok(Some(note)) => remark = Some(note),
-                    Err(why) => problem = Some(tf(Text::LoginNotChanged, &[&why])),
-                }
-            }
-            // 된 대로 다시 보인다(못 했으면 스위치가 제자리로 돌아간다).
-            self.show_logins();
-            self.pane.set_problem(problem);
-            self.pane.set_remark(remark);
+            self.ask_pane(PaneJob::Logins(did.logins));
             self.request_redraw();
         }
         if let Some(on) = did.relay {
-            let (problem, remark) = match crate::set_public_relay(&self.home, on) {
-                Ok(note) => (None, Some(note)),
-                Err(why) => (Some(tf(Text::RelayNotChanged, &[&why])), None),
-            };
-            // 된 대로 다시 보인다(못 했으면 스위치가 제자리로 돌아간다).
-            self.show_relay();
-            self.pane.set_problem(problem);
-            self.pane.set_remark(remark);
+            self.ask_pane(PaneJob::Relay(on));
             self.request_redraw();
         }
         if self.pane.is_open() {
@@ -575,20 +674,21 @@ impl App {
         }
     }
 
-    /// 로그인 항목의 지금 상태를 설정 화면의 스위치에 올린다.
-    fn show_logins(&mut self) {
-        let (agent, window) = crate::logins();
-        self.pane.set_logins(agent, window);
-        // 시스템 서비스가 등록돼 있는지도 함께 본다(권한 없이 읽는다 · OS 명령 하나).
-        // 알 수 없으면(Windows의 일반 사용자) 그 구역을 그리지 않는다 — 틀린 상태를 보이지 않는다.
-        self.pane
-            .set_service(nlink_plat::service::state(nlink_plat::platform::OS_KIND).ok());
+    /// 설정 화면의 일꾼에게 일을 맡긴다(답은 `Msg::Pane`으로 온다).
+    fn ask_pane(&mut self, job: PaneJob) {
+        self.pane_seq += 1;
+        // 일꾼이 사라졌으면(있을 수 없다 — 창과 함께 산다) 스위치는 다음에 열 때 맞춰진다.
+        let _ = self.pane_tx.send((self.pane_seq, job));
     }
 
-    /// 공용 릴레이 스위치의 지금 값을 설정 화면에 올린다(`nexa-link config`를 한 번 돌린다).
-    fn show_relay(&mut self) {
-        self.pane
-            .set_relay(crate::relay_state(&self.home).map(|s| s.on));
+    /// 마지막으로 받은 값을 설정 화면에 올린다(로그인 항목 · 시스템 서비스 · 공용 릴레이). 받은 적이 없으면
+    /// 그대로 둔다 — 그 구역들은 답이 올 때까지 보이지 않는다.
+    fn fill_pane(&mut self) {
+        if let Some(values) = self.pane_values {
+            self.pane.set_logins(values.logins.0, values.logins.1);
+            self.pane.set_service(values.service);
+            self.pane.set_relay(values.relay);
+        }
     }
 
     /// 설정 화면에서 고른 것을 반영하고 저장한다.
@@ -637,8 +737,8 @@ impl App {
         // 글이 바뀌었을 수 있다 — 버튼과 설정 화면을 새 언어로 다시 만든다.
         self.controls = view::Controls::with_confirm_ms(self.prefs.confirm_ms);
         self.pane = Pane::new(&self.prefs, self.pane.is_open());
-        self.show_logins();
-        self.show_relay();
+        // OS에 다시 묻지 않는다(테마 · 언어를 고를 때마다 자식 프로세스 셋을 기다리던 것) — 받은 값을 올린다.
+        self.fill_pane();
         // 언어를 바꾼 뒤의 글로 적는다. 다음 저장이 되면 사라진다(새 Pane에는 없다).
         self.pane
             .set_problem(problem.map(|why| tf(Text::SettingsNotSaved, &[&why])));
@@ -805,6 +905,10 @@ pub(crate) fn run(
         pane_asked: 0,
         pane_fit: None,
         start_height: trial.height,
+        pane_tx: pane_worker(home.clone(), el.create_proxy()),
+        pane_seq: 0,
+        pane_values: None,
+        await_pane: trial.settings,
         prefs,
         prefs_at,
         cursor: (0, 0),
@@ -820,11 +924,9 @@ pub(crate) fn run(
         tray: None,
         tray_shown: None,
     };
-    if trial.settings {
-        // 버튼으로 열 때와 같은 것을 올린다(로그인 항목 · 시스템 서비스 · 공용 릴레이 스위치).
-        app.show_logins();
-        app.show_relay();
-    }
+    // 뜰 때 한 번 미리 읽어 둔다(뒤에서) — 설정 화면을 처음 열 때 스위치가 기본값으로 잠깐 보이지 않게.
+    // 열 때마다 다시 묻는다(`input`).
+    app.ask_pane(PaneJob::Read);
     refresher(home, el.create_proxy(), epoch);
     let ran = el.run_app(&mut app);
     // 끝내기 전에 아이콘을 지운다(안 지우면 Windows 알림 영역에 죽은 아이콘이 남는다).
@@ -838,6 +940,39 @@ pub(crate) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 설정 화면의 답: 읽기만 한 답은 적혀 있던 글을 건드리지 않고, 켜고 끈 답은 결과를 적는다(실패가 이긴다).
+    #[test]
+    fn a_pane_answer_writes_notes_only_when_something_was_switched() {
+        let answer = |logins, relay| PaneAnswer {
+            values: PaneValues::default(),
+            logins,
+            relay,
+        };
+        assert_eq!(pane_notes(&answer(Vec::new(), None)), None);
+        assert_eq!(
+            pane_notes(&answer(vec![Ok(None)], None)),
+            Some((None, None))
+        );
+        assert_eq!(
+            pane_notes(&answer(vec![Ok(Some("note".to_owned()))], None)),
+            Some((None, Some("note".to_owned())))
+        );
+        let (problem, remark) = pane_notes(&answer(
+            vec![Ok(Some("n".to_owned())), Err("why".to_owned())],
+            None,
+        ))
+        .expect("notes");
+        assert!(problem.expect("problem").contains("why"));
+        assert_eq!(remark, Some("n".to_owned()));
+        let (problem, _) =
+            pane_notes(&answer(Vec::new(), Some(Err("no".to_owned())))).expect("notes");
+        assert!(problem.expect("problem").contains("no"));
+        assert_eq!(
+            pane_notes(&answer(Vec::new(), Some(Ok("restart".to_owned())))),
+            Some((None, Some("restart".to_owned())))
+        );
+    }
 
     #[test]
     fn the_settings_file_notice_names_the_first_problem_and_counts_the_rest() {
