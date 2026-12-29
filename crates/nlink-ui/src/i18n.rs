@@ -194,7 +194,7 @@ catalog! {
     RelaySaved => "Saved.", "저장했습니다.";
     RelayNow => "The running agent uses: {}", "지금 떠 있는 에이전트가 쓰는 것: {}";
     RelayNowNone => "The running agent uses no relay.", "지금 떠 있는 에이전트는 릴레이를 쓰지 않습니다.";
-    RelayToken => "A relay that asks for a token: set net.relay_token in settings.conf by hand (it is not shown or set here).", "토큰이 필요한 릴레이: settings.conf의 net.relay_token에 직접 적습니다(여기서는 보이지도 바꾸지도 않습니다).";
+    RelayToken => "A relay that asks for a token: set net.relay_token in settings.conf by hand (it is not shown or set here). Changing the address removes the token of the old one.", "토큰이 필요한 릴레이: settings.conf의 net.relay_token에 직접 적습니다(여기서는 보이지도 바꾸지도 않습니다). 주소를 바꾸면 옛 주소의 토큰은 지워집니다.";
     DefaultIs => "Default: {}", "기본값: {}";
     Reset => "Reset", "초기화";
     NumberRange => "Enter a number from {} to {}", "{}부터 {}까지의 숫자를 넣으세요";

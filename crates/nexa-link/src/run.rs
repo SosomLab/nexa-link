@@ -239,6 +239,10 @@ pub(crate) fn config_set(home_dir: &Path, key: &str, value: &str) -> Result<(), 
     }
     home::save_settings_text(home_dir, &changed).map_err(|e| format!("{}: {e}", path.display()))?;
     println!("saved {key}={} ({})", value.trim(), path.display());
+    // 주소가 바뀌어 옛 릴레이의 토큰을 지웠다 — 조용히 넘기지 않는다.
+    if nlink_agent::settings::drops_relay_token(&text, &changed) {
+        println!("note: net.relay_token was removed: it belonged to the relay address you replaced (if the new relay needs a token, put it in the settings file with an editor)");
+    }
     // 켰는데 쓰이지 않는 경우를 조용히 넘기지 않는다(직접 정한 릴레이가 그 자리를 대신한다).
     if Settings::from_text(&changed).is_ok_and(|(s, _)| s.public_relay && !s.relay.is_empty()) {
         println!("note: net.public_relay=on has no effect: net.relay names your own relays");

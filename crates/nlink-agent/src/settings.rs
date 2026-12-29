@@ -782,6 +782,10 @@ impl Settings {
 /// 다른 줄(주석 · 빈 줄 · 다른 키 · 모르는 키)은 그대로 둔다. 그 키의 줄이 있으면 첫 줄을 바꾸고 나머지는
 /// 지우며(뒤의 줄이 이기므로 남기면 바꾼 값이 듣지 않는다), 없으면 끝에 더한다.
 ///
+/// **릴레이 주소(`net.relay`)가 바뀌면 접근 토큰(`net.relay_token`)의 줄을 지운다** — 토큰은 바뀌기 전 주소의
+/// 릴레이에 내던 것이고, 남겨 두면 새 주소의 서버로 간다(DR-21 · 사용자 확정 2026-12-30). 전에 주소가 없었으면
+/// (토큰을 먼저 적고 주소를 나중에 넣는 차례) 지우지 않는다. 지웠는지는 [`drops_relay_token`]으로 안다.
+///
 /// 거절하는 것(까닭은 영어): 모르는 키 · 받지 않는 값 · 줄을 넘기는 글자 · **비밀 값**(`net.relay_token` —
 /// 명령줄은 프로세스 목록에 보인다. 파일을 직접 고친다) · 고친 글이 설정으로 읽히지 않는 경우(다른 줄이 틀렸다).
 pub fn set_in_text(text: &str, key: &str, value: &str) -> Result<String, String> {
@@ -828,8 +832,31 @@ pub fn set_in_text(text: &str, key: &str, value: &str) -> Result<String, String>
         }
         out.push_str(&format!("{key}={value}{eol}"));
     }
-    Settings::from_text(&out).map_err(|e| e.to_string())?;
+    let (after, _) = Settings::from_text(&out).map_err(|e| e.to_string())?;
+    if key == KEY_NET_RELAY && after.relay_token.get().is_some() {
+        let before = Settings::from_text(text).map(|(s, _)| s.relay);
+        if before.is_ok_and(|was| !was.is_empty() && was != after.relay) {
+            out = out
+                .split_inclusive('\n')
+                .filter(|raw| !names_key(raw, KEY_NET_RELAY_TOKEN))
+                .collect();
+        }
+    }
     Ok(out)
+}
+
+/// 그 줄이 `key`의 줄인가(주석 줄은 아니다).
+fn names_key(raw: &str, key: &str) -> bool {
+    let line = raw.trim();
+    !line.starts_with('#') && line.split_once('=').map_or(line, |(k, _)| k.trim()) == key
+}
+
+/// `set_in_text`가 접근 토큰을 지웠는가 — 고치기 전 글에는 토큰이 있고 고친 글에는 없다(알릴 때 쓴다).
+#[must_use]
+pub fn drops_relay_token(before: &str, after: &str) -> bool {
+    let has =
+        |text: &str| Settings::from_text(text).is_ok_and(|(s, _)| s.relay_token.get().is_some());
+    has(before) && !has(after)
 }
 
 /// 오류 글에 찍을 키 부분 — 설정 키에 쓰는 글자(영문 소문자 · 숫자 · `.` · `_`)가 이어지는 데까지만.
@@ -1119,6 +1146,35 @@ mod tests {
         assert_eq!(key_part("net.bind"), "net.bind");
         assert_eq!(key_part("Net"), "");
         assert_eq!(key_part(&"a".repeat(99)).len(), 40);
+    }
+
+    #[test]
+    fn changing_the_relay_address_drops_the_token_of_the_old_one() {
+        let old = "# mine\nnet.relay=https://a.relay.example\nnet.relay_token=tok-A\nacl.silent_deny=on\n";
+        // 다른 주소로 · 비우기: 토큰 줄만 사라지고 다른 줄은 그대로다.
+        let moved = set_in_text(old, KEY_NET_RELAY, "https://b.relay.example").expect("moved");
+        assert_eq!(
+            moved,
+            "# mine\nnet.relay=https://b.relay.example\nacl.silent_deny=on\n"
+        );
+        assert!(drops_relay_token(old, &moved));
+        let emptied = set_in_text(old, KEY_NET_RELAY, "").expect("emptied");
+        assert!(!emptied.contains("tok-A") && drops_relay_token(old, &emptied));
+        // 같은 주소를 다시 적으면 그대로다.
+        let same = set_in_text(old, KEY_NET_RELAY, "https://a.relay.example").expect("same");
+        assert_eq!(same, old);
+        assert!(!drops_relay_token(old, &same));
+        // 다른 키를 바꿀 때도 그대로다.
+        let other = set_in_text(old, KEY_NET_PUBLIC_RELAY, "on").expect("other");
+        assert!(other.contains("net.relay_token=tok-A"));
+        // 주소가 없던 자리에 처음 넣을 때는 지우지 않는다(토큰을 먼저 적어 둔 차례).
+        let first = set_in_text(
+            "net.relay_token=tok-A\n",
+            KEY_NET_RELAY,
+            "https://a.relay.example",
+        )
+        .expect("first");
+        assert!(first.contains("net.relay_token=tok-A"));
     }
 
     #[test]
