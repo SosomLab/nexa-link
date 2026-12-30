@@ -1571,16 +1571,21 @@ impl App {
         });
         let (text, ok) = match read {
             Ok((found, text)) => {
-                // 읽힌 글이 다음 기준이다(읽지 못한 글은 기준이 되지 않는다 — 고쳐 저장하면 그때 견준다).
-                watch.base = text;
                 let unsaved = if found.changed.is_empty() {
                     None
                 } else {
                     self.apply(&found.changed)
                 };
                 match unsaved {
+                    // 저장하지 못했으면 기준을 옮기지 않는다 — 편집기에서 그대로 다시 저장하면 다시 들인다.
                     Some(why) => (tf(Text::SettingsNotSaved, &[&why]), false),
-                    None => (import_report(Text::JsonReloaded, &file, &found), true),
+                    None => {
+                        // 읽혀서 들어간 글이 다음 기준이다(읽지 못한 글도 기준이 되지 않는다).
+                        if let Some(watch) = self.json_watch.as_mut() {
+                            watch.base = text;
+                        }
+                        (import_report(Text::JsonReloaded, &file, &found), true)
+                    }
                 }
             }
             Err(why) => (why, false),

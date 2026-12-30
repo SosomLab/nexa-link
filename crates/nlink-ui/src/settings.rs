@@ -43,7 +43,6 @@ const NAV_MAX: f32 = 600.0;
 const RIGHT_MIN: f32 = 320.0;
 /// 창 가장자리 · 구역 사이의 여백(논리 px).
 const PAD: f32 = 12.0;
-/// 아래 막대(형제 nexa-dir3와 같은 치수): 높이 · 버튼 하나의 폭 · 버튼 사이.
 /// 아래 막대의 버튼 차례(`SettingsBar`에 준 글의 차례).
 const BTN_EXPORT: usize = 0;
 const BTN_IMPORT: usize = 1;
