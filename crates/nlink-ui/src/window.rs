@@ -24,7 +24,7 @@ use winit::window::{Window, WindowId};
 use crate::i18n::{tf, Msg as Text};
 use crate::model::{Action, Agent, Model, Row, Tone};
 use crate::prefs::ThemeMode;
-use crate::settings::{Os, Outcome, RelayPick, SettingsView, Sys};
+use crate::settings::{Os, Outcome, Port, RelayPick, SettingsView, Sys};
 use crate::view;
 
 /// 상태를 다시 묻는 간격. 창이 떠 있는 동안에만 돈다.
@@ -287,6 +287,9 @@ struct App {
     set_cursor: (i32, i32),
     /// 설정 창의 커서가 지금 좌우 화살표인가(경계 위 · 끄는 중).
     set_resizing: bool,
+    /// 설정 창 자리에 띄운 파일 선택기와 그것으로 할 일(내보내기 · 가져오기) — 떠 있는 동안 설정 창의 입력과
+    /// 그림은 선택기의 것이다(형제 nexa-clip의 설정 창과 같은 방식 · 창을 따로 만들지 않는다).
+    picker: Option<(Box<nexa_dlg::FilePicker>, Port)>,
     mods: winit::keyboard::ModifiersState,
     /// Dock에 보이게 해 둔 상태(macOS · `None` = 아직 정하지 않았다).
     dock_shown: Option<bool>,
@@ -536,12 +539,22 @@ impl ApplicationHandler<Msg> for App {
         if set_open && self.settings.tick(now) {
             self.redraw_settings();
         }
+        // 파일 선택기: 폴더를 읽는 동안 · 움직이는 동안 시각을 받는다.
+        let mut picking = false;
+        if let Some((picker, _)) = &mut self.picker {
+            let moved = picker.tick(view::clock_ms(now));
+            picking = picker.animating();
+            if moved {
+                self.redraw_settings();
+            }
+        }
         if std::mem::take(&mut self.want_settings) {
             self.open_settings(el);
         }
         let busy = self.controls.waiting()
             || self.settings_btn.is_animating()
-            || (set_open && self.settings.animating(now));
+            || (set_open && self.settings.animating(now))
+            || picking;
         // 포커스를 잃고 잠깐 기다린 뒤 "포커스 없음" 투명도로 넘어간다.
         if self.alpha.tick(now) {
             self.apply_alpha();
@@ -1201,6 +1214,7 @@ impl App {
     }
 
     fn close_settings(&mut self) {
+        self.picker = None;
         self.settings.dismiss();
         self.set_win = None;
         // 닫힌 창은 포커스를 잃었다고 알리지 않을 수 있다.
@@ -1250,6 +1264,10 @@ impl App {
                 let out = self.settings.window_blurred();
                 self.on_settings(out);
             }
+        }
+        // 파일 선택기가 떠 있으면 입력과 그림은 그것의 것이다(창 닫기만 그대로).
+        if self.picker.is_some() && !matches!(event, WindowEvent::CloseRequested) {
+            return self.picker_event(el, event);
         }
         match event {
             WindowEvent::CloseRequested => self.close_settings(),
@@ -1471,6 +1489,9 @@ impl App {
         if let Some(pick) = out.relay {
             self.ask_pane(PaneJob::Relay(pick));
         }
+        if let Some(port) = out.port {
+            self.open_picker(port);
+        }
         if let Some(key) = out.copy {
             // 클립보드에 실제로 올라간 뒤에만 체크와 알림을 보인다.
             match nlink_plat::clipboard::set_text(key) {
@@ -1479,6 +1500,262 @@ impl App {
             }
             self.redraw_settings();
         }
+    }
+
+    /// 설정을 내보낼 자리 · 가져올 파일을 고르는 선택기를 설정 창 자리에 띄운다.
+    fn open_picker(&mut self, port: Port) {
+        self.picker = Some((
+            Box::new(crate::picker::settings_file(port == Port::Export, None)),
+            port,
+        ));
+        // 경계 위에서 바꿔 둔 커서를 되돌린다(선택기는 경계를 모른다).
+        if std::mem::take(&mut self.set_resizing) {
+            if let Some(set) = &self.set_win {
+                set.window.set_cursor(winit::window::CursorIcon::Default);
+            }
+        }
+        self.redraw_settings();
+    }
+
+    /// 파일 선택기가 떠 있는 동안 설정 창에 온 이벤트.
+    fn picker_event(&mut self, el: &ActiveEventLoop, event: WindowEvent) {
+        let now_ms = view::clock_ms(Instant::now());
+        let ev = match event {
+            WindowEvent::ModifiersChanged(mods) => {
+                self.mods = mods.state();
+                return;
+            }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } if event.state == ElementState::Pressed => return self.picker_key(&event),
+            WindowEvent::Ime(winit::event::Ime::Preedit(text, _)) => {
+                let mut inv = Invalidations::default();
+                if let Some(target) = self.picker.as_mut().and_then(|p| p.0.focused_textbox()) {
+                    target.set_preedit(&text, &mut inv);
+                }
+                return self.redraw_settings();
+            }
+            WindowEvent::Ime(winit::event::Ime::Commit(text)) => {
+                let mut inv = Invalidations::default();
+                if let Some(target) = self.picker.as_mut().and_then(|p| p.0.focused_textbox()) {
+                    target.set_preedit("", &mut inv);
+                }
+                for c in text.chars() {
+                    self.picker_feed(&InputEvent::Char { c, now_ms });
+                }
+                return;
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    self.set_cursor = (position.x as i32, position.y as i32);
+                }
+                let (x, y) = self.set_cursor;
+                InputEvent::MouseMove { x, y }
+            }
+            WindowEvent::CursorLeft { .. } => InputEvent::MouseMove { x: -1, y: -1 },
+            WindowEvent::MouseInput { state, button, .. } => {
+                let (x, y) = self.set_cursor;
+                match (button, state) {
+                    (MouseButton::Left, ElementState::Pressed) => InputEvent::MouseDown {
+                        x,
+                        y,
+                        shift: self.mods.shift_key(),
+                        primary: if cfg!(target_os = "macos") {
+                            self.mods.super_key()
+                        } else {
+                            self.mods.control_key()
+                        },
+                    },
+                    (MouseButton::Left, ElementState::Released) => InputEvent::MouseUp { x, y },
+                    (MouseButton::Right, ElementState::Pressed) => InputEvent::RightDown { x, y },
+                    _ => return,
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                // 선택기는 휠의 원래 값을 받는다(한 칸 = 120 · 터치패드의 픽셀은 네 배 — 형제 nexa-clip과 같은 셈).
+                #[allow(clippy::cast_possible_truncation)]
+                let raw = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => {
+                        (f64::from(y) * f64::from(nexa_ctl::event::WHEEL_DELTA)) as i32
+                    }
+                    MouseScrollDelta::PixelDelta(p) => (p.y * 4.0) as i32,
+                };
+                if raw == 0 {
+                    return;
+                }
+                InputEvent::Wheel { delta: raw }
+            }
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                return self.redraw_settings();
+            }
+            WindowEvent::RedrawRequested => {
+                return match self.paint_settings() {
+                    Err(why) if self.trial_settings => self.fail(el, why),
+                    _ => {}
+                };
+            }
+            _ => return,
+        };
+        self.picker_feed(&ev);
+    }
+
+    /// 선택기에 입력 하나를 넘기고, 그것이 낸 답(고름 · 취소 · 복사)을 한다.
+    fn picker_feed(&mut self, ev: &InputEvent) {
+        let Some((picker, _)) = &mut self.picker else {
+            return;
+        };
+        let mut inv = Invalidations::default();
+        picker.on_event(ev, &mut inv);
+        let action = picker.take_action();
+        self.redraw_settings();
+        self.picker_action(action);
+    }
+
+    /// 선택기의 키 — 글자 · 편집 키 · Esc(선택기가 스스로 물리거나 취소한다)와 ⌘ / Ctrl 단축키.
+    fn picker_key(&mut self, event: &winit::event::KeyEvent) {
+        let primary = if cfg!(target_os = "macos") {
+            self.mods.super_key()
+        } else {
+            self.mods.control_key()
+        };
+        let shift = self.mods.shift_key();
+        let now_ms = view::clock_ms(Instant::now());
+        if primary {
+            if let Some(letter) = shortcut_letter(&event.logical_key, event.physical_key) {
+                return self.picker_shortcut(letter, shift);
+            }
+        }
+        match &event.logical_key {
+            // Esc는 열린 것(목록 · 경로 입력 · 메뉴)부터 물리고, 물릴 것이 없으면 취소다.
+            Key::Named(NamedKey::Escape) if !event.repeat => {
+                if let Some((picker, _)) = &mut self.picker {
+                    if crate::picker::escape(picker) {
+                        self.picker = None;
+                    }
+                }
+                self.redraw_settings();
+            }
+            Key::Named(named) => match text_key(*named) {
+                Some(TextKey::Key(key)) => self.picker_feed(&InputEvent::Key {
+                    key,
+                    shift,
+                    primary,
+                }),
+                Some(TextKey::Char(c)) => self.picker_feed(&InputEvent::Char { c, now_ms }),
+                None => {}
+            },
+            // 단축키가 아닌 ⌘/Ctrl 조합은 글 상자에 글자로 넣지 않는다.
+            Key::Character(_) if primary => {}
+            Key::Character(text) if !self.mods.alt_key() || cfg!(target_os = "macos") => {
+                for c in text.chars() {
+                    self.picker_feed(&InputEvent::Char { c, now_ms });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 선택기에서 ⌘ / Ctrl과 함께 누른 글자 — 글 상자의 복사 · 잘라내기 · 붙여넣기 · 모두 고르기 · 되돌리기와 W(취소).
+    fn picker_shortcut(&mut self, letter: char, shift: bool) {
+        let mut inv = Invalidations::default();
+        let Some((picker, _)) = &mut self.picker else {
+            return;
+        };
+        match letter {
+            'w' => self.picker = None,
+            'c' => {
+                if let Some(text) = picker
+                    .focused_textbox_ref()
+                    .and_then(nexa_ctl::controls::textbox::TextBox::copy_selection)
+                {
+                    let _ = nlink_plat::clipboard::set_text(&text);
+                }
+                return;
+            }
+            'x' => {
+                // 먼저 클립보드에 올리고, 올라갔을 때만 잘라 낸다.
+                let Some(target) = picker.focused_textbox() else {
+                    return;
+                };
+                let Some(text) = target.copy_selection() else {
+                    return;
+                };
+                if nlink_plat::clipboard::set_text(&text).is_err() {
+                    return;
+                }
+                let _ = target.cut_selection(&mut inv);
+            }
+            'v' => {
+                // 사용자가 붙여넣기를 눌렀을 때만 클립보드를 읽는다.
+                let Ok(text) = nlink_plat::clipboard::get_text() else {
+                    return;
+                };
+                if let Some(target) = picker.focused_textbox() {
+                    target.paste(&text, &mut inv);
+                }
+            }
+            'a' => return self.picker_feed(&InputEvent::SelectAll),
+            'z' if shift => return self.picker_feed(&InputEvent::Redo),
+            'z' => return self.picker_feed(&InputEvent::Undo),
+            _ => return,
+        }
+        self.redraw_settings();
+    }
+
+    fn picker_action(&mut self, action: nexa_dlg::PickerAction) {
+        use nexa_dlg::PickerAction as A;
+        let file = match action {
+            A::None => return,
+            A::Cancel => {
+                self.picker = None;
+                return self.redraw_settings();
+            }
+            A::CopyText(text) => {
+                // ASCII가 아닌 글은 올리지 못한다(`nlink-plat`의 한계) — 조용히 넘어간다.
+                let _ = nlink_plat::clipboard::set_text(&text);
+                return;
+            }
+            A::Confirm(file) => file,
+            // 하나만 고르게 띄운다 — 여럿이 와도 첫 파일만 쓴다.
+            A::ConfirmMany(files) => match files.into_iter().next() {
+                Some(file) => file,
+                None => return,
+            },
+        };
+        if let Some((_, port)) = self.picker.take() {
+            self.port_settings(port, &file);
+        }
+    }
+
+    /// 고른 파일로 설정을 내보내거나, 그 파일의 설정을 들인다 — 결과는 설정 창의 맨 아래 줄에.
+    /// 들일 때는 명령줄(`--import`)과 같은 길을 간다: 아는 키의 받을 수 있는 값만, 바뀌는 것만 저장한다.
+    fn port_settings(&mut self, port: Port, file: &std::path::Path) {
+        let (text, ok) = match port {
+            Port::Export => match crate::portable::write_json(&self.prefs, file) {
+                Ok(count) => (tf(Text::Exported, &[&count, &file.display()]), true),
+                Err(why) => (why, false),
+            },
+            Port::Import => {
+                let read = crate::portable::read_file(file).and_then(|text| {
+                    crate::portable::read_json(&self.prefs, &text)
+                        .map_err(|e| format!("{}: {e}", file.display()))
+                });
+                match read {
+                    Ok(found) => {
+                        if !found.changed.is_empty() {
+                            self.apply(&found.changed);
+                        }
+                        (import_report(file, &found), true)
+                    }
+                    Err(why) => (why, false),
+                }
+            }
+        };
+        self.settings.set_status(text, ok);
+        self.redraw_settings();
     }
 
     /// 설정 창에 한 장을 그려 올린다.
@@ -1506,12 +1783,39 @@ impl App {
                 i32::try_from(size.width).unwrap_or(i32::MAX),
                 i32::try_from(size.height).unwrap_or(i32::MAX),
             );
-            self.settings
-                .paint(&mut dc, &self.theme, area, scale, Instant::now());
+            if let Some((picker, _)) = &mut self.picker {
+                let full = nexa_ctl::geom::Rect::new(0, 0, area.0, area.1);
+                let mut inv = Invalidations::default();
+                nexa_ctl::draw::DrawCtx::fill_rect(&mut dc, full, self.theme.window_bg);
+                picker.set_scale(scale);
+                picker.set_bounds(full, &mut inv);
+                picker.paint(&mut dc, &self.theme);
+            } else {
+                self.settings
+                    .paint(&mut dc, &self.theme, area, scale, Instant::now());
+            }
         }
         buf.present()
             .map_err(|e| format!("cannot show the drawn frame: {e}"))
     }
+}
+
+/// 가져온 결과를 알리는 한 줄 — 파일 · 바뀐 수 · 건너뛴 수와 건너뛴 키들(모르는 키 · 받지 못하는 값).
+fn import_report(file: &std::path::Path, found: &crate::portable::Import) -> String {
+    let mut text = tf(
+        Text::Imported,
+        &[&file.display(), &found.changed.len(), &found.skipped()],
+    );
+    if found.skipped() > 0 {
+        let keys: Vec<&str> = found
+            .unknown
+            .iter()
+            .map(String::as_str)
+            .chain(found.invalid.iter().map(|(key, _)| key.as_str()))
+            .collect();
+        text.push_str(&tf(Text::ImportedSkipped, &[&keys.join(", ")]));
+    }
+    text
 }
 
 /// 설정 창의 제목(지금 언어로).
@@ -1674,6 +1978,7 @@ pub(crate) fn run(
         trial_settings: trial.settings,
         set_cursor: (0, 0),
         set_resizing: false,
+        picker: None,
         mods: winit::keyboard::ModifiersState::empty(),
         dock_shown: None,
         set_win: None,
@@ -1882,6 +2187,26 @@ mod tests {
         assert_eq!(text_key(NamedKey::Space), Some(TextKey::Char(' ')));
         assert_eq!(text_key(NamedKey::F5), None);
         assert_eq!(text_key(NamedKey::Shift), None);
+    }
+
+    #[test]
+    fn the_import_report_counts_what_changed_and_names_what_was_skipped() {
+        let prefs = crate::prefs::Prefs::default();
+        let file = std::path::Path::new("in.json");
+        let found = crate::portable::read_json(&prefs, r#"{"ui":{"theme":"dark"}}"#).expect("read");
+        assert_eq!(
+            import_report(file, &found),
+            "Imported in.json: 1 changed, 0 skipped"
+        );
+        let found = crate::portable::read_json(
+            &prefs,
+            r#"{"ui":{"theme":"dark","nope":1,"confirm_ms":3}}"#,
+        )
+        .expect("read");
+        assert_eq!(
+            import_report(file, &found),
+            "Imported in.json: 1 changed, 2 skipped (skipped: ui.nope, ui.confirm_ms)"
+        );
     }
 
     #[test]

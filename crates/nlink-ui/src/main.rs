@@ -15,6 +15,7 @@
 mod alpha;
 mod i18n;
 mod model;
+mod picker;
 mod portable;
 mod prefs;
 mod registry;

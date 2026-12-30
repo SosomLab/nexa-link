@@ -161,14 +161,17 @@ fn flatten(prefix: &str, value: Json, out: &mut Vec<(String, Json)>) {
 
 /// 설정 파일(`ui.conf`)의 지금 값을 `file`로 내보낸다. 적은 항목의 수를 돌려준다.
 pub(crate) fn export_to(prefs_path: &Path, file: &Path) -> Result<usize, String> {
-    let prefs = Prefs::load(prefs_path);
-    std::fs::write(file, to_json(&prefs)).map_err(|e| format!("{}: {e}", file.display()))?;
+    write_json(&Prefs::load(prefs_path), file)
+}
+
+/// 그 설정을 `file`에 적는다 — 적은 항목 수를 돌려준다(창은 지금 쥐고 있는 설정을 그대로 적는다).
+pub(crate) fn write_json(prefs: &Prefs, file: &Path) -> Result<usize, String> {
+    std::fs::write(file, to_json(prefs)).map_err(|e| format!("{}: {e}", file.display()))?;
     Ok(exported_count())
 }
 
-/// `file`의 설정을 `ui.conf`에 들인다 — 바뀌는 키만 고쳐 저장한다(다른 줄 · 모르는 키는 그대로).
-/// 저장한 설정과 무엇을 바꾸고 건너뛰었는지를 돌려준다.
-pub(crate) fn import_from(prefs_path: &Path, file: &Path) -> Result<(Prefs, Import), String> {
+/// 설정 파일의 글을 읽는다(설정 파일이라기에는 너무 큰 것은 읽지 않는다).
+pub(crate) fn read_file(file: &Path) -> Result<String, String> {
     let named = |e: std::io::Error| format!("{}: {e}", file.display());
     let size = std::fs::metadata(file).map_err(named)?.len();
     if size > MAX_BYTES {
@@ -177,7 +180,13 @@ pub(crate) fn import_from(prefs_path: &Path, file: &Path) -> Result<(Prefs, Impo
             file.display()
         ));
     }
-    let text = std::fs::read_to_string(file).map_err(named)?;
+    std::fs::read_to_string(file).map_err(named)
+}
+
+/// `file`의 설정을 `ui.conf`에 들인다 — 바뀌는 키만 고쳐 저장한다(다른 줄 · 모르는 키는 그대로).
+/// 저장한 설정과 무엇을 바꾸고 건너뛰었는지를 돌려준다.
+pub(crate) fn import_from(prefs_path: &Path, file: &Path) -> Result<(Prefs, Import), String> {
+    let text = read_file(file)?;
     let found = read_json(&Prefs::load(prefs_path), &text)
         .map_err(|e| format!("{}: {e}", file.display()))?;
     let pairs: Vec<(&str, &str)> = found

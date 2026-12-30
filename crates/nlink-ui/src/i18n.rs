@@ -244,6 +244,62 @@ catalog! {
     TrayUdpHeld => "a UDP session is held", "UDP 세션이 막혀 있습니다";
     TrayOpen => "Open window", "창 열기";
     TrayQuit => "Quit this window (the agent keeps running)", "이 창 끝내기(에이전트는 계속 실행됩니다)";
+    // 설정을 파일로 내보내고 가져온다(설정 창의 왼쪽 아래).
+    ChangedOnly => "Changed only", "바뀐 것만";
+    NoChangedSettings => "Every setting here has its default value", "여기에는 기본값과 다른 설정이 없습니다";
+    ImportSettings => "Import…", "가져오기…";
+    ExportSettings => "Export…", "내보내기…";
+    Exported => "Exported {} settings to {}", "설정 {}개를 내보냈습니다: {}";
+    Imported => "Imported {}: {} changed, {} skipped", "가져왔습니다 {}: {}개 바뀜 · {}개 건너뜀";
+    ImportedSkipped => " (skipped: {})", " (건너뜀: {})";
+    // 파일을 고르는 창의 글(형제 nexa-ui의 선택기가 받는다 — `{0}` · `{1}`은 선택기가 채운다).
+    PkFileName => "File name:", "파일 이름:";
+    PkFileType => "File type:", "파일 형식:";
+    PkOkOpen => "Open", "열기";
+    PkOkSave => "Save", "저장";
+    PkOkFolder => "Select folder", "폴더 선택";
+    PkFolderName => "Folder:", "폴더:";
+    PkCancel => "Cancel", "취소";
+    PkNewFolder => "New folder", "새 폴더";
+    PkNewFolderName => "New folder", "새 폴더";
+    PkShowHidden => "Show hidden files", "숨김 파일 표시";
+    PkShowDot => "Show dot files", "점(.) 파일 표시";
+    PkColName => "Name", "이름";
+    PkColModified => "Date modified", "수정한 날짜";
+    PkColSize => "Size", "크기";
+    PkColKind => "Type", "종류";
+    PkKindFolder => "Folder", "폴더";
+    PkKindFile => "File", "파일";
+    PkPlaceHome => "Home", "홈";
+    PkPlaceDesktop => "Desktop", "바탕 화면";
+    PkPlaceDocuments => "Documents", "문서";
+    PkPlaceDownloads => "Downloads", "다운로드";
+    PkPlaceDrives => "This PC", "내 PC";
+    PkKindDrive => "Drive", "드라이브";
+    PkPlaceRecent => "Recent", "최근";
+    PkPathHint => "Type a path", "경로 입력";
+    PkErrNotFound => "File not found", "파일이 없습니다";
+    PkErrExists => "A file with this name exists — press again to overwrite", "같은 이름의 파일이 있습니다 — 한 번 더 누르면 덮어씁니다";
+    PkOverwriteAsk => "\"{0}\" already exists. Replace it?", "\"{0}\" 파일이 이미 있습니다. 바꿀까요?";
+    PkOverwriteYes => "Replace", "바꾸기";
+    PkErrBadName => "This name is not allowed", "사용할 수 없는 이름입니다";
+    PkErrList => "Cannot read this folder", "폴더를 읽을 수 없습니다";
+    PkErrMkdir => "Cannot create the folder", "폴더를 만들 수 없습니다";
+    PkMenuOpen => "Open", "열기";
+    PkMenuCopyPath => "Copy path", "경로 복사";
+    PkMenuCopyName => "Copy name", "이름 복사";
+    PkMenuRefresh => "Refresh", "새로 고침";
+    PkMenuRename => "Rename", "이름 바꾸기";
+    PkErrRename => "Cannot rename", "이름을 바꿀 수 없습니다";
+    PkMenuDelete => "Delete", "삭제";
+    PkErrDelete => "Cannot delete", "삭제할 수 없습니다";
+    PkPermDeleteAsk => "Permanently delete {0}? This cannot be undone.", "{0}을(를) 영구 삭제할까요? 되돌릴 수 없습니다.";
+    PkMenuUndo => "Undo", "되돌리기";
+    PkMenuRedo => "Redo", "다시 실행";
+    PkErrUndo => "Cannot undo", "되돌릴 수 없습니다";
+    PkMultiSelected => "{0} files selected ({1})", "파일 {0}개 선택({1})";
+    PkFilterJson => "JSON settings (*.json)", "JSON 설정 (*.json)";
+    PkFilterAll => "All files (*.*)", "모든 파일 (*.*)";
 }
 
 /// 나가는 연결의 상태를 지금 언어로(영어는 명령줄 `status`가 찍는 낱말과 같다).
@@ -276,7 +332,7 @@ pub(crate) fn t(msg: Msg) -> &'static str {
     tr(current(), msg)
 }
 
-fn tr(lang: Lang, msg: Msg) -> &'static str {
+pub(crate) fn tr(lang: Lang, msg: Msg) -> &'static str {
     let row = msg.row();
     match lang {
         Lang::Ko if !row[1].is_empty() => row[1],

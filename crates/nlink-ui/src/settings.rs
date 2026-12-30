@@ -111,6 +111,15 @@ pub(crate) struct Outcome {
     pub(crate) relay: Option<RelayPick>,
     /// 복사 버튼을 누른 키(창이 클립보드에 올린 뒤 [`SettingsView::copied`]를 부른다).
     pub(crate) copy: Option<&'static str>,
+    /// 내보내기 · 가져오기 버튼을 눌렀다(창이 파일을 고르게 한 뒤 [`SettingsView::set_status`]로 결과를 알린다).
+    pub(crate) port: Option<Port>,
+}
+
+/// 설정을 파일로 옮기는 방향.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Port {
+    Export,
+    Import,
 }
 
 #[derive(Debug)]
@@ -161,6 +170,12 @@ pub(crate) struct SettingsView {
     scale: f32,
     /// 창이 포커스를 잃으면 열린 목록을 닫을 것인가(`ui.menus_close_on_blur`).
     close_on_blur: bool,
+    /// 왼쪽 아래: 기본값과 다른 카드만 보는 스위치 · 설정을 파일로 가져오고 내보내는 버튼(형제 nexa-sql의 설정 창과
+    /// 같은 기능) · 그 결과를 알리는 맨 아래 줄(글 · 잘 됐는가).
+    changed_only: Switch,
+    import: Button,
+    export: Button,
+    status: Option<(String, bool)>,
     flash: Flash,
     flash_at: Rect,
     flash_ms: (u64, u64),
@@ -318,6 +333,10 @@ impl SettingsView {
             nav_max: NAV_MIN,
             scale: 1.0,
             close_on_blur: true,
+            changed_only: Switch::new(t(Msg::ChangedOnly), false),
+            import: Button::new(t(Msg::ImportSettings)),
+            export: Button::new(t(Msg::ExportSettings)),
+            status: None,
             flash,
             flash_at: Rect::default(),
             flash_ms: (prefs.flash_hold_ms, prefs.flash_ms),
@@ -347,6 +366,8 @@ impl SettingsView {
         std::mem::swap(&mut fresh.bars, &mut self.bars);
         std::mem::swap(&mut fresh.split, &mut self.split);
         fresh.nav_w = self.nav_w;
+        fresh.changed_only.set_on(self.changed_only.is_on());
+        fresh.status = self.status.take();
         fresh.tray = self.tray;
         fresh.macos = self.macos;
         fresh.live_relays = self.live_relays.take();
@@ -467,6 +488,8 @@ impl SettingsView {
             _ => true,
         };
         known
+            // "바뀐 것만": 기본값과 다른 카드만(저장하는 항목만 바뀔 수 있다).
+            && (!self.changed_only.is_on() || card.changed)
             && if self.query.trim().is_empty() {
                 e.cat == self.cat
             } else {
@@ -523,6 +546,12 @@ impl SettingsView {
         if self.modal().is_some() {
             self.escape();
         }
+        self.status = None;
+    }
+
+    /// 내보내기 · 가져오기의 결과를 맨 아래 줄에 알린다(`ok`가 아니면 빨갛게 · 다음 결과가 올 때까지 남는다).
+    pub(crate) fn set_status(&mut self, text: String, ok: bool) {
+        self.status = Some((text, ok));
     }
 
     fn set_query(&mut self, query: &str) {
@@ -639,6 +668,7 @@ impl SettingsView {
         // 막대는 시각으로 숨는다 · 경계는 올리면 서서히 진해진다.
         moved |= self.bars.tick(at);
         moved |= self.split.tick(at);
+        moved |= self.import.tick(at) | self.export.tick(at);
         for card in &mut self.cards {
             moved |= card.reset.tick(at);
             moved |= card.copy.next_tick(now).is_some();
@@ -657,6 +687,8 @@ impl SettingsView {
             || (self.bars.is_visible() && nexa_ctl::controls::scroll::hide_delay_ms() != 0)
             || self.bars.is_dragging()
             || self.split.is_animating()
+            || self.import.is_animating()
+            || self.export.is_animating()
             || self.search.is_animating()
             || self.cards.iter().any(|c| {
                 c.reset.is_animating()
@@ -782,6 +814,14 @@ impl SettingsView {
         if !keys || self.search.is_focused() {
             self.search.on_event(ev, &mut inv);
         }
+        if !keys {
+            self.changed_only.on_event(ev, &mut inv);
+            for button in [&mut self.import, &mut self.export] {
+                button.on_event(ev, &mut inv);
+                // 누른 버튼에 포커스 테가 남지 않게.
+                button.set_focused(false);
+            }
+        }
         let shown: Vec<bool> = self.cards.iter().map(|c| self.shows(c)).collect();
         for (card, shown) in self.cards.iter_mut().zip(shown) {
             if !shown {
@@ -812,6 +852,17 @@ impl SettingsView {
         if let Some(query) = self.search.take_changed() {
             self.set_query(&query);
             out.redraw = true;
+        }
+        if self.changed_only.take_toggled().is_some() {
+            // 보이는 카드가 달라진다 — 처음부터 보인다.
+            self.scroll = 0;
+            out.redraw = true;
+        }
+        if self.import.take_clicked() {
+            out.port = Some(Port::Import);
+        }
+        if self.export.take_clicked() {
+            out.port = Some(Port::Export);
         }
         for card in &mut self.cards {
             let entry = card.entry;
@@ -931,6 +982,20 @@ impl SettingsView {
         let text_h = dc.text_height();
         let pad = px(PAD);
         let field_h = text_h + px(12.0);
+        // 맨 아래 줄: 내보내기 · 가져오기의 결과(있을 때만 자리를 잡는다).
+        let foot = if self.status.is_some() {
+            text_h + px(8.0)
+        } else {
+            0
+        };
+        let bottom = h - pad - foot;
+        if let Some((text, ok)) = &self.status {
+            let row = Rect::new(pad, h - pad - text_h, (w - 2 * pad).max(1), text_h);
+            let color = if *ok { theme.text_dim } else { theme.danger };
+            dc.push_clip(row);
+            dc.text(row.x, row.y, row, text, color);
+            dc.pop_clip();
+        }
         // 왼쪽 폭: 끌어서 정한 값을, 오른쪽에 카드가 들어갈 자리를 남기는 데까지만.
         self.scale = scale;
         #[allow(clippy::cast_precision_loss)]
@@ -974,11 +1039,61 @@ impl SettingsView {
             self.cat_rects.push((cat, row));
             y += row_h;
         }
+        // 왼쪽 아래: "바뀐 것만" 스위치와 가져오기 · 내보내기 버튼(나란히 들어가지 않으면 위아래로 · 분류와 겹칠 만큼
+        // 창이 낮으면 놓지 않는다 — 놓이지 않은 컨트롤은 누를 수 없다).
+        let gap_s = px(6.0);
+        let want = |dc: &mut dyn DrawCtx, b: &Button| dc.text_width(b.label()) + px(24.0);
+        let (iw, ew) = (want(dc, &self.import), want(dc, &self.export));
+        let side_by_side = iw + gap_s + ew <= left_w;
+        let buttons_h = if side_by_side {
+            field_h
+        } else {
+            2 * field_h + gap_s
+        };
+        let block_top = bottom - buttons_h - gap_s - field_h;
+        let hidden = Rect::default();
+        self.changed_only.set_scale(scale);
+        self.import.set_scale(scale);
+        self.export.set_scale(scale);
+        if block_top >= y {
+            let sw_w = self.changed_only.wanted_width(dc).min(left_w);
+            self.changed_only
+                .set_bounds(Rect::new(pad, block_top, sw_w, field_h), &mut inv);
+            let row = block_top + field_h + gap_s;
+            if side_by_side {
+                let half = (left_w - gap_s) / 2;
+                self.import
+                    .set_bounds(Rect::new(pad, row, half, field_h), &mut inv);
+                self.export.set_bounds(
+                    Rect::new(pad + half + gap_s, row, left_w - half - gap_s, field_h),
+                    &mut inv,
+                );
+            } else {
+                self.import
+                    .set_bounds(Rect::new(pad, row, left_w, field_h), &mut inv);
+                self.export.set_bounds(
+                    Rect::new(pad, row + field_h + gap_s, left_w, field_h),
+                    &mut inv,
+                );
+            }
+            self.changed_only.paint(dc, theme);
+            self.import.paint(dc, theme);
+            self.export.paint(dc, theme);
+            dc.select_font(FontSlot::Base, false);
+        } else {
+            self.changed_only.set_bounds(hidden, &mut inv);
+            self.import.set_bounds(hidden, &mut inv);
+            self.export.set_bounds(hidden, &mut inv);
+        }
         let split = pad + left_w + pad;
         // 경계: 가는 선 + 올리거나 끌 때 진해지는 손잡이(잡히는 띠는 선의 양쪽으로 조금 넓다).
         let band = px(SPLIT_W);
-        self.split
-            .set_rect(Rect::new(split - band / 2, pad, band, (h - 2 * pad).max(0)));
+        self.split.set_rect(Rect::new(
+            split - band / 2,
+            pad,
+            band,
+            (bottom - pad).max(0),
+        ));
         self.split.paint(dc, theme);
 
         // 오른쪽: 카드 목록(목록 밖으로 나간 부분은 잘린다 · 컨트롤은 온전히 들어온 것만 놓는다).
@@ -987,7 +1102,7 @@ impl SettingsView {
             split + pad,
             pad,
             (w - split - 2 * pad - bar_w).max(1),
-            (h - 2 * pad).max(1),
+            (bottom - pad).max(1),
         );
         self.list = list;
         // 막대가 보는 자리 = 목록 + 오른쪽에 남긴 여백(가는 막대는 그 여백에, 굵은 막대는 카드 끝에 조금 겹친다).
@@ -1109,6 +1224,8 @@ impl SettingsView {
         if count == 0 {
             let none = if searching {
                 tf(Msg::NoSettingMatches, &[&self.query.trim()])
+            } else if self.changed_only.is_on() {
+                t(Msg::NoChangedSettings).to_owned()
             } else {
                 t(Msg::Reading).to_owned()
             };
@@ -1248,6 +1365,8 @@ mod tests {
         out.changes.extend(up.changes);
         out.logins.extend(up.logins);
         out.relay = out.relay.or(up.relay);
+        out.port = out.port.or(up.port);
+        out.redraw |= up.redraw;
         out
     }
 
@@ -1287,6 +1406,73 @@ mod tests {
             how.ends_with(": nexa-link autostart --system --disable"),
             "{how}"
         );
+    }
+
+    #[test]
+    fn the_import_and_export_buttons_ask_the_window_and_the_result_shows_on_the_last_line() {
+        let mut view = view();
+        let dc = draw(&mut view);
+        assert!(says(&dc, "Import\u{2026}") && says(&dc, "Export\u{2026}"));
+        assert!(says(&dc, "Changed only"));
+        let (import, export) = (view.import.bounds(), view.export.bounds());
+        assert_eq!(click(&mut view, import).port, Some(Port::Import));
+        assert_eq!(click(&mut view, export).port, Some(Port::Export));
+        // 다른 곳을 누르면 아무것도 청하지 않는다.
+        let search = view.search.bounds();
+        assert_eq!(click(&mut view, search).port, None);
+
+        // 결과는 맨 아래 줄에 — 다음 결과가 오면 바뀌고, 창을 닫으면 지워진다.
+        view.set_status("Exported 14 settings to /x/y.json".to_owned(), true);
+        let dc = draw(&mut view);
+        let y = dc
+            .texts
+            .iter()
+            .find(|(_, _, _, s)| s.contains("Exported 14 settings"))
+            .map(|(_, y, _, _)| *y)
+            .expect("status");
+        // 그 줄만큼 버튼과 목록이 올라간다.
+        assert!(y > 560 && view.export.bounds().bottom() < y && view.list.bottom() < y);
+        view.set_status("/x/y.json: not a settings file".to_owned(), false);
+        let dc = draw(&mut view);
+        assert!(says(&dc, "not a settings file") && !says(&dc, "Exported 14"));
+        view.dismiss();
+        assert!(!says(&draw(&mut view), "not a settings file"));
+
+        // 낮은 창에서는 분류와 겹치지 않게 놓지 않는다 — 놓이지 않은 버튼은 누를 수 없다.
+        let mut dc = RecordCtx::with_surface(820, 200);
+        view.paint(&mut dc, &Theme::light(), (820, 200), 1.0, Instant::now());
+        assert!(!says(&dc, "Export\u{2026}"));
+        assert_eq!(view.export.bounds(), Rect::default());
+    }
+
+    #[test]
+    fn changed_only_shows_just_the_cards_that_differ_from_their_defaults() {
+        let mut view = view();
+        draw(&mut view);
+        let before = view.drawn().0;
+        let switch = view.changed_only.bounds();
+        let out = click(&mut view, switch);
+        assert!(out.redraw && out.changes.is_empty());
+        // 모두 기본값이면 보일 카드가 없다 — 그렇다고 말한다.
+        let dc = draw(&mut view);
+        assert_eq!(view.drawn().0, 0);
+        assert!(says(&dc, "Every setting here has its default value"));
+        // 하나를 바꾸면 그 카드만 보인다.
+        let mut prefs = Prefs::default();
+        prefs.set("ui.theme", "dark").expect("theme");
+        view.sync(&prefs);
+        let dc = draw(&mut view);
+        assert_eq!(view.drawn().0, 1);
+        assert!(says(&dc, "ui.theme") && !says(&dc, "ui.lang"));
+        // 언어가 바뀌어 카드를 다시 만들어도 스위치는 그대로다.
+        view.rebuild(&prefs, SYS);
+        draw(&mut view);
+        assert_eq!(view.drawn().0, 1);
+        // 끄면 모두 다시 보인다.
+        let switch = view.changed_only.bounds();
+        click(&mut view, switch);
+        draw(&mut view);
+        assert_eq!(view.drawn().0, before);
     }
 
     #[test]
@@ -1657,6 +1843,13 @@ mod tests {
         view.set_query("time");
         view.search.set_text("time");
         shoot(&mut view, &Theme::light(), "search");
+        let mut view = SettingsView::new(&prefs, SYS);
+        view.set_status(
+            "Imported /home/someone/nexa-link-ui-settings.json: 1 changed, 1 skipped (skipped: ui.nope)"
+                .to_owned(),
+            true,
+        );
+        shoot(&mut view, &Theme::light(), "status");
     }
 
     #[test]
