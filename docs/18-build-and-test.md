@@ -96,6 +96,10 @@ FAIL 단계 아래의 발췌는 로그에서 `error[` · `error:` · `FAILED` ·
 
 교차 대상은 변수 `CROSS_PKGS`(현재 `-p nlink-core -p nlink-agent -p nlink-plat`) 한 곳에서 정한다. **OS 분기가 있는 코드는 `nlink-plat`에 둔다** — 실행 파일 크레이트에 두면 로컬 게이트가 Windows 분기를 못 봐 CI에서야 깨진다(12-24 실제로 네 커밋이 빨강 · [journal §38~§39](journal/2026-12-24.md)). 그 밖의 크레이트(`nexa-link` 등)는 호스트 clippy(2단계)와 **CI의 3-OS 실행**(§4)이 본다. macOS(x86_64)는 이 PC가 호스트라 2단계가 맡는다(12-24 기준).
 
+### 3-4. 소스 글을 읽는 시험은 줄 끝을 맞추고 읽는다
+
+`include_str!`로 `.rs` 파일을 읽어 확인하는 시험은 Windows 러너에서 줄 끝이 CRLF인 글을 받는다(`.gitattributes`가 LF로 묶는 것은 `.sh`와 `.py`뿐). `"\n    }\n"`처럼 줄바꿈이 든 글을 찾는다면 먼저 `.replace("\r\n", "\n")`로 맞춘다. macOS의 로컬 게이트에서는 드러나지 않고 CI의 Windows 작업에서만 실패한다(실제로 겪음 · `96c9fa3` · [journal 12-31 §3](journal/2026-12-31.md)).
+
 ## 4. CI — `.github/workflows/ci.yml`
 
 | 항목 | 내용 |
