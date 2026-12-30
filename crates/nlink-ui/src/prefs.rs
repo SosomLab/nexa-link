@@ -100,10 +100,26 @@ impl FlashShape {
         Self::ALL.into_iter().find(|m| m.code() == code)
     }
 
-    /// 알림에 모양을 건다(`radius` = 둥근 모서리의 반지름 · 물리 px).
-    pub(crate) fn apply(self, flash: &mut nexa_ctl::controls::Flash, radius: i32) {
+    /// 알림에 모양과 색을 건다(`radius` = 둥근 모서리의 반지름 · 물리 px).
+    ///
+    /// 색은 형제 nexa-sql `project_panel.rs` · nexa-dir3 `flashmsg.rs`(`snackbar_colors`)와 같은 역상 표면이다 —
+    /// 밝은 테마 = 진회색 상자에 흰 글 · 어두운 테마 = 밝은 상자에 진한 글 · 테두리 없음(사용자 확정 2026-12-31).
+    /// 상자가 없는 `none`은 테마의 글 색 그대로 둔다 — 역상의 글 색은 상자 없이 바탕에 묻힌다.
+    pub(crate) fn apply(self, flash: &mut nexa_ctl::controls::Flash, radius: i32, dark: bool) {
         flash.set_background(self != Self::None);
         flash.set_radius(if self == Self::Rounded { radius } else { 0 });
+        flash.set_border(false);
+        flash.set_colors((self != Self::None).then(|| snackbar_colors(dark)));
+    }
+}
+
+/// 알림의 역상 표면 `(배경, 글)`.
+pub(crate) fn snackbar_colors(dark: bool) -> (nexa_ctl::Color, nexa_ctl::Color) {
+    use nexa_ctl::Color;
+    if dark {
+        (Color(0x00E8_EAED), Color(0x0020_2124))
+    } else {
+        (Color(0x0032_3232), Color(0x00FF_FFFF))
     }
 }
 
@@ -339,6 +355,23 @@ impl Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 알림 색은 테마 바탕과 반대쪽이다(형제 nexa-sql · nexa-dir3의 역상 표면과 같은 값) — 어두운 테마에서 밝은 상자.
+    #[test]
+    fn the_notice_box_is_the_reverse_of_the_theme() {
+        let lum = |c: nexa_ctl::Color| (c.0 & 0xFF) + ((c.0 >> 8) & 0xFF) + ((c.0 >> 16) & 0xFF);
+        let (dark_bg, dark_fg) = snackbar_colors(true);
+        let (light_bg, light_fg) = snackbar_colors(false);
+        assert!(
+            lum(dark_bg) > 600 && lum(dark_fg) < 150,
+            "light box on a dark theme"
+        );
+        assert!(
+            lum(light_bg) < 200 && lum(light_fg) > 700,
+            "dark box on a light theme"
+        );
+        assert_eq!((dark_bg.0, light_bg.0), (0x00E8_EAED, 0x0032_3232));
+    }
 
     #[test]
     fn an_update_rereads_the_file_and_never_overwrites_one_it_could_not_read() {

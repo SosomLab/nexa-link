@@ -1439,7 +1439,8 @@ impl SettingsView {
         }
         // 알림은 맨 마지막에. 누른 버튼이 이번에 그려지지 않았으면 띄우지 않는다.
         if self.flash.active() {
-            self.flash_shape.apply(&mut self.flash, px(6.0));
+            self.flash_shape
+                .apply(&mut self.flash, px(5.0), theme.is_dark);
             let still = self.cards.iter().any(|c| c.copy.rect() == self.flash_at);
             if self.flash_at.w > 0 && still {
                 self.flash.paint(dc, theme, self.flash_at, full);

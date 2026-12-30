@@ -677,7 +677,7 @@ pub(crate) fn paint(
     }
     // 알림은 맨 마지막에(다른 것이 덮지 않게). 누른 버튼이 이번에 그려지지 않았으면 띄우지 않는다.
     if flash.active() {
-        flash_shape.apply(flash, px(6.0));
+        flash_shape.apply(flash, px(5.0), theme.is_dark);
         let still = copies
             .iter()
             .flat_map(|s| &s.buttons)
