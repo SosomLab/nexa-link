@@ -236,6 +236,12 @@ pub(crate) struct SettingsView {
     drawn: (usize, i32),
 }
 
+/// "시스템"을 고른 창이 어두운가 — OS가 알려 주지 않으면(창이 뜨기 전 · 일부 Linux) 어둡게 그린다.
+/// 창이 그리는 테마(`window.rs`의 `theme_for`)와 설정 창의 괄호 글이 이 한 곳을 본다.
+pub(crate) fn system_is_dark(os_dark: Option<bool>) -> bool {
+    os_dark.unwrap_or(true)
+}
+
 fn theme_name(dark: bool) -> &'static str {
     t(if dark { Msg::Dark } else { Msg::Light })
 }
@@ -255,10 +261,8 @@ fn choice_label(entry: &Entry, code: &str, sys: Sys) -> String {
         (Kind::Lang(_), _) => lang_name(Lang::En).to_owned(),
         (_, "auto") => t(Msg::ScrollbarAuto).to_owned(),
         (_, "always") => t(Msg::ScrollbarAlways).to_owned(),
-        (_, "system") => match sys.dark {
-            Some(dark) => tf(Msg::SystemChoice, &[&theme_name(dark)]),
-            None => t(Msg::SystemPlain).to_owned(),
-        },
+        // 괄호에는 늘 실제로 적용되는 쪽을 적는다 — OS가 알려 주지 않아도(형제 nexa-sql · nexa-clip의 설정 창과 같다).
+        (_, "system") => tf(Msg::SystemChoice, &[&theme_name(system_is_dark(sys.dark))]),
         (_, "dark") => theme_name(true).to_owned(),
         (_, "light") => theme_name(false).to_owned(),
         (_, other) => other.to_owned(),
@@ -1880,7 +1884,25 @@ mod tests {
             },
         );
         let dc = draw_tall(&mut other);
-        assert!(says(&dc, "System (Korean)") && says(&dc, "System (Dark)"));
+        // 언어의 이름은 그 언어 자신의 말이다(영어 화면에서도 "한국어").
+        assert!(says(&dc, "System (한국어)") && says(&dc, "System (Dark)"));
+        assert!(!says(&dc, "Korean"));
+        // OS가 밝은지 어두운지 알려 주지 않아도 괄호에는 실제로 그려지는 쪽이 적힌다(모르면 어둡게 그린다).
+        let mut unknown = SettingsView::new(
+            &Prefs::default(),
+            Sys {
+                lang: Lang::En,
+                dark: None,
+            },
+        );
+        let dc = draw_tall(&mut unknown);
+        assert!(says(&dc, "System (Dark)") && system_is_dark(None));
+        assert!(!dc.texts.iter().any(|(_, _, _, s)| s == "System"));
+        assert!(!system_is_dark(Some(false)) && system_is_dark(Some(true)));
+        // 테마의 한국어 이름은 형제와 같다.
+        assert_eq!(crate::i18n::tr(Lang::Ko, Msg::Light), "라이트");
+        assert_eq!(crate::i18n::tr(Lang::Ko, Msg::Dark), "다크");
+        assert_eq!(crate::i18n::tr(Lang::En, Msg::LangKorean), "한국어");
     }
 
     #[test]

@@ -146,8 +146,9 @@ catalog! {
     Theme => "Theme", "테마";
     Language => "Language", "언어";
     ConfirmTime => "Time to press Stop or Revoke again", "중지 · 회수를 다시 누를 시간";
-    Light => "Light", "밝게";
-    Dark => "Dark", "어둡게";
+    // 형제 nexa-sql · nexa-dir3의 테마 이름과 같다.
+    Light => "Light", "라이트";
+    Dark => "Dark", "다크";
     SettingsNotSaved => "Not saved: {}", "저장하지 못했습니다: {}";
     SettingsNowhere => "no settings folder for this user", "이 사용자의 설정 폴더가 없습니다";
     SettingsFileProblem => "ui.conf - not used: {}", "ui.conf - 쓰지 못했습니다: {}";
@@ -177,9 +178,9 @@ catalog! {
     LanguageDesc => "Language of this window", "이 창의 언어";
     ThemeDesc => "Follow the system or pick one", "시스템을 따르거나 하나를 고릅니다";
     SystemChoice => "System ({})", "시스템 ({})";
-    SystemPlain => "System", "시스템";
+    // 언어의 이름은 늘 그 언어 자신의 말이다(번역하지 않는다 — 형제 nsql-i18n `endonym`).
     LangEnglish => "English", "English";
-    LangKorean => "Korean", "한국어";
+    LangKorean => "한국어", "한국어";
     DockIcon => "Show Dock icon", "Dock 아이콘 표시";
     DockIconDesc => "macOS only: off hides the app from the Dock and Cmd+Tab while its menu bar icon is there. Open the window from that icon.", "macOS 전용: 끄면 메뉴 막대 아이콘이 있는 동안 Dock과 Cmd+Tab에서 앱이 사라집니다. 창은 그 아이콘에서 엽니다.";
     DockNoTray => "The menu bar icon is not there, so the Dock icon stays.", "메뉴 막대 아이콘이 없어 Dock 아이콘을 그대로 둡니다.";

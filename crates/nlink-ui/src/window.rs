@@ -226,7 +226,10 @@ fn theme_for(mode: ThemeMode, os: Option<winit::window::Theme>) -> Theme {
     let dark = match mode {
         ThemeMode::Dark => true,
         ThemeMode::Light => false,
-        ThemeMode::System => os != Some(winit::window::Theme::Light),
+        // 모를 때의 값은 설정 창의 괄호 글과 한 곳에서 정한다.
+        ThemeMode::System => {
+            crate::settings::system_is_dark(os.map(|t| t == winit::window::Theme::Dark))
+        }
     };
     if dark {
         Theme::dark()
