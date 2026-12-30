@@ -207,6 +207,12 @@ catalog! {
     SettingsNavWidthDesc => "Width of the left side of this window, in pixels (140-600). Dragging the line between the two sides changes it.", "이 창 왼쪽의 폭(픽셀 · 140~600). 두 쪽 사이의 선을 끌어도 바뀝니다.";
     BlurGraceMs => "Unfocused transparency delay (ms)", "포커스 없을 때 투명도 적용 지연(ms)";
     BlurGraceMsDesc => "Grace period before the unfocused transparency applies when focus moves between this app's windows (0-2000). Prevents flicker; raise it on slow window managers.", "이 앱의 창들 사이에서 포커스가 옮겨 갈 때 포커스 없을 때 투명도가 적용되기까지의 유예(0~2000). 깜빡임을 막습니다 · 느린 창 관리자에서는 늘리세요.";
+    // 글 = 형제 nsql-i18n `LblFlashShape` · `DescFlashShape` · `ValFlashShape*`(성능 향상 모드의 문장은 이 창에 없어 뺐다).
+    FlashShape => "Flash message shape", "플래시 메시지 모양";
+    FlashShapeDesc => "Background box of flash messages such as 'Copied': rectangle, rounded corners, or none (text only)", "'복사했습니다' 같은 플래시 메시지의 배경 상자: 직사각형 · 둥근 모서리 · 없음(글만)";
+    FlashShapeRect => "Rectangle", "직사각형";
+    FlashShapeRounded => "Rounded corners", "둥근 모서리";
+    FlashShapeNone => "None", "없음";
     FlashFade => "Notice fade time", "알림이 사라지는 시간";
     FlashFadeDesc => "How long a notice takes to fade out, in milliseconds", "알림이 사라지는 데 걸리는 시간(ms)";
     OpenWindowDesc => "Starts this window hidden, with only its tray icon, when you log in", "로그인할 때 이 창을 숨긴 채(트레이 아이콘만) 띄웁니다";

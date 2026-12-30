@@ -17,6 +17,7 @@ pub(crate) const KEY_CONFIRM_MS: &str = "ui.confirm_ms";
 pub(crate) const KEY_COPY_MS: &str = "ui.copy_feedback_ms";
 pub(crate) const KEY_FLASH_HOLD_MS: &str = "ui.flash_hold_ms";
 pub(crate) const KEY_FLASH_MS: &str = "ui.flash_ms";
+pub(crate) const KEY_FLASH_SHAPE: &str = "ui.flash_shape";
 pub(crate) const KEY_DOCK_ICON: &str = "ui.dock_icon";
 pub(crate) const KEY_TRANSPARENCY: &str = "ui.transparency";
 pub(crate) const KEY_TRANSPARENCY_BLUR: &str = "ui.transparency_blur";
@@ -71,6 +72,41 @@ impl ThemeMode {
     }
 }
 
+/// 알림("복사했습니다")의 배경 상자 모양 — 형제 nexa-sql · nexa-dir3 · nexa-clip의 `ui.flash_shape`와 같은 값.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FlashShape {
+    /// 직사각형.
+    Rect,
+    /// 둥근 모서리(기본).
+    #[default]
+    Rounded,
+    /// 상자 없이 글만(알림 자체는 뜬다).
+    None,
+}
+
+impl FlashShape {
+    /// 형제와 같은 차례.
+    pub(crate) const ALL: [Self; 3] = [Self::Rect, Self::Rounded, Self::None];
+
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::Rect => "rect",
+            Self::Rounded => "rounded",
+            Self::None => "none",
+        }
+    }
+
+    fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.code() == code)
+    }
+
+    /// 알림에 모양을 건다(`radius` = 둥근 모서리의 반지름 · 물리 px).
+    pub(crate) fn apply(self, flash: &mut nexa_ctl::controls::Flash, radius: i32) {
+        flash.set_background(self != Self::None);
+        flash.set_radius(if self == Self::Rounded { radius } else { 0 });
+    }
+}
+
 /// 언어 고르기.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum LangMode {
@@ -106,6 +142,8 @@ pub(crate) struct Prefs {
     pub(crate) copy_ms: u64,
     pub(crate) flash_hold_ms: u64,
     pub(crate) flash_ms: u64,
+    /// 알림의 배경 상자 모양.
+    pub(crate) flash_shape: FlashShape,
     /// Dock 아이콘을 보일 것인가(macOS · 끄면 트레이 아이콘이 있는 동안 Dock과 ⌘Tab에서 사라진다).
     pub(crate) dock_icon: bool,
     /// 창 투명도(% · 0 = 불투명) — 포커스가 있을 때 · 없을 때.
@@ -139,6 +177,7 @@ impl Default for Prefs {
             copy_ms: COPY_MS_DEFAULT,
             flash_hold_ms: FLASH_HOLD_MS_DEFAULT,
             flash_ms: FLASH_MS_DEFAULT,
+            flash_shape: FlashShape::default(),
             dock_icon: true,
             transparency: TRANSPARENCY_DEFAULT,
             transparency_blur: TRANSPARENCY_BLUR_DEFAULT,
@@ -187,6 +226,10 @@ impl Prefs {
             KEY_COPY_MS => self.copy_ms = number(),
             KEY_FLASH_HOLD_MS => self.flash_hold_ms = number(),
             KEY_FLASH_MS => self.flash_ms = number(),
+            KEY_FLASH_SHAPE => {
+                self.flash_shape = FlashShape::from_code(value)
+                    .ok_or_else(|| format!("unknown flash shape '{value}'"))?;
+            }
             KEY_DOCK_ICON => self.dock_icon = value == "on",
             KEY_TRANSPARENCY => self.transparency = number(),
             KEY_TRANSPARENCY_BLUR => self.transparency_blur = number(),
@@ -211,6 +254,7 @@ impl Prefs {
             KEY_COPY_MS => self.copy_ms.to_string(),
             KEY_FLASH_HOLD_MS => self.flash_hold_ms.to_string(),
             KEY_FLASH_MS => self.flash_ms.to_string(),
+            KEY_FLASH_SHAPE => self.flash_shape.code().to_owned(),
             KEY_DOCK_ICON => if self.dock_icon { "on" } else { "off" }.to_owned(),
             KEY_TRANSPARENCY => self.transparency.to_string(),
             KEY_TRANSPARENCY_BLUR => self.transparency_blur.to_string(),

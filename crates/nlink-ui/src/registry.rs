@@ -105,6 +105,7 @@ pub(crate) enum Id {
     CopyMs,
     FlashHoldMs,
     FlashMs,
+    FlashShape,
     LoginWindow,
     LoginAgent,
     Service,
@@ -185,10 +186,15 @@ const fn outside(
     }
 }
 
-/// 알림이 보이는 · 사라지는 시간의 범위(ms).
-const FLASH: Kind = Kind::Int {
+/// 알림이 머무는 시간 · 사라지는 시간의 범위(ms) — 형제 nexa-sql · nexa-dir3의 `ui.flash_hold_ms` · `ui.flash_ms`와
+/// 같다(머무는 시간 0 = 뜨자마자 사라지기 시작한다).
+const FLASH_HOLD: Kind = Kind::Int {
+    min: 0,
+    max: 30_000,
+};
+const FLASH_FADE: Kind = Kind::Int {
     min: 200,
-    max: 10_000,
+    max: 30_000,
 };
 
 /// 창 투명도의 범위(% · 0 = 불투명 · 90을 넘으면 창이 거의 보이지 않아 되돌리기 어렵다 — 형제 저장소와 같다).
@@ -303,7 +309,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
         "ui.flash_hold_ms",
         Cat::Notices,
         (Msg::FlashHold, Msg::FlashHoldDesc),
-        FLASH,
+        FLASH_HOLD,
         "1200",
     )),
     advanced(stored(
@@ -311,9 +317,18 @@ pub(crate) const ENTRIES: &[Entry] = &[
         "ui.flash_ms",
         Cat::Notices,
         (Msg::FlashFade, Msg::FlashFadeDesc),
-        FLASH,
+        FLASH_FADE,
         "600",
     )),
+    stored(
+        Id::FlashShape,
+        "ui.flash_shape",
+        Cat::Notices,
+        (Msg::FlashShape, Msg::FlashShapeDesc),
+        // 차례 = 형제와 같다.
+        Kind::Choice(&["rect", "rounded", "none"]),
+        "rounded",
+    ),
     stored(
         Id::Scrollbars,
         "ui.scrollbars",
@@ -475,6 +490,23 @@ mod tests {
             assert!(why.contains("from 1000 to 30000"), "{why}");
         }
         assert_eq!(check("ui.confirm_ms", "1000"), Ok(()));
+        // 알림의 시간 범위와 모양은 형제 nexa-sql · nexa-dir3와 같다: 머무는 시간 0~30000 · 사라지는 시간 200~30000.
+        for ok in ["0", "1200", "30000"] {
+            assert_eq!(check("ui.flash_hold_ms", ok), Ok(()), "{ok}");
+        }
+        assert!(check("ui.flash_hold_ms", "30001").is_err());
+        for ok in ["200", "30000"] {
+            assert_eq!(check("ui.flash_ms", ok), Ok(()), "{ok}");
+        }
+        for bad in ["0", "199", "30001"] {
+            assert!(check("ui.flash_ms", bad).is_err(), "{bad}");
+        }
+        for ok in ["rect", "rounded", "none"] {
+            assert_eq!(check("ui.flash_shape", ok), Ok(()), "{ok}");
+        }
+        assert!(check("ui.flash_shape", "round").is_err());
+        let shape = find("ui.flash_shape").expect("entry");
+        assert!(shape.stored && !shape.advanced && shape.default == "rounded");
         assert_eq!(check("ui.dock_icon", "off"), Ok(()));
         assert!(check("ui.dock_icon", "no").is_err());
     }

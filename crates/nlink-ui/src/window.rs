@@ -1011,6 +1011,7 @@ impl App {
             self.prefs.flash_hold_ms,
             self.prefs.flash_ms,
         );
+        self.controls.set_flash_shape(self.prefs.flash_shape);
         apply_scrollbars(&self.prefs);
         self.settings_btn.set_label(crate::i18n::t(Text::Settings));
         // 설정 창: 언어가 바뀌었으면 카드를 새 글로 다시 만들고(읽어 둔 값은 넘어간다), 아니면 값만 올린다
@@ -2134,6 +2135,7 @@ pub(crate) fn run(
             apply_scrollbars(&prefs);
             let mut controls = view::Controls::with_confirm_ms(prefs.confirm_ms);
             controls.set_copy_timing(prefs.copy_ms, prefs.flash_hold_ms, prefs.flash_ms);
+            controls.set_flash_shape(prefs.flash_shape);
             controls
         },
         settings: SettingsView::new(

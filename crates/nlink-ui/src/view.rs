@@ -72,6 +72,8 @@ pub(crate) struct Controls {
     flash_at: Rect,
     /// 알림이 보이는 시간 · 사라지는 시간(ms · `None` = 기본값).
     flash_ms: Option<(u64, u64)>,
+    /// 알림의 배경 상자 모양(`ui.flash_shape`).
+    flash_shape: crate::prefs::FlashShape,
 }
 
 /// 한 줄의 복사 버튼 둘 — `[0]` = 약어 · `[1]` = 전체.
@@ -111,6 +113,7 @@ impl Default for Controls {
             flash: Flash::new(),
             flash_at: Rect::default(),
             flash_ms: None,
+            flash_shape: crate::prefs::FlashShape::default(),
         }
     }
 }
@@ -263,6 +266,11 @@ impl Controls {
     /// 누른 복사 버튼이 청한 것을 가져간다(한 번만).
     pub(crate) fn take_copy(&mut self) -> Option<Copy> {
         self.copy_asked.take()
+    }
+
+    /// 알림의 배경 상자 모양을 정한다(창의 설정 `ui.flash_shape`).
+    pub(crate) fn set_flash_shape(&mut self, shape: crate::prefs::FlashShape) {
+        self.flash_shape = shape;
     }
 
     /// 복사가 됐다 — 그 버튼을 체크로 바꾸고 알림을 띄운다. 실패한 복사에는 부르지 않는다(체크가 뜨지 않게).
@@ -558,6 +566,7 @@ pub(crate) fn paint(
         copies,
         flash,
         flash_at,
+        flash_shape,
         ..
     } = controls;
     let armed = armed.as_ref().map(|(a, _)| a);
@@ -668,7 +677,7 @@ pub(crate) fn paint(
     }
     // 알림은 맨 마지막에(다른 것이 덮지 않게). 누른 버튼이 이번에 그려지지 않았으면 띄우지 않는다.
     if flash.active() {
-        flash.set_radius(px(6.0));
+        flash_shape.apply(flash, px(6.0));
         let still = copies
             .iter()
             .flat_map(|s| &s.buttons)
@@ -899,6 +908,30 @@ mod tests {
             dc.boxes
         );
         assert_eq!(said, dc.texts.len() - 1, "drawn last, over everything else");
+        // `ui.flash_shape`: none = 상자 없이 글만(알림은 그대로 뜬다) · rect = 각진 상자 · rounded = 둥근 상자.
+        // 돌려주는 것 = (글 아래에 둥근 상자가 있는가, 각진 채움의 수).
+        let boxed = |controls: &mut Controls| {
+            let dc = draw(controls, &rows);
+            let said = dc
+                .texts
+                .iter()
+                .position(|(t, _, _)| t == "Copied the full ID")
+                .expect("the flash text is still drawn");
+            let (x, y) = dc.spots[said];
+            let round = dc
+                .boxes
+                .iter()
+                .any(|(r, before)| *before <= said && r.contains(nexa_ctl::geom::Point { x, y }));
+            (round, dc.fills)
+        };
+        controls.set_flash_shape(crate::prefs::FlashShape::None);
+        let (round, plain) = boxed(&mut controls);
+        assert!(!round, "text only");
+        controls.set_flash_shape(crate::prefs::FlashShape::Rect);
+        let (round, fills) = boxed(&mut controls);
+        assert!(!round && fills > plain, "a square box: {fills} > {plain}");
+        controls.set_flash_shape(crate::prefs::FlashShape::Rounded);
+        assert_eq!(boxed(&mut controls), (true, plain));
         use nexa_ctl::controls::CopyLook;
         let look = |c: &Controls, row: usize, which: usize, ms: u64| {
             c.copies

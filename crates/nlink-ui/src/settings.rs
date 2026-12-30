@@ -224,6 +224,7 @@ pub(crate) struct SettingsView {
     flash: Flash,
     flash_at: Rect,
     flash_ms: (u64, u64),
+    flash_shape: crate::prefs::FlashShape,
     os: Option<Os>,
     /// 지금 떠 있는 에이전트가 쓰는 릴레이(`None` = 떠 있지 않다 · 모른다).
     live_relays: Option<Vec<String>>,
@@ -261,6 +262,9 @@ fn choice_label(entry: &Entry, code: &str, sys: Sys) -> String {
         (Kind::Lang(_), _) => lang_name(Lang::En).to_owned(),
         (_, "auto") => t(Msg::ScrollbarAuto).to_owned(),
         (_, "always") => t(Msg::ScrollbarAlways).to_owned(),
+        (_, "rect") => t(Msg::FlashShapeRect).to_owned(),
+        (_, "rounded") => t(Msg::FlashShapeRounded).to_owned(),
+        (_, "none") => t(Msg::FlashShapeNone).to_owned(),
         // 괄호에는 늘 실제로 적용되는 쪽을 적는다 — OS가 알려 주지 않아도(형제 nexa-sql · nexa-clip의 설정 창과 같다).
         (_, "system") => tf(Msg::SystemChoice, &[&theme_name(system_is_dark(sys.dark))]),
         (_, "dark") => theme_name(true).to_owned(),
@@ -405,6 +409,7 @@ impl SettingsView {
             flash,
             flash_at: Rect::default(),
             flash_ms: (prefs.flash_hold_ms, prefs.flash_ms),
+            flash_shape: prefs.flash_shape,
             os: None,
             live_relays: None,
             tray: false,
@@ -456,6 +461,7 @@ impl SettingsView {
     /// 저장된 값을 컨트롤에 올린다(고른 뒤 · 밖에서 바뀐 뒤).
     pub(crate) fn sync(&mut self, prefs: &Prefs) {
         self.flash_ms = (prefs.flash_hold_ms, prefs.flash_ms);
+        self.flash_shape = prefs.flash_shape;
         self.dock_icon = prefs.dock_icon;
         self.close_on_blur = prefs.menus_close_on_blur;
         self.bar.set_advanced(prefs.settings_advanced);
@@ -1375,7 +1381,7 @@ impl SettingsView {
         }
         // 알림은 맨 마지막에. 누른 버튼이 이번에 그려지지 않았으면 띄우지 않는다.
         if self.flash.active() {
-            self.flash.set_radius(px(6.0));
+            self.flash_shape.apply(&mut self.flash, px(6.0));
             let still = self.cards.iter().any(|c| c.copy.rect() == self.flash_at);
             if self.flash_at.w > 0 && still {
                 self.flash.paint(dc, theme, self.flash_at, full);
