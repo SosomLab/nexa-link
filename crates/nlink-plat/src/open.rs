@@ -102,10 +102,16 @@ pub fn open_file(file: &Path, os: OsKind) -> Result<(), String> {
             Err(format!("{shown} could not open {}", file.display()))
         };
     }
-    command
-        .spawn()
-        .map(drop)
-        .map_err(|e| format!("{shown}: {e}"))
+    let mut child = command.spawn().map_err(|e| format!("{shown}: {e}"))?;
+    // 띄운 프로그램(`xdg-open` · `explorer.exe`)은 넘겨주고 곧 끝난다 — 끝을 거둬 주지 않으면 유닉스에서는
+    // 끝난 프로세스가 이 프로그램이 끝날 때까지 표에 남는다. 기다리는 스레드 하나가 거둔다(끝 코드는 쓰지 않는다 —
+    // `xdg-open`의 끝 코드는 데스크톱마다 달라 까닭을 단정할 수 없다). 스레드를 못 만들면 거두지 않을 뿐이다.
+    let _ = std::thread::Builder::new()
+        .name("nlink-open-reap".to_owned())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    Ok(())
 }
 
 /// `local`에 열린 `service`를 OS의 기본 원격 프로그램으로 연다(콘솔 창 없이 — 깔때기 `background_command`).

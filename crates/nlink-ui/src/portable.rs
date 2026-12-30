@@ -55,9 +55,18 @@ pub(crate) fn to_edit_json(prefs: &Prefs) -> String {
 }
 
 /// `ui.conf`의 설정을 고쳐 쓸 JSON 파일로 적는다(읽지 못하는 `ui.conf`는 오류 — 기본값을 내놓지 않는다).
-pub(crate) fn write_edit_json(prefs_path: &Path, file: &Path) -> Result<(), String> {
+///
+/// 설정 폴더가 아직 없으면(한 번도 저장한 적 없는 새 홈) `Prefs::save`처럼 본인만 들어가는 폴더로 만든다.
+/// 적은 글을 돌려준다 — 저장을 보는 쪽이 "편집기에서 무엇이 달라졌나"의 기준으로 쓴다([`read_json_since`]).
+pub(crate) fn write_edit_json(prefs_path: &Path, file: &Path) -> Result<String, String> {
     let prefs = read_for_export(prefs_path)?;
-    std::fs::write(file, to_edit_json(&prefs)).map_err(|e| format!("{}: {e}", file.display()))
+    let text = to_edit_json(&prefs);
+    if let Some(dir) = file.parent() {
+        nlink_plat::platform::create_private_dir(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(file, &text).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(text)
 }
 
 fn json_of(prefs: &Prefs, entries: impl Iterator<Item = &'static Entry>, comment: &str) -> String {
@@ -132,12 +141,31 @@ impl Import {
 
 /// JSON 글을 지금 설정과 견줘 무엇이 바뀌는지 낸다(순수 — 저장은 부르는 쪽이 한다). 글이 JSON이 아니면 까닭(영어).
 pub(crate) fn read_json(prefs: &Prefs, text: &str) -> Result<Import, String> {
+    Ok(import_of(prefs, flat_of(text)?))
+}
+
+/// 고쳐 쓰던 JSON이 저장됐을 때: `base`(마지막으로 적었거나 읽은 글)와 **달라진 줄만** 지금 설정과 견준다.
+/// 편집용 파일에는 모든 키가 적혀 있어서, 통째로 견주면 그동안 창에서 바꾼 값이 파일의 옛 값으로 되돌아간다.
+/// `base`가 JSON이 아니면(있을 수 없지만) 견줄 기준이 없으니 통째로 읽는다.
+pub(crate) fn read_json_since(prefs: &Prefs, base: &str, text: &str) -> Result<Import, String> {
+    let before = flat_of(base).unwrap_or_default();
+    let mut flat = flat_of(text)?;
+    flat.retain(|line| !before.contains(line));
+    Ok(import_of(prefs, flat))
+}
+
+/// JSON 글을 `키 → 값`의 줄로 편다(묶음은 점으로 이은 키).
+fn flat_of(text: &str) -> Result<Vec<(String, Json)>, String> {
     let root = Parser::new(text).document()?;
     let Json::Obj(_) = root else {
         return Err("not a settings file: the top level is not a JSON object".to_owned());
     };
     let mut flat = Vec::new();
     flatten("", root, &mut flat);
+    Ok(flat)
+}
+
+fn import_of(prefs: &Prefs, flat: Vec<(String, Json)>) -> Import {
     let mut out = Import::default();
     for (key, value) in flat {
         // `_comment` 같은 안내는 어느 깊이에 있든 건너뛴다.
@@ -165,7 +193,7 @@ pub(crate) fn read_json(prefs: &Prefs, text: &str) -> Result<Import, String> {
             out.changed.push((entry.key, raw));
         }
     }
-    Ok(out)
+    out
 }
 
 fn flatten(prefix: &str, value: Json, out: &mut Vec<(String, Json)>) {
@@ -603,8 +631,9 @@ mod tests {
         .expect("conf");
         let file = conf.with_extension("json");
         assert_eq!(file, dir.join("ui.json"));
-        write_edit_json(&conf, &file).expect("write");
+        let written = write_edit_json(&conf, &file).expect("write");
         let text = std::fs::read_to_string(&file).expect("json");
+        assert_eq!(written, text, "the watcher's base is what is on the disk");
         // 옮기는 파일에서는 빠지는 이 PC의 창 모양도 고쳐 쓸 수 있게 들어 있다.
         assert!(
             text.contains("\"settings_nav_width\": 260") && text.contains("\"theme\": \"dark\"")
@@ -626,6 +655,55 @@ mod tests {
         std::fs::write(&broken, [0xff_u8, 0xfe]).expect("bytes");
         assert!(write_edit_json(&broken, &dir.join("broken.json")).is_err());
         assert!(!dir.join("broken.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 편집기에서 저장한 것은 **편집기에서 달라진 줄만** 들인다 — 그동안 창에서 바꾼 값은 살아남는다.
+    #[test]
+    fn saving_the_edited_file_keeps_what_the_window_changed_meanwhile() {
+        let dir = folder("edit-since");
+        let conf = dir.join("ui.conf");
+        Prefs::update(&conf, &[("ui.theme", "dark")]).expect("conf");
+        let file = conf.with_extension("json");
+        let base = write_edit_json(&conf, &file).expect("write");
+        // 창에서 테마를 바꾼다(파일의 JSON에는 아직 옛 값 dark가 적혀 있다).
+        let prefs = Prefs::update(&conf, &[("ui.theme", "light")]).expect("window");
+        // 편집기에서는 다른 키만 고쳐 저장한다.
+        let edited = base.replace("\"confirm_ms\": 3000", "\"confirm_ms\": 1500");
+        assert_ne!(edited, base, "the fixture edits a line");
+        let found = read_json_since(&prefs, &base, &edited).expect("since");
+        assert_eq!(found.changed, [("ui.confirm_ms", "1500".to_owned())]);
+        // 통째로 견주면 테마가 되돌아간다 — 그래서 달라진 줄만 본다.
+        let whole = read_json(&prefs, &edited).expect("whole");
+        assert!(whole.changed.contains(&("ui.theme", "dark".to_owned())));
+        // 편집기에서 바로 그 키를 고쳤으면 그것은 들인다 · 건너뛴 것도 달라진 줄에서만 센다.
+        let both = edited
+            .replace("\"theme\": \"dark\"", "\"theme\": \"system\"")
+            .replacen('{', "{ \"nope\": 1,", 1);
+        let found = read_json_since(&prefs, &edited, &both).expect("both");
+        assert_eq!(found.changed, [("ui.theme", "system".to_owned())]);
+        assert_eq!(found.unknown, ["nope"]);
+        // 기준이 JSON이 아니면 통째로 읽는다.
+        let found = read_json_since(&prefs, "", &edited).expect("no base");
+        assert_eq!(found.changed.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 설정 폴더가 아직 없어도 편집용 파일을 적는다(폴더는 본인만 들어가게 만든다).
+    #[test]
+    fn the_file_for_editing_is_written_into_a_folder_that_does_not_exist_yet() {
+        let dir = folder("edit-fresh");
+        let home = dir.join("not-yet");
+        let conf = home.join("ui.conf");
+        assert!(!home.exists());
+        write_edit_json(&conf, &conf.with_extension("json")).expect("write");
+        assert!(home.join("ui.json").is_file() && !conf.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&home).expect("dir").permissions().mode();
+            assert_eq!(mode & 0o077, 0, "{mode:o}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

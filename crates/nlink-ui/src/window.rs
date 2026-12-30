@@ -1529,11 +1529,13 @@ impl App {
             return self.redraw_settings();
         };
         let file = conf.with_extension("json");
-        let opened = crate::portable::write_edit_json(&conf, &file)
-            .and_then(|()| nlink_plat::open::open_file(&file, nlink_plat::platform::OS_KIND));
+        let opened = crate::portable::write_edit_json(&conf, &file).and_then(|base| {
+            nlink_plat::open::open_file(&file, nlink_plat::platform::OS_KIND).map(|()| base)
+        });
         match opened {
-            Ok(()) => {
+            Ok(base) => {
                 self.json_watch = Some(JsonWatch {
+                    base,
                     seen: modified(&file),
                     next: Instant::now() + JSON_POLL,
                     file: file.clone(),
@@ -1561,12 +1563,16 @@ impl App {
         }
         watch.seen = seen;
         let file = watch.file.clone();
+        // 편집기에서 달라진 줄만 들인다(파일에는 모든 키가 있다 — 통째로 견주면 그동안 창에서 바꾼 값이 되돌아간다).
         let read = crate::portable::read_file(&file).and_then(|text| {
-            crate::portable::read_json(&self.prefs, &text)
+            crate::portable::read_json_since(&self.prefs, &watch.base, &text)
+                .map(|found| (found, text))
                 .map_err(|e| format!("{}: {e}", file.display()))
         });
         let (text, ok) = match read {
-            Ok(found) => {
+            Ok((found, text)) => {
+                // 읽힌 글이 다음 기준이다(읽지 못한 글은 기준이 되지 않는다 — 고쳐 저장하면 그때 견준다).
+                watch.base = text;
                 let unsaved = if found.changed.is_empty() {
                     None
                 } else {
@@ -1906,6 +1912,8 @@ impl App {
 #[derive(Debug)]
 struct JsonWatch {
     file: PathBuf,
+    /// 마지막으로 적었거나 읽어 들인 글 — 다음 저장에서 "편집기가 무엇을 바꿨나"의 기준.
+    base: String,
     /// 마지막으로 본 고친 시각.
     seen: Option<std::time::SystemTime>,
     /// 다음에 볼 때.

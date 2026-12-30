@@ -210,6 +210,8 @@ pub(crate) struct SettingsView {
     tree: TreeView,
     sel: (usize, Option<usize>),
     tree_row: usize,
+    /// 나무의 스크롤 막대가 보이는가(마지막으로 본 것).
+    tree_bar: bool,
     cards: Vec<Card>,
     /// 위로 민 만큼(px) · 밀 수 있는 끝 · 카드 목록의 자리.
     scroll: i32,
@@ -385,6 +387,7 @@ impl SettingsView {
             tree: TreeView::new(tree_model()),
             sel: (0, None),
             tree_row: 0,
+            tree_bar: false,
             cards: registry::ENTRIES
                 .iter()
                 .map(|e| Card::new(e, prefs, sys))
@@ -688,6 +691,15 @@ impl SettingsView {
 
     /// 휠 — 카드 목록을 민다(커서가 목록 위에 있을 때만 · 열린 콤보는 닫는다). 밀렸으면 `true`.
     pub(crate) fn wheel(&mut self, at: Point, dy: i32) -> bool {
+        if self.tree.bounds().contains(at) && self.modal().is_none() {
+            // 분류 나무 위에서는 나무가 굴림을 받는다(창이 낮아 분류가 다 보이지 않을 때).
+            let before = self.tree.scroll();
+            let mut inv = Invalidations::default();
+            self.tree
+                .on_event(&InputEvent::Wheel { delta: -dy * 3 }, &mut inv);
+            self.note_tree_bar();
+            return self.tree.scroll() != before || !inv.is_empty();
+        }
         if !self.vp.contains(at) {
             return false;
         }
@@ -706,6 +718,11 @@ impl SettingsView {
         let moved = to != self.scroll;
         self.scroll = to;
         moved || closed
+    }
+
+    /// 나무의 스크롤 막대가 보이는지 적어 둔다(`animating`이 숨을 때까지 시각을 받게 하려고).
+    fn note_tree_bar(&mut self) {
+        self.tree_bar = self.tree.bars_mut().is_visible();
     }
 
     /// 스크롤 막대에 입력을 넘긴다 — 새로 민 자리와, 막대가 그 입력을 가졌는가.
@@ -794,6 +811,7 @@ impl SettingsView {
         moved |= self.bars.tick(at);
         moved |= self.split.tick(at);
         moved |= self.tree.tick(at);
+        self.note_tree_bar();
         moved |=
             self.import.tick(at) | self.export.tick(at) | self.json.tick(at) | self.close.tick(at);
         for card in &mut self.cards {
@@ -813,6 +831,8 @@ impl SettingsView {
             // 보이는 막대는 숨을 때까지 시각을 받아야 한다("항상 표시"면 숨지 않으니 깨우지 않는다).
             || (self.bars.is_visible() && nexa_ctl::controls::scroll::hide_delay_ms() != 0)
             || self.bars.is_dragging()
+            // 나무의 막대도 같다(나무는 막대를 내놓지 않아 받은 입력 · 시각 뒤에 적어 둔다).
+            || (self.tree_bar && nexa_ctl::controls::scroll::hide_delay_ms() != 0)
             || self.split.is_animating()
             || self.import.is_animating()
             || self.export.is_animating()
@@ -939,9 +959,14 @@ impl SettingsView {
         };
         if on_tree {
             self.tree.on_event(ev, &mut inv);
+            self.note_tree_bar();
         }
         let row = self.tree.selected_row();
-        if row != self.tree_row {
+        // 검색 중에는 카드가 분류와 무관한 전체다 — 이미 골라진 분류를 다시 눌러도 그 분류로 돌아간다.
+        let again = !self.query.is_empty()
+            && matches!(*ev, InputEvent::MouseDown { x, y, .. }
+                if self.tree.row_hit(x, y).is_some_and(|(i, chevron)| i == row && !chevron));
+        if row != self.tree_row || again {
             // 다른 줄을 골랐다 — 그 분류를 처음부터 보이고, 검색어는 지운다(검색 결과는 분류와 무관한 전체였다).
             self.tree_row = row;
             if let Some(path) = self.tree.model().flatten().get(row).map(|r| r.path.clone()) {
@@ -1661,6 +1686,41 @@ mod tests {
         view.paint(&mut dc, &Theme::light(), (520, 400), 1.0, Instant::now());
         assert_eq!(view.export.bounds(), Rect::default());
         assert!(view.close.bounds().w > 0);
+    }
+
+    /// 검색 중에 이미 골라진 분류를 다시 눌러도 그 분류로 돌아간다(검색어가 지워진다).
+    #[test]
+    fn pressing_the_selected_category_again_leaves_the_search() {
+        let mut view = view();
+        draw(&mut view);
+        click_tree(&mut view, "Language");
+        draw(&mut view);
+        view.set_query("time");
+        view.search.set_text("time");
+        assert!(!says(&draw_tall(&mut view), "ui.lang"), "search results");
+        let out = click_tree(&mut view, "Language");
+        assert!(out.redraw && view.query.is_empty() && view.search.text().is_empty());
+        assert_eq!(view.sel, (0, Some(1)));
+        assert!(says(&draw(&mut view), "ui.lang"));
+    }
+
+    /// 낮은 창에서는 나무도 굴러가고(커서가 나무 위일 때), 드러난 막대가 숨을 때까지 시각을 받는다.
+    #[test]
+    fn the_tree_scrolls_under_the_wheel_and_asks_for_ticks_until_its_bar_hides() {
+        let mut view = view();
+        let mut dc = RecordCtx::with_surface(820, 200);
+        view.paint(&mut dc, &Theme::light(), (820, 200), 1.0, Instant::now());
+        let area = view.tree.bounds();
+        let over = Point {
+            x: area.x + area.w / 2,
+            y: area.y + area.h / 2,
+        };
+        let cards = view.scroll;
+        assert!(!view.animating(Instant::now()));
+        assert!(view.wheel(over, 40), "the tree took the wheel");
+        assert!(view.tree.scroll().1 > 0);
+        assert_eq!(view.scroll, cards, "the cards did not move");
+        assert!(view.tree_bar && view.animating(Instant::now()));
     }
 
     #[test]
