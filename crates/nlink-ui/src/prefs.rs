@@ -22,6 +22,14 @@ pub(crate) const KEY_TRANSPARENCY: &str = "ui.transparency";
 pub(crate) const KEY_TRANSPARENCY_BLUR: &str = "ui.transparency_blur";
 pub(crate) const KEY_DIALOG_KEEPS_ACTIVE: &str = "ui.dialog_keeps_active";
 pub(crate) const KEY_BLUR_GRACE_MS: &str = "ui.blur_grace_ms";
+pub(crate) const KEY_SETTINGS_NAV_WIDTH: &str = "ui.settings_nav_width";
+pub(crate) const KEY_SCROLLBARS: &str = "ui.scrollbars";
+pub(crate) const KEY_SCROLLBAR_HIDE_MS: &str = "ui.scrollbar_hide_ms";
+pub(crate) const KEY_MENUS_CLOSE_ON_BLUR: &str = "ui.menus_close_on_blur";
+/// 설정 창의 분류 목록 폭(논리 px).
+pub(crate) const SETTINGS_NAV_WIDTH_DEFAULT: u64 = 190;
+/// 스크롤 막대가 마지막 굴림 뒤 숨기까지의 시간(ms · 형제 nexa-ui의 기본값과 같다).
+pub(crate) const SCROLLBAR_HIDE_MS_DEFAULT: u64 = nexa_ctl::controls::scroll::DEFAULT_HIDE_MS;
 /// 포커스를 잃고 "없을 때" 투명도로 바꾸기까지의 시간(ms · 형제 nexa-sql의 `window.blur_grace_ms`와 같다).
 pub(crate) const BLUR_GRACE_MS_DEFAULT: u64 = 150;
 /// 창 투명도의 기본값(% · 형제 저장소와 같다: 포커스가 있을 때 5 · 없을 때 10).
@@ -106,6 +114,13 @@ pub(crate) struct Prefs {
     pub(crate) dialog_keeps_active: bool,
     /// 포커스를 잃고 "없을 때" 투명도로 바꾸기까지의 시간(ms).
     pub(crate) blur_grace_ms: u64,
+    /// 설정 창의 분류 목록 폭(논리 px · 경계를 끌면 바뀐다).
+    pub(crate) settings_nav_width: u64,
+    /// 스크롤 막대를 늘 보일 것인가(끄면 굴릴 때만) · 숨기까지의 시간(ms).
+    pub(crate) scrollbars_always: bool,
+    pub(crate) scrollbar_hide_ms: u64,
+    /// 창이 포커스를 잃으면 열린 목록을 닫을 것인가.
+    pub(crate) menus_close_on_blur: bool,
     /// 이 판이 모르는 키 — 그대로 되쓴다.
     unknown: Vec<(String, String)>,
     /// 읽으면서 쓰지 못한 것(틀린 값 · 읽지 못한 파일) — 창이 알린다. 파일에 쓰이지 않는다.
@@ -126,6 +141,10 @@ impl Default for Prefs {
             transparency_blur: TRANSPARENCY_BLUR_DEFAULT,
             dialog_keeps_active: true,
             blur_grace_ms: BLUR_GRACE_MS_DEFAULT,
+            settings_nav_width: SETTINGS_NAV_WIDTH_DEFAULT,
+            scrollbars_always: false,
+            scrollbar_hide_ms: SCROLLBAR_HIDE_MS_DEFAULT,
+            menus_close_on_blur: true,
             unknown: Vec::new(),
             problems: Vec::new(),
         }
@@ -169,6 +188,10 @@ impl Prefs {
             KEY_TRANSPARENCY_BLUR => self.transparency_blur = number(),
             KEY_DIALOG_KEEPS_ACTIVE => self.dialog_keeps_active = value == "on",
             KEY_BLUR_GRACE_MS => self.blur_grace_ms = number(),
+            KEY_SETTINGS_NAV_WIDTH => self.settings_nav_width = number(),
+            KEY_SCROLLBARS => self.scrollbars_always = value == "always",
+            KEY_SCROLLBAR_HIDE_MS => self.scrollbar_hide_ms = number(),
+            KEY_MENUS_CLOSE_ON_BLUR => self.menus_close_on_blur = value == "on",
             _ => return Err(format!("unknown setting '{key}'")),
         }
         Ok(())
@@ -193,6 +216,20 @@ impl Prefs {
             }
             .to_owned(),
             KEY_BLUR_GRACE_MS => self.blur_grace_ms.to_string(),
+            KEY_SETTINGS_NAV_WIDTH => self.settings_nav_width.to_string(),
+            KEY_SCROLLBARS => if self.scrollbars_always {
+                "always"
+            } else {
+                "auto"
+            }
+            .to_owned(),
+            KEY_SCROLLBAR_HIDE_MS => self.scrollbar_hide_ms.to_string(),
+            KEY_MENUS_CLOSE_ON_BLUR => if self.menus_close_on_blur {
+                "on"
+            } else {
+                "off"
+            }
+            .to_owned(),
             _ => return None,
         })
     }

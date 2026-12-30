@@ -126,6 +126,10 @@ cargo build --release          # needs the sibling repository ../nexa-ui next to
   | `ui.transparency_blur` | 0-90 (%) | 10 | The same for the main window while another program has focus |
   | `ui.dialog_keeps_active` | `on`, `off` | `on` | On: while the settings window has focus the main window keeps the focused transparency |
   | `ui.blur_grace_ms` | 0-2000 (ms) | 150 | How long the main window waits after losing focus before it takes the unfocused transparency |
+  | `ui.scrollbars` | `auto`, `always` | `auto` | `auto` = the scrollbar of the settings window shows while you scroll (thin; thicker under the pointer, where it can be dragged) and hides afterwards. `always` keeps it visible |
+  | `ui.scrollbar_hide_ms` | 500-10000 (ms) | 2000 | How long the scrollbar stays after the last scroll before it hides |
+  | `ui.menus_close_on_blur` | `on`, `off` | `on` | On: an open drop-down list closes when the settings window loses focus |
+  | `ui.settings_nav_width` | 140-600 (px) | 190 | Width of the category list on the left of the settings window. Dragging the line between the two sides changes it (saved when you let go) |
   | `ui.confirm_ms` | 1000-30000 | 3000 | How long Stop, Revoke and Disconnect wait for the second press (ms) |
   | `ui.copy_feedback_ms` | 300-10000 | 2000 | How long a copy button shows its check mark (ms) |
   | `ui.flash_hold_ms` | 200-10000 | 1200 | How long a notice such as "Copied" stays before it fades (ms) |

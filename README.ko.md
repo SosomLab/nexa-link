@@ -126,6 +126,10 @@ cargo build --release          # 이 저장소 옆에 형제 저장소 ../nexa-u
   | `ui.transparency_blur` | 0-90 (%) | 10 | 다른 프로그램에 포커스가 있는 동안 주 창의 투명도 |
   | `ui.dialog_keeps_active` | `on`, `off` | `on` | 켜면 설정 창에 포커스가 있는 동안 주 창이 포커스 있을 때의 투명도를 유지 |
   | `ui.blur_grace_ms` | 0-2000 (ms) | 150 | 주 창이 포커스를 잃고 포커스 없을 때의 투명도로 바뀌기까지 기다리는 시간 |
+  | `ui.scrollbars` | `auto`, `always` | `auto` | `auto` = 설정 창의 스크롤바가 스크롤할 때만 가늘게 보이고(마우스를 올리면 굵어지고 끌 수 있음) 잠시 뒤 숨음. `always` = 항상 표시 |
+  | `ui.scrollbar_hide_ms` | 500-10000 (ms) | 2000 | 마지막 스크롤 뒤 스크롤바가 숨기까지의 시간 |
+  | `ui.menus_close_on_blur` | `on`, `off` | `on` | 켜면 설정 창이 포커스를 잃을 때 열린 드롭다운 목록을 닫음 |
+  | `ui.settings_nav_width` | 140-600 (px) | 190 | 설정 창 왼쪽 분류 목록의 폭. 두 쪽 사이의 선을 끌어도 바뀜(놓을 때 저장) |
   | `ui.confirm_ms` | 1000-30000 | 3000 | Stop · Revoke · Disconnect가 두 번째 누름을 기다리는 시간(ms) |
   | `ui.copy_feedback_ms` | 300-10000 | 2000 | 복사 버튼이 체크 표시를 보이는 시간(ms) |
   | `ui.flash_hold_ms` | 200-10000 | 1200 | "복사했습니다" 같은 알림이 사라지기 전에 머무는 시간(ms) |

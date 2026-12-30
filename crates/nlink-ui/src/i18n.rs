@@ -178,6 +178,16 @@ catalog! {
     TransparencyBlurDesc => "When focus moves to another app the main window becomes this transparent (0 = opaque, up to 90). Applied as focus leaves and restored when it returns.", "다른 앱으로 포커스가 가면 주 창이 이만큼 투명해집니다(0 = 불투명 · 최대 90). 포커스가 떠나면 적용되고 돌아오면 복원됩니다.";
     DialogKeepsActive => "The settings window keeps the main window active", "설정 창이 열려 있을 때 주 창을 활성으로 유지";
     DialogKeepsActiveDesc => "On: while the settings window has focus, the main window counts as active and keeps the focused transparency. Off: it gets the unfocused transparency.", "켜면 설정 창에 포커스가 있어도 주 창을 활성으로 보아 포커스 있을 때 투명도를 유지합니다. 끄면 포커스 없을 때 투명도를 적용합니다.";
+    Scrollbars => "Scrollbars", "스크롤바 표시";
+    ScrollbarsDesc => "auto = show while scrolling and hide a moment later (default) · always = keep the scrollbar visible.", "auto = 스크롤할 때만 보이고 잠시 뒤 숨김(기본) · always = 스크롤바를 항상 표시.";
+    ScrollbarAuto => "While scrolling", "스크롤 동작 때만";
+    ScrollbarAlways => "Always", "항상 표시";
+    ScrollbarHideMs => "Scrollbar hide delay (ms)", "스크롤바 숨김 지연(ms)";
+    ScrollbarHideMsDesc => "How long the scrollbar stays after the last scroll before it hides (500-10000). It stays while the pointer is on it.", "마지막 스크롤 뒤 스크롤바가 숨기까지의 시간(500~10000). 마우스를 올려 둔 동안에는 숨지 않습니다.";
+    MenusCloseOnBlur => "Close open menus when another window takes focus", "다른 창으로 포커스가 가면 열린 메뉴 닫기";
+    MenusCloseOnBlurDesc => "When the settings window loses focus, an open drop-down list closes. Off = it stays open until you click.", "설정 창이 포커스를 잃으면 열린 드롭다운 목록을 닫습니다. 끔 = 클릭할 때까지 유지.";
+    SettingsNavWidth => "Width of the category list", "분류 목록의 폭";
+    SettingsNavWidthDesc => "Width of the left side of this window, in pixels (140-600). Dragging the line between the two sides changes it.", "이 창 왼쪽의 폭(픽셀 · 140~600). 두 쪽 사이의 선을 끌어도 바뀝니다.";
     BlurGraceMs => "Unfocused transparency delay (ms)", "포커스 없을 때 투명도 적용 지연(ms)";
     BlurGraceMsDesc => "Grace period before the unfocused transparency applies when focus moves between this app's windows (0-2000). Prevents flicker; raise it on slow window managers.", "이 앱의 창들 사이에서 포커스가 옮겨 갈 때 포커스 없을 때 투명도가 적용되기까지의 유예(0~2000). 깜빡임을 막습니다 · 느린 창 관리자에서는 늘리세요.";
     FlashFade => "Notice fade time", "알림이 사라지는 시간";

@@ -11,7 +11,10 @@ use nexa_ctl::controls::button::Button;
 use nexa_ctl::controls::combo::{Combo, ComboControl, ComboItem};
 use nexa_ctl::controls::switch::Switch;
 use nexa_ctl::controls::textbox::TextBox;
-use nexa_ctl::controls::{CardTone, Control, CopyBtn, Flash, FlashTone, SetCard};
+use nexa_ctl::controls::{
+    CardTone, Control, CopyBtn, Flash, FlashTone, ScrollBars, SetCard, SplitAxis, SplitEvent,
+    Splitter,
+};
 use nexa_ctl::draw::{DrawCtx, FontSlot};
 use nexa_ctl::event::InputEvent;
 use nexa_ctl::geom::{Point, Rect};
@@ -29,6 +32,14 @@ pub(crate) type Change = (&'static str, String);
 /// 공용 릴레이의 주소에서 보이는 부분. 실제 주소는 터널이 정한다(`nlink-agent`의 `PUBLIC_RELAY_URL` —
 /// 창은 `net.public_relay=on`만 보낸다). 둘이 어긋나지 않게 시험이 그 파일을 대조한다.
 pub(crate) const PUBLIC_RELAY_HOST: &str = "nlink.sosomlab.com";
+
+/// 분류 목록(왼쪽)과 카드 목록(오른쪽) 사이의 경계 — 잡히는 띠의 폭 · 왼쪽의 최소 폭 · 오른쪽에 남길 최소 폭
+/// (논리 px · 형제 nexa-sql `prefs_win.rs`의 `SPLIT_W` · `RIGHT_MIN`과 같다. 왼쪽 최소는 분류 이름이 짧아 더 좁다).
+const SPLIT_W: f32 = 6.0;
+const NAV_MIN: f32 = 140.0;
+const RIGHT_MIN: f32 = 320.0;
+/// 창 가장자리 · 구역 사이의 여백(논리 px).
+const PAD: f32 = 12.0;
 
 /// 릴레이 콤보의 값 — 공용 · 없음(그 밖의 값 = 직접 넣은 주소).
 const RELAY_PUBLIC: &str = "public";
@@ -138,6 +149,18 @@ pub(crate) struct SettingsView {
     scroll: i32,
     over: i32,
     list: Rect,
+    /// 굴릴 때만 보이는 스크롤 막대(형제 nexa-ui의 `ScrollBars` — 굴리면 가늘게 · 올리면 굵게 · 잠시 뒤 숨는다)와
+    /// 그것이 보는 자리(카드 목록 + 오른쪽 여백).
+    bars: ScrollBars,
+    vp: Rect,
+    /// 분류 목록과 카드 목록 사이의 경계(끌어서 왼쪽 폭을 바꾼다) · 왼쪽 폭(논리 px · `ui.settings_nav_width`) ·
+    /// 마지막으로 그린 배율과 왼쪽 폭의 상한(끌 때 쓴다).
+    split: Splitter,
+    nav_w: f32,
+    nav_max: f32,
+    scale: f32,
+    /// 창이 포커스를 잃으면 열린 목록을 닫을 것인가(`ui.menus_close_on_blur`).
+    close_on_blur: bool,
     flash: Flash,
     flash_at: Rect,
     flash_ms: (u64, u64),
@@ -170,6 +193,8 @@ fn choice_label(entry: &Entry, code: &str, sys: Sys) -> String {
         (Kind::Lang(_), "system") => tf(Msg::SystemChoice, &[&lang_name(sys.lang)]),
         (Kind::Lang(_), "ko") => lang_name(Lang::Ko).to_owned(),
         (Kind::Lang(_), _) => lang_name(Lang::En).to_owned(),
+        (_, "auto") => t(Msg::ScrollbarAuto).to_owned(),
+        (_, "always") => t(Msg::ScrollbarAlways).to_owned(),
         (_, "system") => match sys.dark {
             Some(dark) => tf(Msg::SystemChoice, &[&theme_name(dark)]),
             None => t(Msg::SystemPlain).to_owned(),
@@ -286,6 +311,13 @@ impl SettingsView {
             scroll: 0,
             over: 0,
             list: Rect::default(),
+            bars: ScrollBars::new(),
+            vp: Rect::default(),
+            split: Splitter::new(SplitAxis::Vertical),
+            nav_w: NAV_MIN,
+            nav_max: NAV_MIN,
+            scale: 1.0,
+            close_on_blur: true,
             flash,
             flash_at: Rect::default(),
             flash_ms: (prefs.flash_hold_ms, prefs.flash_ms),
@@ -311,6 +343,10 @@ impl SettingsView {
         fresh.cat = self.cat;
         fresh.scroll = self.scroll;
         fresh.over = self.over;
+        // 끄는 중이거나 보이는 중인 막대 · 경계는 그대로 넘긴다(글만 바뀌었다).
+        std::mem::swap(&mut fresh.bars, &mut self.bars);
+        std::mem::swap(&mut fresh.split, &mut self.split);
+        fresh.nav_w = self.nav_w;
         fresh.tray = self.tray;
         fresh.macos = self.macos;
         fresh.live_relays = self.live_relays.take();
@@ -328,6 +364,14 @@ impl SettingsView {
     pub(crate) fn sync(&mut self, prefs: &Prefs) {
         self.flash_ms = (prefs.flash_hold_ms, prefs.flash_ms);
         self.dock_icon = prefs.dock_icon;
+        self.close_on_blur = prefs.menus_close_on_blur;
+        // 끄는 중에는 저장된 값이 손의 자리를 되돌리지 않게 둔다.
+        if !self.split.is_dragging() {
+            #[allow(clippy::cast_precision_loss)]
+            {
+                self.nav_w = prefs.settings_nav_width as f32;
+            }
+        }
         for card in &mut self.cards {
             card.copy.set_feedback_ms(prefs.copy_ms);
             if !card.entry.stored {
@@ -490,7 +534,7 @@ impl SettingsView {
 
     /// 휠 — 카드 목록을 민다(커서가 목록 위에 있을 때만 · 열린 콤보는 닫는다). 밀렸으면 `true`.
     pub(crate) fn wheel(&mut self, at: Point, dy: i32) -> bool {
-        if !self.list.contains(at) {
+        if !self.vp.contains(at) {
             return false;
         }
         let mut closed = false;
@@ -503,10 +547,87 @@ impl SettingsView {
                 }
             }
         }
-        let to = (self.scroll + dy).clamp(0, self.over.max(0));
+        // 막대가 굴림을 받는다 — 밀고(휠 값은 px의 세 배로 받는다), 가늘게 드러난다.
+        let to = self.feed_bars(&InputEvent::Wheel { delta: -dy * 3 }).0;
         let moved = to != self.scroll;
         self.scroll = to;
         moved || closed
+    }
+
+    /// 스크롤 막대에 입력을 넘긴다 — 새로 민 자리와, 막대가 그 입력을 가졌는가.
+    fn feed_bars(&mut self, ev: &InputEvent) -> (i32, bool) {
+        let (_, to, taken) = self.bars.on_event(
+            ev,
+            self.vp,
+            self.vp.w,
+            self.over.max(0) + self.vp.h,
+            0,
+            self.scroll,
+            self.scale,
+        );
+        (to, taken)
+    }
+
+    /// 경계나 스크롤 막대를 끄는 중인가(끄는 동안에는 커서가 창을 나가도 손을 따라간다).
+    pub(crate) fn dragging(&self) -> bool {
+        self.split.is_dragging() || self.bars.is_dragging()
+    }
+
+    /// 경계 위에 커서가 있는가(끄는 중 포함) — 창이 커서 모양(↔)을 정한다.
+    pub(crate) fn resizing(&self) -> bool {
+        self.split.is_hover()
+    }
+
+    /// 커서가 창을 떠났다 · 창이 포커스를 잃었다 — 올려 둔 것(분류 · 복사 버튼 · 경계 · 막대의 굵은 모습)을 푼다.
+    /// 바뀐 것이 있으면 `true`.
+    pub(crate) fn pointer_gone(&mut self) -> bool {
+        let mut moved = self.cat_hover.take().is_some();
+        for card in &mut self.cards {
+            moved |= card.copy.set_hover(false);
+        }
+        moved |= self.split.pointer_gone();
+        // 막대는 창 밖의 자리를 받으면 굵은 모습을 푼다(끄는 중이면 그대로 따라온다).
+        if !self.bars.is_dragging() {
+            self.feed_bars(&InputEvent::MouseMove { x: -1, y: -1 });
+        }
+        moved
+    }
+
+    /// 설정 창이 포커스를 잃었다(형제 nexa-sql과 같다 — 비활성 = 마우스 상태 정리 · 열린 메뉴 닫기):
+    /// 끌던 것(경계 · 막대)을 놓고, 올려 둔 것을 풀고, `ui.menus_close_on_blur`가 켜져 있으면 열린 목록을 닫는다.
+    /// 글 상자의 포커스와 입력 중인 글은 그대로 둔다(돌아오면 이어서 친다). 끌던 경계를 놓았으면 그 폭이 나온다.
+    pub(crate) fn window_blurred(&mut self) -> Outcome {
+        let mut out = Outcome {
+            redraw: true,
+            ..Outcome::default()
+        };
+        let up = InputEvent::MouseUp { x: -1, y: -1 };
+        if self.split.on_event(&up) == SplitEvent::End {
+            out.changes
+                .push((crate::prefs::KEY_SETTINGS_NAV_WIDTH, self.nav_text()));
+        }
+        if self.bars.is_dragging() {
+            self.feed_bars(&up);
+        }
+        self.pointer_gone();
+        if self.close_on_blur {
+            let mut inv = Invalidations::default();
+            for card in &mut self.cards {
+                if let Ctl::Combo(combo) = &mut card.ctl {
+                    if combo.is_open() {
+                        combo.close(&mut inv);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// 왼쪽 폭을 설정 파일에 적는 꼴(정수 논리 px).
+    fn nav_text(&self) -> String {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let px = self.nav_w.round().max(0.0) as u64;
+        px.to_string()
     }
 
     pub(crate) fn tick(&mut self, now: Instant) -> bool {
@@ -515,6 +636,9 @@ impl SettingsView {
         // 알림은 시각으로 끝낸다(그리지 않는 동안에도 끝나게).
         moved |= self.flash.active();
         let _ = self.flash.strength_at(now);
+        // 막대는 시각으로 숨는다 · 경계는 올리면 서서히 진해진다.
+        moved |= self.bars.tick(at);
+        moved |= self.split.tick(at);
         for card in &mut self.cards {
             moved |= card.reset.tick(at);
             moved |= card.copy.next_tick(now).is_some();
@@ -529,6 +653,10 @@ impl SettingsView {
 
     pub(crate) fn animating(&self, now: Instant) -> bool {
         self.flash.active()
+            // 보이는 막대는 숨을 때까지 시각을 받아야 한다("항상 표시"면 숨지 않으니 깨우지 않는다).
+            || (self.bars.is_visible() && nexa_ctl::controls::scroll::hide_delay_ms() != 0)
+            || self.bars.is_dragging()
+            || self.split.is_animating()
             || self.search.is_animating()
             || self.cards.iter().any(|c| {
                 c.reset.is_animating()
@@ -557,6 +685,51 @@ impl SettingsView {
             self.harvest(&mut out);
             out.redraw |= !inv.is_empty();
             return out;
+        }
+        let mouse = matches!(
+            ev,
+            InputEvent::MouseDown { .. }
+                | InputEvent::MouseUp { .. }
+                | InputEvent::MouseMove { .. }
+        );
+        if mouse {
+            // 경계: 올리면 서서히 진해지고, 끌면 왼쪽 폭이 따라온다(놓을 때 저장한다). 끄는 동안 다른 것은 받지 않는다.
+            match self.split.on_event(ev) {
+                SplitEvent::None => {}
+                SplitEvent::Hover => out.redraw = true,
+                SplitEvent::Start => {
+                    out.redraw = true;
+                    return out;
+                }
+                SplitEvent::Drag(at) => {
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+                    {
+                        let px = |v: f32| (v * self.scale).round() as i32;
+                        // 띠의 왼쪽 끝 → 왼쪽 폭(띠는 경계선의 가운데에 놓인다 — `paint`와 같은 셈).
+                        let left = at + px(SPLIT_W) / 2 - 2 * px(PAD);
+                        self.nav_w = (left as f32 / self.scale.max(0.1))
+                            .clamp(NAV_MIN, self.nav_max.max(NAV_MIN));
+                    }
+                    out.redraw = true;
+                    return out;
+                }
+                SplitEvent::End => {
+                    out.changes
+                        .push((crate::prefs::KEY_SETTINGS_NAV_WIDTH, self.nav_text()));
+                    out.redraw = true;
+                    return out;
+                }
+            }
+            // 스크롤 막대: 보이는 막대를 누르면 끌린다(빈 자리는 그 자리로 옮긴다) · 올리면 굵어진다.
+            let (to, taken) = self.feed_bars(ev);
+            if to != self.scroll {
+                self.scroll = to;
+                out.redraw = true;
+            }
+            if taken {
+                out.redraw = true;
+                return out;
+            }
         }
         match *ev {
             InputEvent::MouseDown { x, y, .. } => {
@@ -756,9 +929,15 @@ impl SettingsView {
         dc.select_font(FontSlot::Base, false);
         dc.fill_rect(full, theme.window_bg);
         let text_h = dc.text_height();
-        let pad = px(12.0);
+        let pad = px(PAD);
         let field_h = text_h + px(12.0);
-        let left_w = px(190.0).min(w / 3);
+        // 왼쪽 폭: 끌어서 정한 값을, 오른쪽에 카드가 들어갈 자리를 남기는 데까지만.
+        self.scale = scale;
+        #[allow(clippy::cast_precision_loss)]
+        {
+            self.nav_max = ((w - 4 * pad) as f32 / scale.max(0.1) - RIGHT_MIN).max(NAV_MIN);
+        }
+        let left_w = px(self.nav_w.clamp(NAV_MIN, self.nav_max));
 
         // 왼쪽: 검색란과 분류.
         self.search.set_scale(scale);
@@ -796,7 +975,11 @@ impl SettingsView {
             y += row_h;
         }
         let split = pad + left_w + pad;
-        dc.fill_rect(Rect::new(split, pad, 1, (h - 2 * pad).max(0)), theme.border);
+        // 경계: 가는 선 + 올리거나 끌 때 진해지는 손잡이(잡히는 띠는 선의 양쪽으로 조금 넓다).
+        let band = px(SPLIT_W);
+        self.split
+            .set_rect(Rect::new(split - band / 2, pad, band, (h - 2 * pad).max(0)));
+        self.split.paint(dc, theme);
 
         // 오른쪽: 카드 목록(목록 밖으로 나간 부분은 잘린다 · 컨트롤은 온전히 들어온 것만 놓는다).
         let bar_w = px(6.0);
@@ -807,6 +990,8 @@ impl SettingsView {
             (h - 2 * pad).max(1),
         );
         self.list = list;
+        // 막대가 보는 자리 = 목록 + 오른쪽에 남긴 여백(가는 막대는 그 여백에, 굵은 막대는 카드 끝에 조금 겹친다).
+        self.vp = Rect::new(list.x, list.y, list.w + bar_w, list.h);
         let gap = px(8.0);
         let key_room = text_h + px(10.0);
         let shown: Vec<bool> = self.cards.iter().map(|c| self.shows(c)).collect();
@@ -929,18 +1114,24 @@ impl SettingsView {
             };
             dc.text(list.x, list.y + px(6.0), list, &none, theme.text_dim);
         }
-        if self.over > 0 {
-            // 민 자리를 보이는 가는 막대(끌 수는 없다 — 휠로 민다).
-            let track = list.h;
-            let thumb = (track * list.h / content.max(1)).max(px(24.0)).min(track);
-            let at = (track - thumb) * self.scroll / self.over.max(1);
-            dc.fill_round_rect_alpha(
-                Rect::new(list.right() + px(2.0), list.y + at, bar_w - px(2.0), thumb),
-                px(2.0),
-                theme.text_dim,
-                0.5,
-            );
+        // "항상 표시"(`ui.scrollbars=always`)면 넘칠 때 굴리지 않아도 보인다.
+        if self.over > 0
+            && nexa_ctl::controls::scroll::hide_delay_ms() == 0
+            && !self.bars.is_visible()
+        {
+            self.bars.show();
         }
+        self.bars.paint(
+            dc,
+            theme,
+            self.vp,
+            self.vp.w,
+            self.over + self.vp.h,
+            0,
+            self.scroll,
+            scale,
+        );
+        dc.select_font(FontSlot::Base, false);
         if let Some(i) = open {
             paint_ctl(&self.cards[i].ctl, dc, theme);
             dc.select_font(FontSlot::Base, false);
@@ -1102,7 +1293,7 @@ mod tests {
     fn a_category_shows_its_cards_and_the_first_choices_name_what_the_os_has() {
         let mut view = view();
         let dc = draw(&mut view);
-        // General: 언어 · 테마 · Dock · 창 투명도 넷. 다른 분류의 카드는 없다.
+        // General: 언어 · 테마 · Dock · 창 투명도 넷 · 스크롤바 둘 · 메뉴 닫기 · 분류 목록의 폭. 다른 분류의 카드는 없다.
         for what in [
             "Language",
             "Theme",
@@ -1115,7 +1306,7 @@ mod tests {
             assert!(says(&dc, what), "{what}");
         }
         assert!(!says(&dc, "Relay server") && !says(&dc, "ui.confirm_ms"));
-        assert_eq!(view.drawn().0, 7);
+        assert_eq!(view.drawn().0, 11);
         // 콤보의 얼굴 = OS의 지금 값을 괄호에.
         assert!(says(&dc, "System (English)") && says(&dc, "System (Light)"));
         assert!(says(&dc, "Default: System (Light)"));
@@ -1488,5 +1679,149 @@ mod tests {
         let dc = draw(&mut view);
         assert_eq!(view.drawn().0, 3, "the values read from the OS survive");
         assert!(says(&dc, "On."));
+    }
+
+    #[test]
+    fn dragging_the_line_between_the_two_sides_changes_the_left_width_within_its_limits() {
+        let mut view = view();
+        let mut dc = RecordCtx::with_surface(900, 400);
+        let theme = Theme::light();
+        let mut paint = |view: &mut SettingsView| {
+            view.paint(&mut dc, &theme, (900, 400), 1.0, Instant::now());
+        };
+        paint(&mut view);
+        let line = view.split.rect();
+        let (x, y) = (line.x + line.w / 2, line.y + 40);
+        let list_x = view.list.x;
+        // 올리면 좌우 화살표 · 누르면 끌기 시작(다른 것은 받지 않는다).
+        view.on_event(&InputEvent::MouseMove { x, y });
+        assert!(view.resizing() && !view.dragging());
+        view.on_event(&down(x, y));
+        assert!(view.dragging());
+        // 60px 끌면 왼쪽이 60px 넓어지고 카드 목록이 그만큼 밀린다. 놓기 전에는 저장하지 않는다.
+        let out = view.on_event(&InputEvent::MouseMove { x: x + 60, y });
+        assert!(out.redraw && out.changes.is_empty());
+        paint(&mut view);
+        assert_eq!(view.nav_w.round() as i32, 190 + 60);
+        assert_eq!(view.list.x, list_x + 60);
+        // 한계: 오른쪽에 카드 자리(320)를 남기고, 왼쪽은 140보다 좁아지지 않는다.
+        view.on_event(&InputEvent::MouseMove { x: 5000, y });
+        paint(&mut view);
+        assert_eq!(view.nav_w, view.nav_max);
+        assert!(view.list.w >= 320 - 12, "{}", view.list.w);
+        view.on_event(&InputEvent::MouseMove { x: -500, y });
+        paint(&mut view);
+        assert_eq!(view.nav_w, NAV_MIN);
+        // 놓으면 그 폭을 저장하라고 알린다.
+        view.on_event(&InputEvent::MouseMove { x: x + 30, y });
+        let out = view.on_event(&InputEvent::MouseUp { x: x + 30, y });
+        assert_eq!(
+            out.changes,
+            vec![(crate::prefs::KEY_SETTINGS_NAV_WIDTH, "220".to_owned())]
+        );
+        assert!(!view.dragging());
+        // 저장된 값이 돌아오면 그대로 쓴다.
+        let mut prefs = Prefs::default();
+        prefs
+            .set(crate::prefs::KEY_SETTINGS_NAV_WIDTH, "300")
+            .expect("set");
+        view.sync(&prefs);
+        paint(&mut view);
+        assert_eq!(view.list.x, list_x + 110);
+    }
+
+    #[test]
+    fn a_window_that_loses_focus_lets_go_of_what_it_held_and_closes_an_open_list() {
+        let mut view = view();
+        draw(&mut view);
+        // 열린 목록은 닫히고, 올려 둔 분류와 끌던 경계는 풀린다.
+        let combo = card(&view, Id::Theme).ctl_bounds();
+        click(&mut view, combo);
+        draw(&mut view);
+        assert!(view.modal().is_some());
+        let out = view.window_blurred();
+        assert!(out.redraw && view.modal().is_none());
+        let line = view.split.rect();
+        view.on_event(&down(line.x + 1, line.y + 5));
+        view.on_event(&InputEvent::MouseMove {
+            x: line.x + 41,
+            y: line.y + 5,
+        });
+        assert!(view.dragging());
+        let out = view.window_blurred();
+        assert!(!view.dragging() && !view.resizing());
+        assert_eq!(
+            out.changes.len(),
+            1,
+            "the width is saved where it was let go"
+        );
+        // 끄면(`ui.menus_close_on_blur=off`) 목록은 열린 채로 둔다.
+        let mut prefs = Prefs::default();
+        prefs
+            .set(crate::prefs::KEY_MENUS_CLOSE_ON_BLUR, "off")
+            .expect("set");
+        view.sync(&prefs);
+        draw(&mut view);
+        let combo = card(&view, Id::Theme).ctl_bounds();
+        click(&mut view, combo);
+        draw(&mut view);
+        assert!(view.modal().is_some());
+        view.window_blurred();
+        assert!(view.modal().is_some());
+    }
+
+    #[test]
+    fn the_scrollbar_shows_while_scrolling_thickens_under_the_pointer_and_hides_later() {
+        use std::time::Duration;
+        let mut view = view();
+        view.cat = Cat::Behavior;
+        let mut dc = RecordCtx::with_surface(820, 240);
+        let theme = Theme::light();
+        let t0 = Instant::now();
+        let hide = Duration::from_millis(nexa_ctl::controls::scroll::hide_delay_ms());
+        view.paint(&mut dc, &theme, (820, 240), 1.0, t0);
+        assert!(view.over > 0);
+        // 굴리기 전에는 보이지 않고, 가만히 있는 창을 깨우지도 않는다.
+        assert!(!view.bars.is_visible() && !view.animating(t0));
+        let inside = Point {
+            x: view.list.x + 10,
+            y: view.list.y + 10,
+        };
+        // 굴리면 드러난다 — 숨을 때까지는 시각을 받아야 한다.
+        assert!(view.wheel(inside, 30));
+        assert!(view.bars.is_visible() && view.animating(t0));
+        assert!(view.tick(t0));
+        // 그 시간 안에는 그대로, 지나면 숨고 창은 다시 잠든다.
+        view.tick(t0 + hide / 2);
+        assert!(view.bars.is_visible());
+        assert!(view.tick(t0 + hide + Duration::from_millis(1)));
+        assert!(!view.bars.is_visible() && !view.animating(t0 + hide * 2));
+        // 다시 굴리고 막대 위에 올리면(굵어진다) 시간이 지나도 숨지 않는다. 떠나면 그때부터 센다.
+        view.wheel(inside, 10);
+        view.tick(t0 + hide * 2);
+        let thumb = |view: &SettingsView| {
+            ScrollBars::v_thumb_for_test(view.vp, view.over + view.vp.h, view.scroll, 1.0)
+                .expect("a thumb")
+        };
+        let at = thumb(&view);
+        let (x, y) = (at.x + at.w / 2, at.y + at.h / 2);
+        view.on_event(&InputEvent::MouseMove { x, y });
+        assert!(view.tick(t0 + hide * 2), "thicker under the pointer");
+        view.tick(t0 + hide * 5);
+        assert!(view.bars.is_visible());
+        // 누르고 끌면 목록이 따라 밀린다 — 끄는 동안 카드는 그 입력을 받지 않는다.
+        let before = view.scroll;
+        view.on_event(&down(x, y));
+        assert!(view.dragging());
+        let out = view.on_event(&InputEvent::MouseMove { x, y: y + 20 });
+        assert!(out.redraw && view.scroll > before);
+        view.on_event(&InputEvent::MouseUp { x, y: y + 20 });
+        assert!(!view.dragging());
+        // 커서가 창을 떠나면 굵은 모습이 풀리고, 시간이 지나면 숨는다.
+        view.pointer_gone();
+        view.tick(t0 + hide * 6);
+        assert!(view.bars.is_visible());
+        view.tick(t0 + hide * 7 + Duration::from_millis(1));
+        assert!(!view.bars.is_visible());
     }
 }

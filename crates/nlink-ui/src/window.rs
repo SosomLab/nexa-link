@@ -285,6 +285,8 @@ struct App {
     trial_settings: bool,
     /// 설정 창 안의 마우스 자리 · 눌려 있는 보조 키.
     set_cursor: (i32, i32),
+    /// 설정 창의 커서가 지금 좌우 화살표인가(경계 위 · 끄는 중).
+    set_resizing: bool,
     mods: winit::keyboard::ModifiersState,
     /// Dock에 보이게 해 둔 상태(macOS · `None` = 아직 정하지 않았다).
     dock_shown: Option<bool>,
@@ -975,6 +977,7 @@ impl App {
             self.prefs.flash_hold_ms,
             self.prefs.flash_ms,
         );
+        apply_scrollbars(&self.prefs);
         self.settings_btn.set_label(crate::i18n::t(Text::Settings));
         // 설정 창: 언어가 바뀌었으면 카드를 새 글로 다시 만들고(읽어 둔 값은 넘어간다), 아니면 값만 올린다
         // (입력 중인 글 상자와 포커스를 건드리지 않게).
@@ -1238,6 +1241,15 @@ impl App {
             if self.alpha.set_settings(focused, Instant::now()) {
                 self.apply_alpha();
             }
+            // 형제 nexa-sql과 같다: 돌아오면 밖에서 바뀌었을 수 있는 것(로그인 항목 · 서비스 · 릴레이)을 다시 읽고,
+            // 떠나면 끌던 것을 놓고 · 올려 둔 것을 풀고 · 열린 목록을 닫는다(`ui.menus_close_on_blur`).
+            if focused {
+                self.ask_pane(PaneJob::Read);
+                self.redraw_settings();
+            } else {
+                let out = self.settings.window_blurred();
+                self.on_settings(out);
+            }
         }
         match event {
             WindowEvent::CloseRequested => self.close_settings(),
@@ -1276,9 +1288,14 @@ impl App {
                 self.on_settings(out);
             }
             WindowEvent::CursorLeft { .. } => {
-                let out = self
+                // 끄는 중(경계 · 스크롤 막대)에 창 밖으로 나간 것은 떠난 것이 아니다 — 손을 따라간다.
+                if self.settings.dragging() {
+                    return;
+                }
+                let mut out = self
                     .settings
                     .on_event(&InputEvent::MouseMove { x: -1, y: -1 });
+                out.redraw |= self.settings.pointer_gone();
                 self.on_settings(out);
             }
             WindowEvent::MouseInput {
@@ -1432,6 +1449,17 @@ impl App {
     fn on_settings(&mut self, out: Outcome) {
         if out.redraw {
             self.redraw_settings();
+        }
+        // 경계 위(끄는 중 포함)에서는 좌우 화살표 — 바뀔 때만 OS에 알린다.
+        let resizing = self.settings.resizing();
+        if std::mem::replace(&mut self.set_resizing, resizing) != resizing {
+            if let Some(set) = &self.set_win {
+                set.window.set_cursor(if resizing {
+                    winit::window::CursorIcon::ColResize
+                } else {
+                    winit::window::CursorIcon::Default
+                });
+            }
         }
         if !out.changes.is_empty() {
             self.apply(&out.changes);
@@ -1626,6 +1654,7 @@ pub(crate) fn run(
         notice,
         conf_noticed,
         controls: {
+            apply_scrollbars(&prefs);
             let mut controls = view::Controls::with_confirm_ms(prefs.confirm_ms);
             controls.set_copy_timing(prefs.copy_ms, prefs.flash_hold_ms, prefs.flash_ms);
             controls
@@ -1644,6 +1673,7 @@ pub(crate) fn run(
         want_settings: false,
         trial_settings: trial.settings,
         set_cursor: (0, 0),
+        set_resizing: false,
         mods: winit::keyboard::ModifiersState::empty(),
         dock_shown: None,
         set_win: None,
@@ -1698,6 +1728,16 @@ fn guard_taskbar(win: &Window) -> bool {
         Ok(RawWindowHandle::Win32(handle)) => nexa_sys::taskbar_guard::install(handle.hwnd.get()),
         _ => false,
     }
+}
+
+/// 스크롤 막대의 표시 방식을 형제 nexa-ui에 알린다(`ui.scrollbars` · `ui.scrollbar_hide_ms` — 프로세스 전역 한 곳 ·
+/// 0 = 숨기지 않는다 · 형제 nexa-sql의 `apply_scrollbars`와 같다).
+fn apply_scrollbars(prefs: &crate::prefs::Prefs) {
+    nexa_ctl::controls::scroll::set_hide_delay_ms(if prefs.scrollbars_always {
+        0
+    } else {
+        prefs.scrollbar_hide_ms
+    });
 }
 
 /// ⌘ / Ctrl과 함께 누른 글자 — 논리 키가 ASCII 알파벳이면 그것, 아니면 물리 키(한글 자판에서는 논리 키가
