@@ -780,20 +780,29 @@ impl App {
     fn on_tray(&mut self, el: &ActiveEventLoop, ev: nexa_tray::TrayEvent) {
         use nexa_tray::TrayEvent::{Activate, Item};
         match ev {
-            Activate | Item(crate::tray::OPEN) => {
-                self.unveil();
-                if let Some(w) = &self.window {
-                    w.set_visible(true);
-                    w.set_minimized(false);
-                    w.focus_window();
-                    w.request_redraw();
-                }
-                // Windows는 창을 다시 보일 때 확장 스타일을 새로 써서 투명도가 빠진다 — 보인 뒤 다시 건다.
-                self.apply_alpha();
+            Activate | Item(crate::tray::OPEN) => self.raise_main(),
+            // 설정: 주 창을 먼저 되살리고(숨어 있으면 설정 창이 기댈 창이 없다) 설정 창을 연다 — 이미 떠 있으면
+            // 앞으로 가져온다(형제 nexa-beep의 트레이 "설정"과 같은 차례).
+            Item(crate::tray::SETTINGS) => {
+                self.raise_main();
+                self.open_settings(el);
             }
             Item(crate::tray::QUIT) => el.exit(),
             Item(_) => {}
         }
+    }
+
+    /// 숨겼거나 줄여 둔 주 창을 다시 보이고 앞으로 가져온다.
+    fn raise_main(&mut self) {
+        self.unveil();
+        if let Some(w) = &self.window {
+            w.set_visible(true);
+            w.set_minimized(false);
+            w.focus_window();
+            w.request_redraw();
+        }
+        // Windows는 창을 다시 보일 때 확장 스타일을 새로 써서 투명도가 빠진다 — 보인 뒤 다시 건다.
+        self.apply_alpha();
     }
 
     /// 그릴 면을 잡는다(창을 만든 직후 · 숨겼던 창을 다시 보일 때).

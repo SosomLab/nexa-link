@@ -13,6 +13,8 @@ use crate::model::Agent;
 pub(crate) const OPEN: u32 = 1;
 /// 메뉴 "창 프로그램 끝내기"(에이전트는 그대로 돈다).
 pub(crate) const QUIT: u32 = 2;
+/// 메뉴 "설정" — 주 창을 되살리고 설정 창을 연다(형제 nexa-clip · nexa-beep의 트레이 메뉴와 같은 자리: 열기와 끝내기 사이).
+pub(crate) const SETTINGS: u32 = 3;
 
 /// 아이콘 한 변(픽셀).
 const SIDE: u32 = 32;
@@ -158,6 +160,11 @@ pub(crate) fn content(agent: &Agent) -> TrayContent {
                 enabled: true,
             },
             TrayItem::Action {
+                id: SETTINGS,
+                label: t(Msg::Settings).to_owned(),
+                enabled: true,
+            },
+            TrayItem::Action {
                 id: QUIT,
                 label: t(Msg::TrayQuit).to_owned(),
                 enabled: true,
@@ -190,7 +197,7 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_only_opens_and_quits() {
+    fn the_menu_only_opens_the_window_or_its_settings_and_quits() {
         let c = content(&Agent::Loading);
         let enabled: Vec<u32> = c
             .items
@@ -202,7 +209,29 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(enabled, [OPEN, QUIT], "nothing that changes the agent");
+        assert_eq!(
+            enabled,
+            [OPEN, SETTINGS, QUIT],
+            "nothing that changes the agent"
+        );
+        // "설정"은 열기와 끝내기 사이에, 설정 창의 이름 그대로.
+        assert!(c.items.iter().any(|it| matches!(it,
+            TrayItem::Action { id: SETTINGS, label, .. } if label == t(Msg::Settings))));
+        // 고르면 주 창을 되살린 뒤 설정 창을 연다(숨어 있던 창이면 설정 창이 기댈 창이 없다).
+        let window = include_str!("window.rs").replace("\r\n", "\n");
+        let arm = window
+            .split("Item(crate::tray::SETTINGS) => {")
+            .nth(1)
+            .and_then(|rest| rest.split("Item(crate::tray::QUIT)").next())
+            .expect("the settings arm");
+        let (raise, open) = (
+            arm.find("self.raise_main()"),
+            arm.find("self.open_settings(el)"),
+        );
+        assert!(
+            matches!((raise, open), (Some(a), Some(b)) if a < b),
+            "{arm}"
+        );
         // 맨 윗줄 = 앱 이름과 판, 그 아래 = 상태(둘 다 고를 수 없는 머리줄).
         let heads: Vec<&str> = c
             .items
