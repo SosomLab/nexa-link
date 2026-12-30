@@ -1563,9 +1563,10 @@ impl App {
         }
         watch.seen = seen;
         let file = watch.file.clone();
-        // 편집기에서 달라진 줄만 들인다(파일에는 모든 키가 있다 — 통째로 견주면 그동안 창에서 바꾼 값이 되돌아간다).
-        let read = crate::portable::read_file(&file).and_then(|text| {
-            crate::portable::read_json_since(&self.prefs, &watch.base, &text)
+        // 편집기에서 달라진 줄만 들인다(견줄 상대는 파일의 설정이다 — `disk_prefs`)(파일에는 모든 키가 있다 — 통째로 견주면 그동안 창에서 바꾼 값이 되돌아간다).
+        let read = disk_prefs(self.prefs_at.as_deref(), &self.prefs).and_then(|disk| {
+            let text = crate::portable::read_file(&file)?;
+            crate::portable::read_json_since(&disk, &watch.base, &text)
                 .map(|found| (found, text))
                 .map_err(|e| format!("{}: {e}", file.display()))
         });
@@ -1849,8 +1850,9 @@ impl App {
                 }
             }
             Port::Import => {
-                let read = crate::portable::read_file(file).and_then(|text| {
-                    crate::portable::read_json(&self.prefs, &text)
+                let read = disk_prefs(self.prefs_at.as_deref(), &self.prefs).and_then(|disk| {
+                    let text = crate::portable::read_file(file)?;
+                    crate::portable::read_json(&disk, &text)
                         .map_err(|e| format!("{}: {e}", file.display()))
                 });
                 match read {
@@ -2202,6 +2204,21 @@ fn apply_scrollbars(prefs: &crate::prefs::Prefs) {
     } else {
         prefs.scrollbar_hide_ms
     });
+}
+
+/// 가져올 값을 견줄 상대 — **파일에 적힌 설정**이다. 창이 쥔 값(`now`)은 저장에 실패해도 새 값이어서
+/// (화면에는 반영한다), 그것과 견주면 다시 들일 때 "달라진 것 없음"이 되어 끝내 파일에 들어가지 않는다.
+/// 설정 파일의 자리가 없는 창(시험)은 지금 값을 쓴다.
+fn disk_prefs(
+    at: Option<&std::path::Path>,
+    now: &crate::prefs::Prefs,
+) -> Result<crate::prefs::Prefs, String> {
+    match at {
+        Some(path) => {
+            crate::prefs::Prefs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+        }
+        None => Ok(now.clone()),
+    }
 }
 
 /// ⌘ / Ctrl과 함께 누른 글자 — 논리 키가 ASCII 알파벳이면 그것, 아니면 물리 키(한글 자판에서는 논리 키가

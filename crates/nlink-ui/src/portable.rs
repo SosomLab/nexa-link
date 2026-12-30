@@ -683,6 +683,16 @@ mod tests {
         let found = read_json_since(&prefs, &edited, &both).expect("both");
         assert_eq!(found.changed, [("ui.theme", "system".to_owned())]);
         assert_eq!(found.unknown, ["nope"]);
+        // 견줄 상대는 파일의 설정이다: 창이 저장하지 못한 값(메모리에만 1500)을 쥐고 있어도, 파일(3000)과
+        // 견주면 같은 글을 다시 들일 때 그 줄이 또 나온다 — 메모리와 견주면 비어서 끝내 저장되지 않는다.
+        let mut memory = prefs.clone();
+        memory.set("ui.confirm_ms", "1500").expect("memory");
+        assert!(read_json_since(&memory, &base, &edited)
+            .expect("memory")
+            .changed
+            .is_empty());
+        let again = read_json_since(&prefs, &base, &edited).expect("disk");
+        assert_eq!(again.changed, [("ui.confirm_ms", "1500".to_owned())]);
         // 기준이 JSON이 아니면 통째로 읽는다.
         let found = read_json_since(&prefs, "", &edited).expect("no base");
         assert_eq!(found.changed.len(), 2);
