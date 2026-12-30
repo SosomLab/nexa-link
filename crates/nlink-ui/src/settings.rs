@@ -577,7 +577,15 @@ impl SettingsView {
             let value = match &card.ctl {
                 _ if !entry.stored => continue,
                 Ctl::Combo(combo) => combo.selected_value(),
-                Ctl::Text(tb) => tb.text().trim().to_owned(),
+                Ctl::Text(tb) => {
+                    // 입력란의 글이 받을 수 없는 값이면 저장되지 않은 값이다 — 싣지 않는다
+                    // (범위 밖 숫자 · ASCII가 아닌 글 하나 때문에 전체 복사가 거절되지 않게).
+                    let text = tb.text().trim().to_owned();
+                    if registry::check(entry.key, &text).is_err() {
+                        continue;
+                    }
+                    text
+                }
                 Ctl::Switch(sw) => if sw.is_on() { "on" } else { "off" }.to_owned(),
                 Ctl::Info => continue,
             };
@@ -964,7 +972,8 @@ impl SettingsView {
                     }
                 }
                 if all && out.copy.is_some() {
-                    out.copy_all = Some(self.shown_as_text());
+                    // 실을 것이 없으면(릴레이처럼 `ui.conf` 밖의 카드만 보일 때) 키 하나만 복사한다.
+                    out.copy_all = Some(self.shown_as_text()).filter(|text| !text.is_empty());
                 }
                 self.tree.set_focused(self.tree.bounds().contains(p));
                 out.redraw = true;
@@ -2203,6 +2212,21 @@ mod tests {
         assert_eq!(all.lines().count() % 2, 0);
         view.pick(Group::Startup);
         assert_eq!(view.shown_as_text(), "", "login items are not in ui.conf");
+        // 입력란에 받을 수 없는 값이 적혀 있으면(저장되지 않은 값) 그 줄은 싣지 않는다.
+        view.pick(Group::Behavior);
+        draw_tall(&mut view);
+        assert!(view.shown_as_text().contains("\nui.confirm_ms="));
+        for card in &mut view.cards {
+            if let ("ui.confirm_ms", Ctl::Text(tb)) = (card.entry.key, &mut card.ctl) {
+                tb.set_text("한글");
+            }
+        }
+        let all = view.shown_as_text();
+        assert!(all.is_ascii() && !all.contains("ui.confirm_ms"), "{all}");
+        // 실을 것이 없는 분류에서 Shift+복사 = 키 하나만(빈 글로 클립보드가 거절하지 않게).
+        view.pick(Group::Network);
+        draw_tall(&mut view);
+        assert_eq!(view.shown_as_text(), "");
         // 한국어 화면에서도 글은 ASCII다(클립보드가 그것만 받는다) · 알림은 몇 개인지 알린다.
         assert!(all.is_ascii());
         view.pick(Group::General);
