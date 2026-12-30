@@ -1352,7 +1352,12 @@ impl App {
                         x,
                         y,
                         shift: self.mods.shift_key(),
-                        primary: false,
+                        // ⌘(macOS) · Ctrl(그 밖) — 복사 버튼과 함께 누르면 보이는 설정 전부를 복사한다.
+                        primary: if cfg!(target_os = "macos") {
+                            self.mods.super_key()
+                        } else {
+                            self.mods.control_key()
+                        },
                     },
                     ElementState::Released => InputEvent::MouseUp { x, y },
                 });
@@ -1525,9 +1530,17 @@ impl App {
         }
         if let Some(key) = out.copy {
             // 클립보드에 실제로 올라간 뒤에만 체크와 알림을 보인다.
-            match nlink_plat::clipboard::set_text(key) {
-                Ok(()) => self.settings.copied(key, Instant::now()),
-                Err(e) => self.settings.set_problem(key, Some(copy_failure(&e))),
+            let done = match &out.copy_all {
+                // Shift · ⌘/Ctrl과 함께 눌렀다 — 보이는 설정 전부(카드마다 두 줄).
+                Some(text) => nlink_plat::clipboard::set_lines(text).map(|()| {
+                    let count = text.lines().filter(|l| !l.starts_with('#')).count();
+                    self.settings.copied_all(key, count, Instant::now());
+                }),
+                None => nlink_plat::clipboard::set_text(key)
+                    .map(|()| self.settings.copied(key, Instant::now())),
+            };
+            if let Err(e) = done {
+                self.settings.set_problem(key, Some(copy_failure(&e)));
             }
             self.redraw_settings();
         }

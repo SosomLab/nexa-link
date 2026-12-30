@@ -234,6 +234,7 @@ catalog! {
     SwitchOn => "On", "켬";
     SwitchOff => "Off", "끔";
     CopiedKey => "Copied {}", "{} 복사했습니다";
+    CopiedShown => "Copied the {} settings shown", "보이는 설정 {}개를 복사했습니다";
     SettingsOf => "{} - Settings", "{} - 설정";
     Reading => "reading...", "읽는 중...";
     OpenWindowAtLogin => "Open this window", "이 창 열기";

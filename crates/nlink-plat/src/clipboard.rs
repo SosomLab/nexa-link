@@ -35,13 +35,16 @@ fn tools() -> Vec<(PathBuf, &'static [&'static str])> {
     }
 }
 
-/// 받을 수 있는 글인가(비어 있지 않은 ASCII · 제어 글자 없음 · 상한 안).
-fn acceptable(text: &str) -> Result<(), &'static str> {
+/// 받을 수 있는 글인가(비어 있지 않은 ASCII · 제어 글자 없음 · 상한 안). `lines`면 줄바꿈(`\n`)은 받는다.
+fn acceptable(text: &str, lines: bool) -> Result<(), &'static str> {
     if text.is_empty() {
         Err("nothing to copy")
     } else if text.len() > MAX_BYTES {
         Err("too long to copy")
-    } else if !text.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
+    } else if !text
+        .bytes()
+        .all(|b| b.is_ascii_graphic() || b == b' ' || (lines && b == b'\n'))
+    {
         Err("only plain ASCII text can be copied")
     } else {
         Ok(())
@@ -72,7 +75,17 @@ fn feed(program: &Path, args: &[&str], text: &str) -> io::Result<()> {
 
 /// 글을 클립보드에 올린다. 실패 = 받을 수 없는 글이거나, 쓸 도구가 없거나(Linux), 도구가 실패했다.
 pub fn set_text(text: &str) -> io::Result<()> {
-    acceptable(text).map_err(|why| io::Error::new(io::ErrorKind::InvalidInput, why))?;
+    set(text, false)
+}
+
+/// 여러 줄의 글을 클립보드에 올린다 — [`set_text`]와 같되 줄바꿈(`\n`)을 받는다(그 밖의 제어 글자와 ASCII 밖의
+/// 글자는 여전히 거절한다).
+pub fn set_lines(text: &str) -> io::Result<()> {
+    set(text, true)
+}
+
+fn set(text: &str, lines: bool) -> io::Result<()> {
+    acceptable(text, lines).map_err(|why| io::Error::new(io::ErrorKind::InvalidInput, why))?;
     let mut last = io::Error::new(io::ErrorKind::NotFound, "no clipboard tool");
     for (program, args) in tools() {
         match feed(&program, args, text) {
@@ -158,11 +171,22 @@ mod tests {
 
     #[test]
     fn only_short_plain_ascii_is_taken() {
-        assert!(acceptable("nlab3cde").is_ok());
-        assert!(acceptable("").is_err());
-        assert!(acceptable("한글").is_err(), "clip.exe would garble it");
-        assert!(acceptable("a\nb").is_err());
-        assert!(acceptable(&"a".repeat(MAX_BYTES + 1)).is_err());
+        assert!(acceptable("nlab3cde", false).is_ok());
+        assert!(acceptable("", false).is_err());
+        assert!(
+            acceptable("한글", false).is_err(),
+            "clip.exe would garble it"
+        );
+        assert!(acceptable("a\nb", false).is_err());
+        assert!(acceptable(&"a".repeat(MAX_BYTES + 1), false).is_err());
+        // 여러 줄로 올릴 때는 줄바꿈만 더 받는다(다른 제어 글자 · ASCII 밖의 글자는 그대로 거절).
+        assert!(acceptable("# a > b\nk=v\n", true).is_ok());
+        assert!(acceptable("a\tb", true).is_err() && acceptable("a\r\nb", true).is_err());
+        assert!(acceptable("한글\n", true).is_err() && acceptable("", true).is_err());
+        assert_eq!(
+            set_lines("a\u{1}\n").map_err(|e| e.kind()),
+            Err(io::ErrorKind::InvalidInput)
+        );
         // 받을 수 없는 글은 도구를 띄우기 전에 거절된다(시험이 사용자의 클립보드를 건드리지 않는다).
         assert_eq!(
             set_text("\u{1}").map_err(|e| e.kind()),

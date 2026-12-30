@@ -119,6 +119,8 @@ pub(crate) struct Outcome {
     pub(crate) relay: Option<RelayPick>,
     /// 복사 버튼을 누른 키(창이 클립보드에 올린 뒤 [`SettingsView::copied`]를 부른다).
     pub(crate) copy: Option<&'static str>,
+    /// Shift · ⌘/Ctrl을 누른 채 복사 버튼을 눌렀다 — 보이는 설정 전부를 적은 글(`copy`는 누른 카드의 키).
+    pub(crate) copy_all: Option<String>,
     /// 내보내기 · 가져오기 버튼을 눌렀다(창이 파일을 고르게 한 뒤 [`SettingsView::set_status`]로 결과를 알린다).
     pub(crate) port: Option<Port>,
     /// Edit JSON 버튼을 눌렀다(창이 설정을 JSON으로 적어 OS의 프로그램으로 열고, 저장되면 들인다).
@@ -554,6 +556,43 @@ impl SettingsView {
             .show(tf(Msg::CopiedKey, &[&key]), FlashTone::Ok, hold, fade);
     }
 
+    /// 보이는 설정 전부를 클립보드에 올렸다 — 누른 카드의 버튼을 체크로 바꾸고 몇 개인지 알린다.
+    pub(crate) fn copied_all(&mut self, key: &str, count: usize, now: Instant) {
+        self.copied(key, now);
+        if self.flash.active() {
+            let (hold, fade) = self.flash_ms;
+            self.flash
+                .show(tf(Msg::CopiedShown, &[&count]), FlashTone::Ok, hold, fade);
+        }
+    }
+
+    /// 보이는 설정(검색 · 분류 · 고급 · "변경"을 거친 것) 전부를 글로 — 카드마다 두 줄:
+    /// `# 분류 > 이름`과 `키=값`. 형제 nexa-sql · nexa-dir3 `shown_as_text`와 같은 짜임이되, 이 창의 클립보드는
+    /// ASCII만 받으므로(`nlink-plat`의 `clipboard` — Windows의 `clip.exe`가 그 밖의 글자를 깨뜨린다) 분류와 이름은
+    /// 늘 영어로, 사이는 `›` 대신 `>`로 적는다. `ui.conf`에 적히는 설정만 싣는다(로그인 항목 · 릴레이는 빠진다).
+    fn shown_as_text(&self) -> String {
+        let mut out = String::new();
+        for card in self.cards.iter().filter(|c| self.shows(c)) {
+            let entry = card.entry;
+            let value = match &card.ctl {
+                _ if !entry.stored => continue,
+                Ctl::Combo(combo) => combo.selected_value(),
+                Ctl::Text(tb) => tb.text().trim().to_owned(),
+                Ctl::Switch(sw) => if sw.is_on() { "on" } else { "off" }.to_owned(),
+                Ctl::Info => continue,
+            };
+            let en = |msg| crate::i18n::tr(Lang::En, msg);
+            out.push_str(&format!(
+                "# {} > {}\n{}={}\n",
+                en(entry.cat.label()),
+                en(entry.label),
+                entry.key,
+                value
+            ));
+        }
+        out
+    }
+
     /// 지금 보일 카드인가.
     fn shows(&self, card: &Card) -> bool {
         self.pass(card) == Pass::Show
@@ -903,8 +942,15 @@ impl SettingsView {
             }
         }
         match *ev {
-            InputEvent::MouseDown { x, y, .. } => {
+            InputEvent::MouseDown {
+                x,
+                y,
+                shift,
+                primary,
+            } => {
                 let p = Point { x, y };
+                // Shift · ⌘/Ctrl + 복사 버튼 = 보이는 설정 전부를 글로(형제 nexa-sql · nexa-dir3의 설정 창과 같다).
+                let all = shift || primary;
                 self.search.set_focused(self.search.bounds().contains(p));
                 for card in &mut self.cards {
                     let over = card.ctl_bounds().contains(p);
@@ -916,6 +962,9 @@ impl SettingsView {
                     if card.copy.hit(p) && !card.entry.key.is_empty() {
                         out.copy = Some(card.entry.key);
                     }
+                }
+                if all && out.copy.is_some() {
+                    out.copy_all = Some(self.shown_as_text());
                 }
                 self.tree.set_focused(self.tree.bounds().contains(p));
                 out.redraw = true;
@@ -1526,6 +1575,9 @@ mod tests {
         out.relay = out.relay.or(up.relay);
         out.port = out.port.or(up.port);
         out.edit_json |= up.edit_json;
+        if up.copy_all.is_some() {
+            out.copy_all = up.copy_all;
+        }
         out.close |= up.close;
         out.redraw |= up.redraw;
         out
@@ -2108,6 +2160,61 @@ mod tests {
         assert!(agent.contains(&format!(
             "PUBLIC_RELAY_URL: &str = \"https://{PUBLIC_RELAY_HOST}\""
         )));
+    }
+
+    /// Shift · ⌘/Ctrl과 함께 복사 버튼을 누르면 보이는 설정 전부가 글로 나온다(카드마다 `# 분류 > 이름`과 `키=값`).
+    #[test]
+    fn a_copy_button_pressed_with_shift_or_the_command_key_copies_every_setting_shown() {
+        let mut view = view();
+        draw(&mut view);
+        click_tree(&mut view, "Language");
+        draw(&mut view);
+        let copy = card(&view, Id::Lang).copy.rect();
+        let press = |view: &mut SettingsView, shift: bool, primary: bool| {
+            view.on_event(&InputEvent::MouseDown {
+                x: copy.x + 2,
+                y: copy.y + 2,
+                shift,
+                primary,
+            })
+        };
+        // 그냥 누르면 키 하나.
+        let out = press(&mut view, false, false);
+        assert!(out.copy == Some("ui.lang") && out.copy_all.is_none());
+        for (shift, primary) in [(true, false), (false, true)] {
+            let out = press(&mut view, shift, primary);
+            assert_eq!(out.copy, Some("ui.lang"));
+            assert_eq!(
+                out.copy_all.as_deref(),
+                Some("# Language > Language\nui.lang=system\n")
+            );
+        }
+        // 큰 분류에서는 그 아래 보이는 것 전부 — 고급을 끄면 고급 항목은 빠지고, `ui.conf`의 것이 아닌 카드도 빠진다.
+        view.pick(Group::General);
+        view.bar.set_advanced(false);
+        draw_tall(&mut view);
+        let all = view.shown_as_text();
+        assert!(
+            all.starts_with("# Appearance > Theme\nui.theme=system\n"),
+            "{all}"
+        );
+        assert!(all.contains("\n# Language > Language\nui.lang=system\n"));
+        assert!(!all.contains("ui.blur_grace_ms") && !all.contains("ui.settings_advanced"));
+        assert_eq!(all.lines().count() % 2, 0);
+        view.pick(Group::Startup);
+        assert_eq!(view.shown_as_text(), "", "login items are not in ui.conf");
+        // 한국어 화면에서도 글은 ASCII다(클립보드가 그것만 받는다) · 알림은 몇 개인지 알린다.
+        assert!(all.is_ascii());
+        view.pick(Group::General);
+        draw(&mut view);
+        view.copied_all("ui.theme", 4, Instant::now());
+        assert!(says(&draw(&mut view), "Copied the 4 settings shown"));
+        // 창은 그 글을 여러 줄을 받는 길로 올린다.
+        let window = include_str!("window.rs").replace("\r\n", "\n");
+        assert!(window.contains("nlink_plat::clipboard::set_lines(text)"));
+        assert!(
+            window.contains("self.mods.super_key()") && window.contains("self.mods.control_key()")
+        );
     }
 
     #[test]
