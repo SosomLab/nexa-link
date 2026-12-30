@@ -2,7 +2,7 @@
 //! `connect_hint`는 안내만 하고, `open`은 OS가 정해 둔 프로그램이 있는 조합만 실제로 띄운다.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use nlink_core::service::Service;
 
@@ -64,6 +64,48 @@ pub fn open_command(
         (Service::Vnc, OsKind::MacOs) => Some((mac_open(), vec![format!("vnc://{ip}:{port}")])),
         _ => None,
     }
+}
+
+/// 파일을 OS가 그 형식에 이어 둔 프로그램으로 여는 명령(순수 · 프로그램은 절대 경로로만 — PATH의 같은 이름을 띄우지 않는다).
+/// Windows = `explorer.exe`(GUI 프로그램 — 콘솔을 띄우지 않는다 · `cmd /C start`를 쓰지 않는다) · macOS = `open` ·
+/// 그 밖 = `xdg-open`.
+pub fn file_command(file: &Path, os: OsKind, system_root: Option<&str>) -> (PathBuf, Vec<String>) {
+    let program = match os {
+        OsKind::Windows => PathBuf::from(
+            system_root
+                .filter(|r| !r.is_empty())
+                .unwrap_or(r"C:\Windows"),
+        )
+        .join("explorer.exe"),
+        OsKind::MacOs => PathBuf::from("/usr/bin/open"),
+        OsKind::Xdg => PathBuf::from("/usr/bin/xdg-open"),
+    };
+    (program, vec![file.display().to_string()])
+}
+
+/// 파일을 OS가 이어 둔 프로그램으로 연다(콘솔 창 없이 — 깔때기 `background_command`). 띄우지 못하면 까닭을
+/// 돌려준다(부른 쪽이 파일의 자리를 알려 손으로 열게 한다).
+///
+/// macOS의 `open`은 넘겨주고 곧 끝나므로 끝 코드를 본다. `explorer.exe`는 잘 열고도 0이 아닌 값으로 끝나고
+/// `xdg-open`은 프로그램이 닫힐 때까지 돌 수 있어, 둘은 띄우기만 한다.
+pub fn open_file(file: &Path, os: OsKind) -> Result<(), String> {
+    let root = std::env::var("SystemRoot").ok();
+    let (program, args) = file_command(file, os, root.as_deref());
+    let mut command = crate::platform::background_command(&program);
+    command.args(&args);
+    let shown = program.display();
+    if os == OsKind::MacOs {
+        let status = command.status().map_err(|e| format!("{shown}: {e}"))?;
+        return if status.success() {
+            Ok(())
+        } else {
+            Err(format!("{shown} could not open {}", file.display()))
+        };
+    }
+    command
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("{shown}: {e}"))
 }
 
 /// `local`에 열린 `service`를 OS의 기본 원격 프로그램으로 연다(콘솔 창 없이 — 깔때기 `background_command`).
@@ -149,6 +191,26 @@ mod tests {
                 "{service} {os:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_file_is_opened_by_the_os_program_named_by_its_full_path() {
+        let file = Path::new("some folder").join("ui.json");
+        let shown = file.display().to_string();
+        let (program, args) = file_command(&file, OsKind::Windows, Some(r"D:\Win"));
+        assert_eq!(program, Path::new(r"D:\Win").join("explorer.exe"));
+        // 경로는 인자 하나다(빈칸이 있어도 나뉘지 않는다 · 셸을 거치지 않는다).
+        assert_eq!(args, std::slice::from_ref(&shown));
+        let (program, _) = file_command(&file, OsKind::Windows, None);
+        assert_eq!(program, Path::new(r"C:\Windows").join("explorer.exe"));
+        assert_eq!(
+            file_command(&file, OsKind::MacOs, None),
+            (PathBuf::from("/usr/bin/open"), vec![shown.clone()])
+        );
+        assert_eq!(
+            file_command(&file, OsKind::Xdg, None),
+            (PathBuf::from("/usr/bin/xdg-open"), vec![shown])
+        );
     }
 
     #[test]
