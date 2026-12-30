@@ -2384,7 +2384,8 @@ mod tests {
             assert!(!picker_drops_repeat(named, true, false), "{named:?}");
         }
         // 선택기의 키가 가는 길이 이 판정을 거친다(빠지면 되풀이가 그대로 간다).
-        let source = include_str!("window.rs");
+        // Windows의 체크아웃은 줄 끝이 CRLF다 — 함수의 끝을 찾기 전에 맞춘다.
+        let source = include_str!("window.rs").replace("\r\n", "\n");
         let at = source.find("fn picker_key(").expect("picker_key");
         let body = &source[at..at + source[at..].find("\n    }\n").expect("end")];
         let guard = body.find("picker_drops_repeat(").expect("guard");
