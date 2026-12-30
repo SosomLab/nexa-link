@@ -1563,7 +1563,8 @@ impl App {
         }
         watch.seen = seen;
         let file = watch.file.clone();
-        // 편집기에서 달라진 줄만 들인다(견줄 상대는 파일의 설정이다 — `disk_prefs`)(파일에는 모든 키가 있다 — 통째로 견주면 그동안 창에서 바꾼 값이 되돌아간다).
+        // 편집기에서 달라진 줄만 들인다 — JSON 파일에는 모든 키가 있어서 통째로 견주면
+        // 그동안 창에서 바꾼 값이 되돌아간다. 견줄 상대는 파일의 설정이다(`disk_prefs`).
         let read = disk_prefs(self.prefs_at.as_deref(), &self.prefs).and_then(|disk| {
             let text = crate::portable::read_file(&file)?;
             crate::portable::read_json_since(&disk, &watch.base, &text)
