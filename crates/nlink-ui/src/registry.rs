@@ -310,7 +310,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
         Cat::Notices,
         (Msg::FlashHold, Msg::FlashHoldDesc),
         FLASH_HOLD,
-        "1200",
+        "2000",
     )),
     advanced(stored(
         Id::FlashMs,
@@ -318,7 +318,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
         Cat::Notices,
         (Msg::FlashFade, Msg::FlashFadeDesc),
         FLASH_FADE,
-        "600",
+        "3000",
     )),
     stored(
         Id::FlashShape,

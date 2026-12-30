@@ -133,8 +133,8 @@ cargo build --release          # needs the sibling repository ../nexa-ui next to
   | `ui.settings_advanced` | on / off | off | The **Advanced** switch of the settings window (it writes this itself; there is no card for it) |
   | `ui.confirm_ms` | 1000-30000 | 3000 | How long Stop, Revoke and Disconnect wait for the second press (ms) |
   | `ui.copy_feedback_ms` | 300-10000 | 2000 | How long a copy button shows its check mark (ms) |
-  | `ui.flash_hold_ms` | 0-30000 | 1200 | How long a notice such as "Copied" stays before it fades (ms; 0 = it starts to fade at once) |
-  | `ui.flash_ms` | 200-30000 | 600 | How long that notice takes to fade out (ms) |
+  | `ui.flash_hold_ms` | 0-30000 | 2000 | How long a notice such as "Copied" stays before it fades (ms; 0 = it starts to fade at once) |
+  | `ui.flash_ms` | 200-30000 | 3000 | How long that notice takes to fade out (ms) |
   | `ui.flash_shape` | `rect`, `rounded`, `none` | `rounded` | Background box of that notice: rectangle, rounded corners, or none (text only) |
 
   Transparency works on Windows, macOS and Linux with X11; it has no effect on Wayland. The same settings can be changed without a window with `nexa-link-ui --set ui.confirm_ms=5000`, or by editing the file and opening the window again (a value it cannot use is shown as the first line and the default is used; saving any choice in Settings then removes such lines). `--dump` and `--press` always print English, and text that comes from the agent or the OS (error details, service names) is shown as it is.

@@ -41,8 +41,8 @@ pub(crate) const TRANSPARENCY_BLUR_DEFAULT: u64 = 10;
 /// 기본값(범위와 기본값의 원천은 항목 표 `registry` — 시험이 둘을 대조한다).
 pub(crate) const COPY_MS_DEFAULT: u64 = nexa_ctl::controls::COPY_FEEDBACK_MS;
 /// "복사했습니다" 알림이 그대로 보이는 시간과 사라지는 데 걸리는 시간(ms).
-pub(crate) const FLASH_HOLD_MS_DEFAULT: u64 = 1200;
-pub(crate) const FLASH_MS_DEFAULT: u64 = 600;
+pub(crate) const FLASH_HOLD_MS_DEFAULT: u64 = 2000;
+pub(crate) const FLASH_MS_DEFAULT: u64 = 3000;
 /// 확인 대기 시간(사용자 2026-12-27: 10초는 길다 · 3000ms).
 pub(crate) const CONFIRM_MS_DEFAULT: u64 = 3000;
 
