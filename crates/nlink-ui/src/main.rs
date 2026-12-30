@@ -15,6 +15,7 @@
 mod alpha;
 mod i18n;
 mod model;
+mod portable;
 mod prefs;
 mod registry;
 mod settings;
@@ -31,6 +32,7 @@ use i18n::{t, tf, Msg};
 
 const USAGE_TEXT: &str =
     "usage: nexa-link-ui [--dump] [--set <key>=<value>] [--home <dir> | --system]
+       nexa-link-ui --export <file> | --import <file> [--home <dir> | --system]
        nexa-link-ui --start-agent [--home <dir>]
 
   --dump         print what the window would show and exit (no window)
@@ -41,7 +43,14 @@ const USAGE_TEXT: &str =
   --set <key>=<value>
                  change a setting of the window and exit (no window); the
                  same settings as the Settings window:
-{SET_KEYS}  --no-tray      no tray icon; closing the window quits
+{SET_KEYS}  --export <file>
+                 write the settings of the window to a JSON file and exit
+                 ('-' prints them); the tunnel's settings.conf is not part of it
+  --import <file>
+                 read such a file into the settings of the window and exit; keys
+                 this version does not know and values it does not accept are
+                 skipped and named
+  --no-tray      no tray icon; closing the window quits
                  (with a tray icon, closing only hides the window)
   --hidden       start with only the tray icon (the window opens from it); this is
                  how the window starts at login when you switch that on in Settings
@@ -82,6 +91,9 @@ struct Args {
     start_agent: bool,
     /// `--set`으로 바꿀 설정(키, 값).
     set: Option<(String, String)>,
+    /// `--export` · `--import`의 파일(`-` = 표준 출력 — 내보내기만).
+    export: Option<String>,
+    import: Option<String>,
 }
 
 fn parse(args: &[&str]) -> Result<Args, String> {
@@ -103,6 +115,14 @@ fn parse(args: &[&str]) -> Result<Args, String> {
                     .split_once('=')
                     .ok_or_else(|| format!("'{pair}' is not <key>=<value>"))?;
                 out.set = Some((key.to_owned(), value.to_owned()));
+            }
+            "--export" => {
+                let file = it.next().ok_or("--export needs a file ('-' prints)")?;
+                out.export = Some((*file).to_owned());
+            }
+            "--import" => {
+                let file = it.next().ok_or("--import needs a file")?;
+                out.import = Some((*file).to_owned());
             }
             "--settings" if cfg!(debug_assertions) => out.settings = true,
             "--then-hide" if cfg!(debug_assertions) => out.then_hide = true,
@@ -144,11 +164,14 @@ fn parse(args: &[&str]) -> Result<Args, String> {
         + u8::from(out.press.is_some())
         + u8::from(out.frames.is_some())
         + u8::from(out.set.is_some())
+        + u8::from(out.export.is_some())
+        + u8::from(out.import.is_some())
         + u8::from(out.start_agent)
         > 1
     {
         return Err(
-            "--dump, --press, --frames, --set and --start-agent cannot be used together".to_owned(),
+            "--dump, --press, --frames, --set, --export, --import and --start-agent cannot be used together"
+                .to_owned(),
         );
     }
     if out.start_agent && out.system {
@@ -197,6 +220,51 @@ fn prefs_path(args: &Args, home: &Path) -> Option<PathBuf> {
 /// 도움말 — `--set`이 받는 키는 항목 표(`registry`)에서 나온다(설정 창과 같은 표).
 fn usage() -> String {
     USAGE_TEXT.replace("{SET_KEYS}", &registry::set_help())
+}
+
+/// 명령 하나의 끝 — 못 했으면 까닭을 표준 오류에 적고 1로 끝난다.
+fn done(result: Result<(), String>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("nexa-link-ui: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// 창의 설정을 파일로 내보낸다(`-` = 표준 출력 · 설정 창의 Export와 같은 글).
+fn export_prefs(path: Option<&Path>, file: &str) -> Result<(), String> {
+    let path = path.ok_or("cannot find a settings folder for this user")?;
+    if file == "-" {
+        say_text(&portable::to_json(&prefs::Prefs::load(path)));
+        return Ok(());
+    }
+    let count = portable::export_to(path, Path::new(file))?;
+    say!("exported {count} settings to {file}");
+    Ok(())
+}
+
+/// 파일의 설정을 창의 설정에 들인다(설정 창의 Import와 같은 일). 건너뛴 것은 표준 오류에 하나씩 적는다.
+fn import_prefs(path: Option<&Path>, file: &str) -> Result<(), String> {
+    let path = path.ok_or("cannot find a settings folder for this user")?;
+    let (_, found) = portable::import_from(path, Path::new(file))?;
+    for (key, value) in &found.changed {
+        say!("{key} = {value}");
+    }
+    for key in &found.unknown {
+        eprintln!("nexa-link-ui: skipped '{key}': unknown setting");
+    }
+    for (key, value) in &found.invalid {
+        eprintln!("nexa-link-ui: skipped '{key}': '{value}' is not accepted");
+    }
+    say!(
+        "imported {file}: {} changed, {} skipped ({})",
+        found.changed.len(),
+        found.skipped(),
+        path.display()
+    );
+    Ok(())
 }
 
 /// 창의 설정 하나를 바꿔 저장한다(설정 화면과 같은 일 — 창 없이).
@@ -581,6 +649,12 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let Some(file) = &args.export {
+        return done(export_prefs(prefs_path(&args, &home).as_deref(), file));
+    }
+    if let Some(file) = &args.import {
+        return done(import_prefs(prefs_path(&args, &home).as_deref(), file));
+    }
     if args.start_agent {
         // 로그인 항목이 부른다(Windows — 콘솔 창 없이 띄우려고 창 프로그램을 거친다). 이미 떠 있으면 그대로 둔다.
         let status = nlink_core::control::Request::Status.encode();
@@ -882,6 +956,18 @@ mod tests {
         assert!(set_pref(None, "ui.theme", "dark").is_err());
         assert_eq!(prefs::Prefs::load(&path), saved);
         assert!(parse(&["--set", "ui.theme"]).is_err());
+        // 내보내기 · 가져오기는 파일 하나를 받고, 다른 일과 함께 쓰지 못한다.
+        assert_eq!(
+            parse(&["--export", "-"]).map(|a| a.export),
+            Ok(Some("-".to_owned()))
+        );
+        assert_eq!(
+            parse(&["--import", "x.json", "--home", "h"]).map(|a| a.import),
+            Ok(Some("x.json".to_owned()))
+        );
+        assert!(parse(&["--export"]).is_err() && parse(&["--import"]).is_err());
+        assert!(parse(&["--export", "a", "--import", "b"]).is_err());
+        assert!(parse(&["--import", "a", "--dump"]).is_err());
         assert!(parse(&["--set", "a=b", "--dump"]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -963,6 +1049,8 @@ mod tests {
                 hidden: false,
                 start_agent: false,
                 set: None,
+                export: None,
+                import: None,
             })
         );
         assert!(parse(&["--hidden"]).is_ok_and(|a| a.hidden));

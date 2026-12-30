@@ -1,0 +1,502 @@
+//! 창의 설정을 파일로 내보내고 가져온다(형제 nexa-sql의 설정 내보내기 · 가져오기와 같은 꼴 —
+//! `nsql-settings/src/json.rs`: 키를 점으로 나눠 겹친 JSON · `_`로 시작하는 키는 안내라 가져올 때 건너뛴다 ·
+//! 모르는 키와 받지 않는 값은 건너뛰고 무엇을 건너뛰었는지 알린다 · 바뀐 키만 적용한다).
+//!
+//! 범위는 **창의 설정(`ui.conf`)뿐**이다. 터널의 `settings.conf`는 창이 직접 만지지 않으므로(DR-18) 여기에 없고,
+//! 그래서 비밀(`net.relay_token`)이 실릴 길도 없다. 로그인 항목 · 시스템 서비스 · 릴레이처럼 `ui.conf`에 적히지
+//! 않는 항목도 없다. 창의 모양(이 PC에서만 뜻이 있는 것 — 분류 목록의 폭)은 내보내지 않는다.
+//!
+//! 창의 버튼과 명령줄(`--export` · `--import`)이 같은 함수를 쓴다(DR-18).
+
+use std::path::Path;
+
+use crate::prefs::Prefs;
+use crate::registry::{self, Entry, Kind};
+
+/// 내보내지 않는 키 — 이 PC의 창 모양(다른 PC로 옮길 값이 아니다). 파일에 들어 있으면 가져오기는 받는다.
+const STATE_KEYS: &[&str] = &[crate::prefs::KEY_SETTINGS_NAV_WIDTH];
+
+/// 가져올 파일의 크기 상한(설정 파일은 몇 백 바이트다 — 잘못 고른 큰 파일을 통째로 읽지 않는다).
+const MAX_BYTES: u64 = 1024 * 1024;
+
+/// 겹침의 상한(설정 키는 두 마디다).
+const MAX_DEPTH: usize = 16;
+
+/// 내보내는 항목들(표의 차례).
+fn exported() -> impl Iterator<Item = &'static Entry> {
+    registry::stored_entries().filter(|e| !STATE_KEYS.contains(&e.key))
+}
+
+/// 내보내는 항목의 수(알림에 쓴다).
+pub(crate) fn exported_count() -> usize {
+    exported().count()
+}
+
+/// 설정을 JSON 글로(기본값인 것도 모두 적는다 — 받는 쪽의 값이 무엇이든 같은 설정이 되게).
+pub(crate) fn to_json(prefs: &Prefs) -> String {
+    let mut out = String::from("{\n");
+    out.push_str(
+        "  \"_comment\": \"Nexa Link window settings (ui.conf). Import with the Settings window or 'nexa-link-ui --import <file>'. Unknown keys are ignored.\",\n",
+    );
+    // 키의 첫 마디로 묶는다(지금은 모두 `ui`).
+    let mut groups: Vec<(&str, Vec<(&str, String)>)> = Vec::new();
+    for entry in exported() {
+        let (head, tail) = entry.key.split_once('.').unwrap_or(("", entry.key));
+        let value = prefs
+            .get(entry.key)
+            .unwrap_or_else(|| entry.default.to_owned());
+        let text = match entry.kind {
+            Kind::Int { .. } => value,
+            Kind::Bool => (value == "on").to_string(),
+            _ => quote(&value),
+        };
+        match groups.iter_mut().find(|(name, _)| *name == head) {
+            Some((_, items)) => items.push((tail, text)),
+            None => groups.push((head, vec![(tail, text)])),
+        }
+    }
+    for (g, (head, items)) in groups.iter().enumerate() {
+        out.push_str(&format!("  {}: {{\n", quote(head)));
+        for (i, (name, text)) in items.iter().enumerate() {
+            let comma = if i + 1 < items.len() { "," } else { "" };
+            out.push_str(&format!("    {}: {text}{comma}\n", quote(name)));
+        }
+        out.push_str(if g + 1 < groups.len() {
+            "  },\n"
+        } else {
+            "  }\n"
+        });
+    }
+    out.push_str("}\n");
+    out
+}
+
+fn quote(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// 가져오기의 결과.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Import {
+    /// 값이 실제로 바뀌는 키와 새 값(파일에 적는 꼴).
+    pub(crate) changed: Vec<(&'static str, String)>,
+    /// 이 판이 모르는 키(건너뜀).
+    pub(crate) unknown: Vec<String>,
+    /// 받지 않는 값(키, 값 — 건너뜀).
+    pub(crate) invalid: Vec<(String, String)>,
+}
+
+impl Import {
+    /// 건너뛴 줄의 수.
+    pub(crate) fn skipped(&self) -> usize {
+        self.unknown.len() + self.invalid.len()
+    }
+}
+
+/// JSON 글을 지금 설정과 견줘 무엇이 바뀌는지 낸다(순수 — 저장은 부르는 쪽이 한다). 글이 JSON이 아니면 까닭(영어).
+pub(crate) fn read_json(prefs: &Prefs, text: &str) -> Result<Import, String> {
+    let root = Parser::new(text).document()?;
+    let Json::Obj(_) = root else {
+        return Err("not a settings file: the top level is not a JSON object".to_owned());
+    };
+    let mut flat = Vec::new();
+    flatten("", root, &mut flat);
+    let mut out = Import::default();
+    for (key, value) in flat {
+        // `_comment` 같은 안내는 어느 깊이에 있든 건너뛴다.
+        if key.split('.').any(|part| part.starts_with('_')) {
+            continue;
+        }
+        let Some(entry) = registry::find(&key).filter(|e| e.stored) else {
+            out.unknown.push(key);
+            continue;
+        };
+        let raw = match value {
+            Json::Bool(on) => if on { "on" } else { "off" }.to_owned(),
+            Json::Num(n) => n,
+            Json::Str(s) => s.trim().to_owned(),
+            Json::Null | Json::Arr | Json::Obj(_) => {
+                out.invalid.push((key, "(not a single value)".to_owned()));
+                continue;
+            }
+        };
+        if registry::check(entry.key, &raw).is_err() {
+            out.invalid.push((key, raw));
+            continue;
+        }
+        if prefs.get(entry.key).as_deref() != Some(raw.as_str()) {
+            out.changed.push((entry.key, raw));
+        }
+    }
+    Ok(out)
+}
+
+fn flatten(prefix: &str, value: Json, out: &mut Vec<(String, Json)>) {
+    match value {
+        Json::Obj(items) => {
+            for (name, child) in items {
+                let key = if prefix.is_empty() {
+                    name
+                } else {
+                    format!("{prefix}.{name}")
+                };
+                flatten(&key, child, out);
+            }
+        }
+        other => out.push((prefix.to_owned(), other)),
+    }
+}
+
+/// 설정 파일(`ui.conf`)의 지금 값을 `file`로 내보낸다. 적은 항목의 수를 돌려준다.
+pub(crate) fn export_to(prefs_path: &Path, file: &Path) -> Result<usize, String> {
+    let prefs = Prefs::load(prefs_path);
+    std::fs::write(file, to_json(&prefs)).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(exported_count())
+}
+
+/// `file`의 설정을 `ui.conf`에 들인다 — 바뀌는 키만 고쳐 저장한다(다른 줄 · 모르는 키는 그대로).
+/// 저장한 설정과 무엇을 바꾸고 건너뛰었는지를 돌려준다.
+pub(crate) fn import_from(prefs_path: &Path, file: &Path) -> Result<(Prefs, Import), String> {
+    let named = |e: std::io::Error| format!("{}: {e}", file.display());
+    let size = std::fs::metadata(file).map_err(named)?.len();
+    if size > MAX_BYTES {
+        return Err(format!(
+            "{}: too large to be a settings file",
+            file.display()
+        ));
+    }
+    let text = std::fs::read_to_string(file).map_err(named)?;
+    let found = read_json(&Prefs::load(prefs_path), &text)
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    let pairs: Vec<(&str, &str)> = found
+        .changed
+        .iter()
+        .map(|(key, value)| (*key, value.as_str()))
+        .collect();
+    let prefs = Prefs::update(prefs_path, &pairs)?;
+    Ok((prefs, found))
+}
+
+/// 읽은 JSON(설정에 쓰는 만큼만 — 배열은 안을 보지 않는다).
+#[derive(Debug, PartialEq, Eq)]
+enum Json {
+    Null,
+    Bool(bool),
+    /// 숫자는 적힌 글 그대로(정수인지는 항목 표가 본다).
+    Num(String),
+    Str(String),
+    Arr,
+    Obj(Vec<(String, Json)>),
+}
+
+struct Parser<'a> {
+    rest: &'a str,
+}
+
+impl<'a> Parser<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            rest: text.trim_start_matches('\u{feff}'),
+        }
+    }
+
+    fn document(mut self) -> Result<Json, String> {
+        let value = self.value(0)?;
+        self.space();
+        if self.rest.is_empty() {
+            Ok(value)
+        } else {
+            Err(self.bad("text after the end"))
+        }
+    }
+
+    fn bad(&self, what: &str) -> String {
+        format!("not valid JSON ({what})")
+    }
+
+    fn space(&mut self) {
+        self.rest = self.rest.trim_start_matches([' ', '\t', '\r', '\n']);
+    }
+
+    fn eat(&mut self, c: char) -> bool {
+        match self.rest.strip_prefix(c) {
+            Some(rest) => {
+                self.rest = rest;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn word(&mut self, word: &str, value: Json) -> Result<Json, String> {
+        match self.rest.strip_prefix(word) {
+            Some(rest) => {
+                self.rest = rest;
+                Ok(value)
+            }
+            None => Err(self.bad("an unknown word")),
+        }
+    }
+
+    fn value(&mut self, depth: usize) -> Result<Json, String> {
+        if depth > MAX_DEPTH {
+            return Err(self.bad("nested too deep"));
+        }
+        self.space();
+        match self.rest.chars().next() {
+            Some('{') => self.object(depth),
+            Some('[') => self.array(depth),
+            Some('"') => self.string().map(Json::Str),
+            Some('t') => self.word("true", Json::Bool(true)),
+            Some('f') => self.word("false", Json::Bool(false)),
+            Some('n') => self.word("null", Json::Null),
+            Some(c) if c == '-' || c.is_ascii_digit() => {
+                let end = self
+                    .rest
+                    .find(|c: char| {
+                        !(c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E'))
+                    })
+                    .unwrap_or(self.rest.len());
+                let (number, rest) = self.rest.split_at(end);
+                self.rest = rest;
+                Ok(Json::Num(number.to_owned()))
+            }
+            _ => Err(self.bad("a value is missing")),
+        }
+    }
+
+    fn object(&mut self, depth: usize) -> Result<Json, String> {
+        self.eat('{');
+        let mut items = Vec::new();
+        self.space();
+        if self.eat('}') {
+            return Ok(Json::Obj(items));
+        }
+        loop {
+            self.space();
+            let name = self.string()?;
+            self.space();
+            if !self.eat(':') {
+                return Err(self.bad("':' is missing"));
+            }
+            items.push((name, self.value(depth + 1)?));
+            self.space();
+            if self.eat('}') {
+                return Ok(Json::Obj(items));
+            }
+            if !self.eat(',') {
+                return Err(self.bad("',' or '}' is missing"));
+            }
+        }
+    }
+
+    fn array(&mut self, depth: usize) -> Result<Json, String> {
+        self.eat('[');
+        self.space();
+        if self.eat(']') {
+            return Ok(Json::Arr);
+        }
+        loop {
+            self.value(depth + 1)?;
+            self.space();
+            if self.eat(']') {
+                return Ok(Json::Arr);
+            }
+            if !self.eat(',') {
+                return Err(self.bad("',' or ']' is missing"));
+            }
+        }
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        if !self.eat('"') {
+            return Err(self.bad("a quoted name or text is missing"));
+        }
+        let mut out = String::new();
+        let mut chars = self.rest.char_indices();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '"' => {
+                    self.rest = &self.rest[i + 1..];
+                    return Ok(out);
+                }
+                '\\' => match chars.next().map(|(_, c)| c) {
+                    Some('n') => out.push('\n'),
+                    Some('t') => out.push('\t'),
+                    Some('r') => out.push('\r'),
+                    Some('b') => out.push('\u{8}'),
+                    Some('f') => out.push('\u{c}'),
+                    Some('u') => {
+                        let hex: String = chars.by_ref().take(4).map(|(_, c)| c).collect();
+                        let code = u32::from_str_radix(&hex, 16)
+                            .ok()
+                            .filter(|_| hex.len() == 4)
+                            .ok_or_else(|| self.bad("a bad \\u escape"))?;
+                        // 짝을 이루는 문자(surrogate)는 설정 값에 쓰이지 않는다 — 대체 문자로 둔다.
+                        out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                    }
+                    Some(c @ ('"' | '\\' | '/')) => out.push(c),
+                    _ => return Err(self.bad("a bad escape")),
+                },
+                c => out.push(c),
+            }
+        }
+        Err(self.bad("text is not closed"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("nlink-ui-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        dir
+    }
+
+    #[test]
+    fn what_was_exported_comes_back_as_the_same_settings() {
+        let mut prefs = Prefs::default();
+        for (key, value) in [
+            ("ui.theme", "dark"),
+            ("ui.lang", "ko"),
+            ("ui.confirm_ms", "5000"),
+            ("ui.dock_icon", "off"),
+            ("ui.scrollbars", "always"),
+            ("ui.settings_nav_width", "300"),
+        ] {
+            prefs.set(key, value).expect(key);
+        }
+        let text = to_json(&prefs);
+        // 겹친 꼴 · 숫자와 켬/끔은 JSON의 값으로 · 이 PC의 창 모양은 싣지 않는다.
+        assert!(text.contains("\"ui\": {"), "{text}");
+        assert!(text.contains("\"theme\": \"dark\""), "{text}");
+        assert!(text.contains("\"confirm_ms\": 5000"), "{text}");
+        assert!(text.contains("\"dock_icon\": false"), "{text}");
+        assert!(!text.contains("settings_nav_width"), "{text}");
+        // 터널의 설정과 비밀은 어디에도 없다.
+        assert!(!text.contains("net.") && !text.contains("relay") && !text.contains("token"));
+        // 같은 설정으로 다시 읽으면 바뀌는 것이 없고, 기본값에서 읽으면 바꾼 것만 나온다.
+        assert_eq!(read_json(&prefs, &text), Ok(Import::default()));
+        let found = read_json(&Prefs::default(), &text).expect("read");
+        let mut keys: Vec<&str> = found.changed.iter().map(|(k, _)| *k).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "ui.confirm_ms",
+                "ui.dock_icon",
+                "ui.lang",
+                "ui.scrollbars",
+                "ui.theme"
+            ]
+        );
+        assert_eq!(found.skipped(), 0);
+        let mut back = Prefs::default();
+        for (key, value) in &found.changed {
+            back.set(key, value).expect(key);
+        }
+        back.set("ui.settings_nav_width", "300").expect("width");
+        assert_eq!(back.serialize(), prefs.serialize());
+        // 내보낸 항목의 수 = 표에서 저장되는 항목 − 창 모양.
+        assert_eq!(
+            exported_count(),
+            registry::stored_entries().count() - STATE_KEYS.len()
+        );
+    }
+
+    #[test]
+    fn unknown_keys_and_bad_values_are_skipped_and_counted() {
+        let text = r#"{
+            "_comment": "x",
+            "ui": {
+                "_note": "ignored",
+                "theme": "dark",
+                "confirm_ms": 5,
+                "lang": ["ko"],
+                "future_key": 1,
+                "transparency": "20",
+                "dock_icon": "maybe"
+            },
+            "net": { "relay_token": "s3cret", "relay": "https://relay.example" }
+        }"#;
+        let found = read_json(&Prefs::default(), text).expect("read");
+        assert_eq!(
+            found.changed,
+            vec![
+                ("ui.theme", "dark".to_owned()),
+                ("ui.transparency", "20".to_owned())
+            ]
+        );
+        // 터널의 키는 이 파일이 다루는 것이 아니다 — 모르는 키로 건너뛴다(값을 어디에도 적지 않는다).
+        assert_eq!(
+            found.unknown,
+            ["ui.future_key", "net.relay_token", "net.relay"]
+        );
+        let bad: Vec<&str> = found.invalid.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(bad, ["ui.confirm_ms", "ui.lang", "ui.dock_icon"]);
+        assert_eq!(found.skipped(), 6);
+        // JSON이 아닌 글 · 객체가 아닌 글은 까닭을 댄다(무엇도 바꾸지 않는다).
+        for text in [
+            "",
+            "ui.theme=dark",
+            "[1]",
+            "{\"ui\": {\"theme\": \"dark\"",
+            "{} x",
+        ] {
+            assert!(read_json(&Prefs::default(), text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn files_are_written_and_read_and_a_path_that_cannot_be_used_says_so() {
+        let dir = folder("portable");
+        let conf = dir.join("ui.conf");
+        let out = dir.join("exported.json");
+        Prefs::update(&conf, &[("ui.theme", "dark"), ("ui.flash_ms", "900")]).expect("conf");
+        assert_eq!(export_to(&conf, &out), Ok(exported_count()));
+        // 다른 설정 폴더로 들인다 — 바뀐 것만 적히고, 거기 있던 다른 값은 그대로다.
+        let other = dir.join("other").join("ui.conf");
+        Prefs::update(
+            &other,
+            &[("ui.lang", "ko"), ("ui.settings_nav_width", "260")],
+        )
+        .expect("other");
+        let (prefs, found) = import_from(&other, &out).expect("import");
+        assert_eq!(found.changed.len(), 3, "{:?}", found.changed);
+        assert_eq!(prefs.get("ui.theme").as_deref(), Some("dark"));
+        assert_eq!(prefs.get("ui.flash_ms").as_deref(), Some("900"));
+        // 내보낸 파일에는 기본값도 적혀 있다 — 받는 쪽의 언어는 기본값으로 돌아간다. 창 모양은 그대로다.
+        assert_eq!(prefs.get("ui.lang").as_deref(), Some("system"));
+        assert_eq!(prefs.get("ui.settings_nav_width").as_deref(), Some("260"));
+        let saved = std::fs::read_to_string(&other).expect("saved");
+        assert!(saved.contains("ui.theme=dark") && saved.contains("ui.settings_nav_width=260"));
+        // 쓸 수 없는 경로 · 없는 파일 · JSON이 아닌 파일.
+        let nowhere = dir.join("no-such-folder").join("x.json");
+        assert!(export_to(&conf, &nowhere).is_err());
+        assert!(import_from(&conf, &nowhere).is_err());
+        let junk = dir.join("junk.json");
+        std::fs::write(&junk, "not json").expect("junk");
+        let why = import_from(&conf, &junk).expect_err("junk");
+        assert!(
+            why.contains("junk.json") && why.contains("not valid JSON"),
+            "{why}"
+        );
+        assert_eq!(Prefs::load(&conf).get("ui.theme").as_deref(), Some("dark"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
