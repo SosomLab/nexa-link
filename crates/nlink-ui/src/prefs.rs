@@ -104,7 +104,7 @@ impl FlashShape {
     ///
     /// 색은 형제 nexa-sql `project_panel.rs` · nexa-dir3 `flashmsg.rs`(`snackbar_colors`)와 같은 역상 표면이다 —
     /// 밝은 테마 = 진회색 상자에 흰 글 · 어두운 테마 = 밝은 상자에 진한 글 · 테두리 없음(사용자 확정 2026-12-31).
-    /// 상자가 없는 `none`은 테마의 글 색 그대로 둔다 — 역상의 글 색은 상자 없이 바탕에 묻힌다.
+    /// 상자가 없는 `none`은 색을 걸지 않는다(알림의 색조 그대로 — 복사 알림은 테마의 확인 색) — 역상의 글 색은 상자 없이 바탕에 묻힌다.
     pub(crate) fn apply(self, flash: &mut nexa_ctl::controls::Flash, radius: i32, dark: bool) {
         flash.set_background(self != Self::None);
         flash.set_radius(if self == Self::Rounded { radius } else { 0 });
