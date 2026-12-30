@@ -2,7 +2,7 @@
 //! 부르지 않는다). 이 파일은 화면의 글을 선택기의 라벨로 옮기고, 설정 파일(JSON)을 고르는 선택기를 만들 뿐이다
 //! (형제 nexa-clip `crates/nclip-ui/src/picker_win.rs`와 같은 짜임). 선택기는 설정 창이 그 자리에 대신 그린다.
 
-use nexa_dlg::{FileFilter, FilePicker, PickerLabels, PickerMode};
+use nexa_dlg::{FileFilter, FileOps, FilePicker, PickerLabels, PickerMode};
 
 use crate::i18n::{t, Msg};
 
@@ -81,6 +81,12 @@ pub(crate) fn settings_file(save: bool, start: Option<&std::path::Path>) -> File
     };
     let mut picker = FilePicker::new(mode, start, filters, labels());
     picker.set_overwrite_confirm_ms(OVERWRITE_CONFIRM_MS);
+    // 설정 파일 하나를 고르는 자리다 — 남의 파일의 이름을 바꾸거나 지우는 일은 여기서 하지 않는다.
+    // 새 폴더는 내보낼 자리를 만드는 데 쓰이니 저장할 때만 둔다.
+    picker.set_file_ops(FileOps {
+        new_folder: save,
+        ..FileOps::NONE
+    });
     if save {
         picker.set_default_name(DEFAULT_NAME);
     }
@@ -214,6 +220,79 @@ mod tests {
             assert!(escape(&mut picker));
             assert_eq!(picker.take_action(), PickerAction::None);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 선택기는 고르기만 한다: Delete · Shift+Delete · 우클릭 메뉴 어느 길로도 파일의 이름을 바꾸거나 지우지 못한다.
+    /// 새 폴더는 저장할 때만 있다.
+    #[test]
+    fn the_picker_cannot_rename_or_delete_and_makes_folders_only_when_saving() {
+        use nexa_ctl::controls::RecordCtx;
+        use nexa_ctl::event::{InputEvent, Key};
+        use nexa_ctl::geom::Rect;
+        use nexa_ctl::theme::Theme;
+        use nexa_ctl::widget::{Invalidations, Widget};
+        let dir = scratch("ops");
+        let kept = dir.join("kept.json");
+        std::fs::write(&kept, "{}").expect("file");
+        for save in [true, false] {
+            let mut picker = settings_file(save, Some(&dir));
+            assert_eq!(
+                picker.file_ops(),
+                FileOps {
+                    new_folder: save,
+                    rename: false,
+                    trash: false,
+                    delete: false
+                }
+            );
+            let mut inv = Invalidations::default();
+            picker.set_bounds(Rect::new(0, 0, 820, 600), &mut inv);
+            settle(&mut picker);
+            let draw = |picker: &mut FilePicker| {
+                let mut dc = RecordCtx::with_surface(820, 600);
+                picker.paint(&mut dc, &Theme::light());
+                dc
+            };
+            let dc = draw(&mut picker);
+            let says = |dc: &RecordCtx, what: &str| dc.texts.iter().any(|(_, _, _, s)| s == what);
+            assert_eq!(says(&dc, "New folder"), save, "the button");
+            // 목록의 그 파일을 눌러 고르고(포커스가 목록에 간다) 지우는 키를 누른다.
+            let (x, y) = dc
+                .texts
+                .iter()
+                .find(|(_, _, _, s)| s == "kept.json")
+                .map(|(x, y, _, _)| (*x + 4, *y + 4))
+                .expect("listed");
+            picker.on_event(
+                &InputEvent::MouseDown {
+                    x,
+                    y,
+                    shift: false,
+                    primary: false,
+                },
+                &mut inv,
+            );
+            picker.on_event(&InputEvent::MouseUp { x, y }, &mut inv);
+            for shift in [false, true, true] {
+                picker.on_event(
+                    &InputEvent::Key {
+                        key: Key::Delete,
+                        shift,
+                        primary: false,
+                    },
+                    &mut inv,
+                );
+            }
+            settle(&mut picker);
+            assert!(kept.is_file(), "still there");
+            // 우클릭 메뉴에 이름 바꾸기 · 삭제가 없다(열기는 있다 — 메뉴가 뜬 것이다).
+            picker.on_event(&InputEvent::RightDown { x, y }, &mut inv);
+            assert!(picker.popup_open(), "the menu is up");
+            let dc = draw(&mut picker);
+            assert!(says(&dc, "Open") && !says(&dc, "Rename") && !says(&dc, "Delete"));
+        }
+        assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
