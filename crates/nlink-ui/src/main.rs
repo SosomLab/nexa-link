@@ -46,7 +46,9 @@ const USAGE_TEXT: &str =
                  same settings as the Settings window:
 {SET_KEYS}  --export <file>
                  write the settings of the window to a JSON file and exit
-                 ('-' prints them); the tunnel's settings.conf is not part of it
+                 ('-' prints them); the tunnel's settings.conf is not part of it.
+                 Like the shell's '>', an existing file is overwritten and a
+                 link is followed; only the window's own ui.conf is refused
   --import <file>
                  read such a file into the settings of the window and exit; keys
                  this version does not know and values it does not accept are
@@ -237,12 +239,24 @@ fn done(result: Result<(), String>) -> ExitCode {
 /// 창의 설정을 파일로 내보낸다(`-` = 표준 출력 · 설정 창의 Export와 같은 글).
 fn export_prefs(path: Option<&Path>, file: &str) -> Result<(), String> {
     let path = path.ok_or("cannot find a settings folder for this user")?;
-    if file == "-" {
-        say_text(&portable::to_json(&prefs::Prefs::load(path)));
-        return Ok(());
+    // 읽지 못하는 설정 파일은 오류로 끝난다(기본값을 내보내고 잘 됐다고 하지 않는다). 읽히지만 쓰지 못한 줄은
+    // 표준 오류로 알린다 — 그 항목은 기본값으로 나간다.
+    let problems = if file == "-" {
+        let (text, problems) = portable::export_text(path)?;
+        say_text(&text);
+        problems
+    } else {
+        let (count, problems) = portable::export_to(path, Path::new(file))?;
+        say!("exported {count} settings to {file}");
+        problems
+    };
+    for problem in &problems {
+        eprintln!(
+            "nexa-link-ui: {} - not used (exported as the default): {}",
+            path.display(),
+            portable::shown(problem)
+        );
     }
-    let count = portable::export_to(path, Path::new(file))?;
-    say!("exported {count} settings to {file}");
     Ok(())
 }
 
@@ -251,13 +265,20 @@ fn import_prefs(path: Option<&Path>, file: &str) -> Result<(), String> {
     let path = path.ok_or("cannot find a settings folder for this user")?;
     let (_, found) = portable::import_from(path, Path::new(file))?;
     for (key, value) in &found.changed {
-        say!("{key} = {value}");
+        say!("{key} = {}", portable::shown(value));
     }
     for key in &found.unknown {
-        eprintln!("nexa-link-ui: skipped '{key}': unknown setting");
+        eprintln!(
+            "nexa-link-ui: skipped '{}': unknown setting",
+            portable::shown(key)
+        );
     }
     for (key, value) in &found.invalid {
-        eprintln!("nexa-link-ui: skipped '{key}': '{value}' is not accepted");
+        eprintln!(
+            "nexa-link-ui: skipped '{}': '{}' is not accepted",
+            portable::shown(key),
+            portable::shown(value)
+        );
     }
     say!(
         "imported {file}: {} changed, {} skipped ({})",

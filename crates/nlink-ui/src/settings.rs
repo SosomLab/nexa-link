@@ -37,6 +37,8 @@ pub(crate) const PUBLIC_RELAY_HOST: &str = "nlink.sosomlab.com";
 /// (논리 px · 형제 nexa-sql `prefs_win.rs`의 `SPLIT_W` · `RIGHT_MIN`과 같다. 왼쪽 최소는 분류 이름이 짧아 더 좁다).
 const SPLIT_W: f32 = 6.0;
 const NAV_MIN: f32 = 140.0;
+/// 왼쪽 폭의 상한 — `ui.settings_nav_width`가 받는 범위와 같아야 한다(넘는 값은 저장이 거절된다 · 시험이 본다).
+const NAV_MAX: f32 = 600.0;
 const RIGHT_MIN: f32 = 320.0;
 /// 창 가장자리 · 구역 사이의 여백(논리 px).
 const PAD: f32 = 12.0;
@@ -1000,7 +1002,8 @@ impl SettingsView {
         self.scale = scale;
         #[allow(clippy::cast_precision_loss)]
         {
-            self.nav_max = ((w - 4 * pad) as f32 / scale.max(0.1) - RIGHT_MIN).max(NAV_MIN);
+            self.nav_max =
+                ((w - 4 * pad) as f32 / scale.max(0.1) - RIGHT_MIN).clamp(NAV_MIN, NAV_MAX);
         }
         let left_w = px(self.nav_w.clamp(NAV_MIN, self.nav_max));
 
@@ -1921,6 +1924,40 @@ mod tests {
         view.sync(&prefs);
         paint(&mut view);
         assert_eq!(view.list.x, list_x + 110);
+    }
+
+    #[test]
+    fn in_a_wide_window_the_line_stops_at_the_widest_value_the_setting_accepts() {
+        // 끌 수 있는 범위 = 설정이 받는 범위(넘으면 저장이 거절돼 폭이 옛 값으로 튄다).
+        let entry = registry::find(crate::prefs::KEY_SETTINGS_NAV_WIDTH).expect("entry");
+        let Kind::Int { min, max } = entry.kind else {
+            panic!("not a number");
+        };
+        #[allow(clippy::cast_precision_loss)]
+        {
+            assert_eq!((min as f32, max as f32), (NAV_MIN, NAV_MAX));
+        }
+        let mut view = view();
+        let mut dc = RecordCtx::with_surface(2000, 600);
+        let theme = Theme::light();
+        let mut paint = |view: &mut SettingsView| {
+            view.paint(&mut dc, &theme, (2000, 600), 1.0, Instant::now());
+        };
+        paint(&mut view);
+        let line = view.split.rect();
+        let (x, y) = (line.x + line.w / 2, line.y + 40);
+        view.on_event(&InputEvent::MouseMove { x, y });
+        view.on_event(&down(x, y));
+        view.on_event(&InputEvent::MouseMove { x: 1500, y });
+        paint(&mut view);
+        assert_eq!(view.nav_w, NAV_MAX);
+        let out = view.on_event(&InputEvent::MouseUp { x: 1500, y });
+        assert_eq!(
+            out.changes,
+            vec![(crate::prefs::KEY_SETTINGS_NAV_WIDTH, "600".to_owned())]
+        );
+        // 그 값은 저장된다.
+        assert!(registry::check(out.changes[0].0, &out.changes[0].1).is_ok());
     }
 
     #[test]

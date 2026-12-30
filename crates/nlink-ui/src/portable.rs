@@ -159,9 +159,67 @@ fn flatten(prefix: &str, value: Json, out: &mut Vec<(String, Json)>) {
     }
 }
 
-/// 설정 파일(`ui.conf`)의 지금 값을 `file`로 내보낸다. 적은 항목의 수를 돌려준다.
-pub(crate) fn export_to(prefs_path: &Path, file: &Path) -> Result<usize, String> {
-    write_json(&Prefs::load(prefs_path), file)
+/// 내보내려고 `ui.conf`를 읽는다 — 파일이 없으면 기본값이고, **있는데 읽지 못하면 오류**다(권한 · 깨진 글자):
+/// 읽지 못한 설정 대신 기본값을 내보내고 잘 됐다고 하지 않는다.
+fn read_for_export(prefs_path: &Path) -> Result<Prefs, String> {
+    Prefs::read(prefs_path).map_err(|e| format!("cannot read {}: {e}", prefs_path.display()))
+}
+
+/// 내보낼 글(표준 출력용)과, `ui.conf`에서 쓰지 못한 줄들(그 항목은 기본값으로 나간다 — 부른 쪽이 알린다).
+pub(crate) fn export_text(prefs_path: &Path) -> Result<(String, Vec<String>), String> {
+    let prefs = read_for_export(prefs_path)?;
+    Ok((to_json(&prefs), prefs.problems))
+}
+
+/// `ui.conf`의 설정을 `file`에 적는다 — 적은 항목 수와 `ui.conf`에서 쓰지 못한 줄들을 돌려준다.
+/// `file`이 그 `ui.conf` 자신이면 거절한다(설정 파일이 JSON으로 덮인다). 그 밖에는 셸의 `>`와 같다:
+/// 있는 파일은 덮어쓰고 연결 파일은 따라간다.
+pub(crate) fn export_to(prefs_path: &Path, file: &Path) -> Result<(usize, Vec<String>), String> {
+    if same_file(prefs_path, file) {
+        return Err(format!(
+            "{}: this is the window's own settings file; choose another file",
+            file.display()
+        ));
+    }
+    let prefs = read_for_export(prefs_path)?;
+    Ok((write_json(&prefs, file)?, prefs.problems))
+}
+
+/// 두 경로가 같은 파일을 가리키는가 — 글자가 아니라 풀어 낸 경로로 본다(연결 파일 · `..` · 상대 경로).
+/// 아직 없는 파일은 폴더를 풀어 이름을 붙여 본다. 풀 수 없으면 적힌 그대로 견준다.
+fn same_file(a: &Path, b: &Path) -> bool {
+    fn resolved(path: &Path) -> std::path::PathBuf {
+        if let Ok(full) = path.canonicalize() {
+            return full;
+        }
+        let dir = match path.parent() {
+            Some(dir) if !dir.as_os_str().is_empty() => dir,
+            _ => Path::new("."),
+        };
+        match (dir.canonicalize(), path.file_name()) {
+            (Ok(dir), Some(name)) => dir.join(name),
+            _ => path.to_path_buf(),
+        }
+    }
+    resolved(a) == resolved(b)
+}
+
+/// 파일에서 온 글(키 · 값)을 터미널이나 창에 찍기 전에 무해하게 만든다 — 제어 문자(ESC · 줄바꿈 등)와 보이지
+/// 않는 글자는 `\u{…}` 꼴로 바꾸고, 길면 자른다. 파일의 글은 이 함수를 거쳐서만 내보인다.
+pub(crate) fn shown(text: &str) -> String {
+    const MAX_CHARS: usize = 64;
+    let mut out = String::new();
+    for c in text.chars().take(MAX_CHARS) {
+        match c {
+            // 따옴표와 역빗금은 그대로 읽히게 둔다(해롭지 않다).
+            '\'' | '"' | '\\' => out.push(c),
+            _ => out.extend(c.escape_debug()),
+        }
+    }
+    if text.chars().nth(MAX_CHARS).is_some() {
+        out.push('\u{2026}');
+    }
+    out
 }
 
 /// 그 설정을 `file`에 적는다 — 적은 항목 수를 돌려준다(창은 지금 쥐고 있는 설정을 그대로 적는다).
@@ -477,7 +535,7 @@ mod tests {
         let conf = dir.join("ui.conf");
         let out = dir.join("exported.json");
         Prefs::update(&conf, &[("ui.theme", "dark"), ("ui.flash_ms", "900")]).expect("conf");
-        assert_eq!(export_to(&conf, &out), Ok(exported_count()));
+        assert_eq!(export_to(&conf, &out), Ok((exported_count(), Vec::new())));
         // 다른 설정 폴더로 들인다 — 바뀐 것만 적히고, 거기 있던 다른 값은 그대로다.
         let other = dir.join("other").join("ui.conf");
         Prefs::update(
@@ -507,5 +565,79 @@ mod tests {
         );
         assert_eq!(Prefs::load(&conf).get("ui.theme").as_deref(), Some("dark"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exporting_refuses_the_settings_file_itself_and_a_file_it_cannot_read() {
+        let dir = folder("export-guard");
+        let conf = dir.join("ui.conf");
+        Prefs::update(&conf, &[("ui.theme", "dark")]).expect("conf");
+        let before = std::fs::read_to_string(&conf).expect("conf");
+        // 설정 파일 자신 — 적힌 글자가 달라도(`..` · 연결 파일) 같은 파일이면 거절하고, 파일은 그대로다.
+        std::fs::create_dir_all(dir.join("sub")).expect("sub");
+        let roundabout = dir.join("sub").join("..").join("ui.conf");
+        for target in [conf.clone(), roundabout] {
+            let why = export_to(&conf, &target).expect_err("itself");
+            assert!(why.contains("own settings file"), "{why}");
+        }
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.json");
+            std::os::unix::fs::symlink(&conf, &link).expect("link");
+            assert!(export_to(&conf, &link).is_err());
+        }
+        assert_eq!(std::fs::read_to_string(&conf).expect("conf"), before);
+        // 아직 없는 설정 파일의 자리도 같다(거기에 JSON을 적으면 설정 파일이 깨진 채 생긴다).
+        let fresh = dir.join("fresh").join("ui.conf");
+        std::fs::create_dir_all(dir.join("fresh")).expect("fresh");
+        assert!(export_to(&fresh, &dir.join("fresh").join(".").join("ui.conf")).is_err());
+        assert!(!fresh.exists());
+        // 다른 파일은 덮어쓴다.
+        let out = dir.join("out.json");
+        std::fs::write(&out, "old").expect("old");
+        assert!(export_to(&conf, &out).is_ok());
+        assert!(std::fs::read_to_string(&out)
+            .expect("out")
+            .contains("\"theme\": \"dark\""));
+
+        // 읽지 못하는 설정 파일(깨진 글자) — 기본값을 내보내지 않고 오류다. 파일도 화면 글도 나오지 않는다.
+        let broken = dir.join("broken").join("ui.conf");
+        std::fs::create_dir_all(dir.join("broken")).expect("broken");
+        std::fs::write(&broken, [0xff_u8, 0xfe, b'\n']).expect("bytes");
+        let target = dir.join("from-broken.json");
+        let why = export_to(&broken, &target).expect_err("broken");
+        assert!(why.contains("cannot read"), "{why}");
+        assert!(!target.exists());
+        assert!(export_text(&broken).is_err());
+        // 읽히지만 틀린 값이 있는 줄 — 내보내되(그 항목은 기본값) 그 줄을 돌려준다.
+        let odd = dir.join("odd").join("ui.conf");
+        std::fs::create_dir_all(dir.join("odd")).expect("odd");
+        std::fs::write(&odd, "ui.theme=purple\nui.flash_ms=900\n").expect("odd");
+        let (text, problems) = export_text(&odd).expect("odd");
+        assert!(text.contains("\"flash_ms\": 900") && text.contains("\"theme\": \"system\""));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("purple"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn text_from_a_file_is_made_harmless_and_cut_before_it_is_shown() {
+        // 터미널을 움직이는 글자 · 줄바꿈 · 글 방향을 뒤집는 글자는 글자 그대로 나가지 않는다.
+        let shown_text = shown("ui.\u{1b}[2J\u{7}evil\nnext\u{202e}");
+        assert!(!shown_text.chars().any(char::is_control), "{shown_text:?}");
+        assert!(!shown_text.contains('\u{202e}'));
+        assert!(shown_text.starts_with("ui.\\u{1b}[2J"), "{shown_text}");
+        // 보통 글은 그대로다(한글 · 따옴표 · 역빗금 포함).
+        assert_eq!(shown("ui.theme"), "ui.theme");
+        assert_eq!(shown("it's \"한글\" C:\\x"), "it's \"한글\" C:\\x");
+        // 길면 자르고 줄임표를 붙인다.
+        let long = shown(&"k".repeat(500));
+        assert_eq!(long.chars().count(), 65);
+        assert!(long.ends_with('\u{2026}'));
+        // 가져온 파일의 모르는 키가 그런 글이어도 결과에는 그대로 실려 온다 — 찍는 쪽이 이 함수를 거친다.
+        let found =
+            read_json(&Prefs::default(), "{\"ui\": {\"\\u001b[31mred\": 1}}").expect("read");
+        assert_eq!(found.unknown.len(), 1);
+        assert!(!shown(&found.unknown[0]).contains('\u{1b}'));
     }
 }

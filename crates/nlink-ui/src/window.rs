@@ -928,8 +928,8 @@ impl App {
         }
     }
 
-    /// 설정 화면에서 고른 것을 반영하고 저장한다.
-    fn apply(&mut self, changes: &[crate::settings::Change]) {
+    /// 설정 화면에서 고른 것을 반영하고 저장한다. 저장하지 못했으면 그 까닭을 돌려준다(화면에는 반영돼 있다).
+    fn apply(&mut self, changes: &[crate::settings::Change]) -> Option<String> {
         let pairs: Vec<(&str, &str)> = changes.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let lang_before = self.prefs.lang;
         // 파일을 다시 읽어 고른 것만 고친다(창이 떠 있는 동안 밖에서 바뀐 값을 덮지 않는다).
@@ -1017,6 +1017,7 @@ impl App {
         self.controls.sync(&self.rows, Instant::now());
         self.sync_tray();
         self.request_redraw();
+        problem
     }
 
     /// 동작을 따로 도는 스레드에서 시키고, 결과와 그 뒤의 상태를 화면 스레드로 넘긴다.
@@ -1638,6 +1639,15 @@ impl App {
                 }
                 self.redraw_settings();
             }
+            // 누르고 있는 Enter · Delete는 확인을 채우지 못한다.
+            Key::Named(named)
+                if picker_drops_repeat(
+                    *named,
+                    event.repeat,
+                    self.picker
+                        .as_ref()
+                        .is_some_and(|p| p.0.focused_textbox_ref().is_some()),
+                ) => {}
             Key::Named(named) => match text_key(*named) {
                 Some(TextKey::Key(key)) => self.picker_feed(&InputEvent::Key {
                     key,
@@ -1734,10 +1744,18 @@ impl App {
     /// 들일 때는 명령줄(`--import`)과 같은 길을 간다: 아는 키의 받을 수 있는 값만, 바뀌는 것만 저장한다.
     fn port_settings(&mut self, port: Port, file: &std::path::Path) {
         let (text, ok) = match port {
-            Port::Export => match crate::portable::write_json(&self.prefs, file) {
-                Ok(count) => (tf(Text::Exported, &[&count, &file.display()]), true),
-                Err(why) => (why, false),
-            },
+            // 명령줄(`--export`)과 같은 길: 설정 파일을 읽어 적는다 — 읽지 못하면 실패고, 설정 파일 자신에는
+            // 적지 않는다. 설정 폴더가 없을 때만 창이 쥔 값을 적는다.
+            Port::Export => {
+                let wrote = match &self.prefs_at {
+                    Some(conf) => crate::portable::export_to(conf, file).map(|(count, _)| count),
+                    None => crate::portable::write_json(&self.prefs, file),
+                };
+                match wrote {
+                    Ok(count) => (tf(Text::Exported, &[&count, &file.display()]), true),
+                    Err(why) => (why, false),
+                }
+            }
             Port::Import => {
                 let read = crate::portable::read_file(file).and_then(|text| {
                     crate::portable::read_json(&self.prefs, &text)
@@ -1745,10 +1763,13 @@ impl App {
                 });
                 match read {
                     Ok(found) => {
-                        if !found.changed.is_empty() {
-                            self.apply(&found.changed);
-                        }
-                        (import_report(file, &found), true)
+                        // 저장하지 못했으면 가져왔다고 하지 않는다(화면에만 반영됐다).
+                        let unsaved = if found.changed.is_empty() {
+                            None
+                        } else {
+                            self.apply(&found.changed)
+                        };
+                        import_status(file, &found, unsaved.as_deref())
                     }
                     Err(why) => (why, false),
                 }
@@ -1800,6 +1821,31 @@ impl App {
     }
 }
 
+/// 가져오기의 결과 줄과 잘 됐는가 — 저장하지 못했으면(`unsaved` = 까닭) 실패로 알린다.
+fn import_status(
+    file: &std::path::Path,
+    found: &crate::portable::Import,
+    unsaved: Option<&str>,
+) -> (String, bool) {
+    match unsaved {
+        Some(why) => (tf(Text::SettingsNotSaved, &[&why]), false),
+        None => (import_report(file, found), true),
+    }
+}
+
+/// 선택기에서 누르고 있어 되풀이되는 키를 버릴 것인가(순수). Enter와 Delete는 선택기에서 확인을 채우는 키다:
+/// 누르고 있는 Enter가 덮어쓰기의 두 번째 누름이 되거나, Delete가 파일을 이어서 휴지통으로 보내거나
+/// (Shift와 함께면 영구 삭제의 확인까지 채우거나) 하지 않게 한다. 글 상자에 포커스가 있으면 Delete는 글자를
+/// 지우는 키라 되풀이를 받는다. 다른 키(화살표 등)는 되풀이가 뜻이다.
+fn picker_drops_repeat(named: NamedKey, repeat: bool, in_text_box: bool) -> bool {
+    repeat
+        && match named {
+            NamedKey::Enter => true,
+            NamedKey::Delete => !in_text_box,
+            _ => false,
+        }
+}
+
 /// 가져온 결과를 알리는 한 줄 — 파일 · 바뀐 수 · 건너뛴 수와 건너뛴 키들(모르는 키 · 받지 못하는 값).
 fn import_report(file: &std::path::Path, found: &crate::portable::Import) -> String {
     let mut text = tf(
@@ -1807,11 +1853,12 @@ fn import_report(file: &std::path::Path, found: &crate::portable::Import) -> Str
         &[&file.display(), &found.changed.len(), &found.skipped()],
     );
     if found.skipped() > 0 {
-        let keys: Vec<&str> = found
+        let keys: Vec<String> = found
             .unknown
             .iter()
-            .map(String::as_str)
-            .chain(found.invalid.iter().map(|(key, _)| key.as_str()))
+            .chain(found.invalid.iter().map(|(key, _)| key))
+            // 파일에서 온 글이다 — 무해하게 만들어 싣는다.
+            .map(|key| crate::portable::shown(key))
             .collect();
         text.push_str(&tf(Text::ImportedSkipped, &[&keys.join(", ")]));
     }
@@ -2187,6 +2234,55 @@ mod tests {
         assert_eq!(text_key(NamedKey::Space), Some(TextKey::Char(' ')));
         assert_eq!(text_key(NamedKey::F5), None);
         assert_eq!(text_key(NamedKey::Shift), None);
+    }
+
+    #[test]
+    fn held_enter_and_delete_do_not_reach_the_picker_as_repeated_presses() {
+        // 처음 누름은 언제나 간다.
+        for named in [NamedKey::Enter, NamedKey::Delete, NamedKey::ArrowDown] {
+            for in_text_box in [false, true] {
+                assert!(!picker_drops_repeat(named, false, in_text_box), "{named:?}");
+            }
+        }
+        // 되풀이: Enter는 어디서든 버린다(덮어쓰기의 두 번째 누름 · 폴더로 연달아 들어가기).
+        assert!(picker_drops_repeat(NamedKey::Enter, true, false));
+        assert!(picker_drops_repeat(NamedKey::Enter, true, true));
+        // Delete는 파일 목록에서는 버리고(휴지통 · 영구 삭제의 확인), 글 상자에서는 글자를 지우게 둔다.
+        assert!(picker_drops_repeat(NamedKey::Delete, true, false));
+        assert!(!picker_drops_repeat(NamedKey::Delete, true, true));
+        // 그 밖의 키는 되풀이가 뜻이다.
+        for named in [NamedKey::ArrowDown, NamedKey::Backspace, NamedKey::Tab] {
+            assert!(!picker_drops_repeat(named, true, false), "{named:?}");
+        }
+        // 선택기의 키가 가는 길이 이 판정을 거친다(빠지면 되풀이가 그대로 간다).
+        let source = include_str!("window.rs");
+        let at = source.find("fn picker_key(").expect("picker_key");
+        let body = &source[at..at + source[at..].find("\n    }\n").expect("end")];
+        let guard = body.find("picker_drops_repeat(").expect("guard");
+        let feed = body.find("text_key(*named)").expect("feed");
+        assert!(guard < feed);
+    }
+
+    #[test]
+    fn an_import_that_could_not_be_saved_is_reported_as_a_failure() {
+        let prefs = crate::prefs::Prefs::default();
+        let file = std::path::Path::new("in.json");
+        let found = crate::portable::read_json(&prefs, r#"{"ui":{"theme":"dark"}}"#).expect("read");
+        assert_eq!(
+            import_status(file, &found, None),
+            ("Imported in.json: 1 changed, 0 skipped".to_owned(), true)
+        );
+        let (text, ok) = import_status(file, &found, Some("cannot save x/ui.conf: denied"));
+        assert!(!ok);
+        assert_eq!(text, "Not saved: cannot save x/ui.conf: denied");
+        // 건너뛴 키에 든 제어 문자는 상태 줄에 글자 그대로 나가지 않는다.
+        let found =
+            crate::portable::read_json(&prefs, "{\"ui\": {\"\\u001b[31mx\": 1}}").expect("read");
+        let (text, _) = import_status(file, &found, None);
+        assert!(
+            text.contains("1 skipped") && !text.chars().any(char::is_control),
+            "{text:?}"
+        );
     }
 
     #[test]
