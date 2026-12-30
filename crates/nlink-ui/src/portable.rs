@@ -14,7 +14,10 @@ use crate::prefs::Prefs;
 use crate::registry::{self, Entry, Kind};
 
 /// 내보내지 않는 키 — 이 PC의 창 모양(다른 PC로 옮길 값이 아니다). 파일에 들어 있으면 가져오기는 받는다.
-const STATE_KEYS: &[&str] = &[crate::prefs::KEY_SETTINGS_NAV_WIDTH];
+const STATE_KEYS: &[&str] = &[
+    crate::prefs::KEY_SETTINGS_NAV_WIDTH,
+    crate::prefs::KEY_SETTINGS_ADVANCED,
+];
 
 /// 가져올 파일의 크기 상한(설정 파일은 몇 백 바이트다 — 잘못 고른 큰 파일을 통째로 읽지 않는다).
 const MAX_BYTES: u64 = 1024 * 1024;
@@ -34,13 +37,35 @@ pub(crate) fn exported_count() -> usize {
 
 /// 설정을 JSON 글로(기본값인 것도 모두 적는다 — 받는 쪽의 값이 무엇이든 같은 설정이 되게).
 pub(crate) fn to_json(prefs: &Prefs) -> String {
+    json_of(
+        prefs,
+        exported(),
+        "Nexa Link window settings (ui.conf). Import with the Settings window or 'nexa-link-ui --import <file>'. Unknown keys are ignored.",
+    )
+}
+
+/// 고쳐 쓰라고 내놓는 JSON(설정 창의 Edit JSON) — 내보내기와 같은 글이되 이 PC의 창 모양까지 모두 적는다
+/// (형제 nexa-sql · nexa-dir3: 편집용은 전체 · 옮기는 파일은 창 모양을 뺀 것).
+pub(crate) fn to_edit_json(prefs: &Prefs) -> String {
+    json_of(
+        prefs,
+        registry::stored_entries(),
+        "Nexa Link window settings, written from ui.conf for editing. While the Settings window is open, saving this file applies what changed. Unknown keys and values that are not accepted are skipped.",
+    )
+}
+
+/// `ui.conf`의 설정을 고쳐 쓸 JSON 파일로 적는다(읽지 못하는 `ui.conf`는 오류 — 기본값을 내놓지 않는다).
+pub(crate) fn write_edit_json(prefs_path: &Path, file: &Path) -> Result<(), String> {
+    let prefs = read_for_export(prefs_path)?;
+    std::fs::write(file, to_edit_json(&prefs)).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+fn json_of(prefs: &Prefs, entries: impl Iterator<Item = &'static Entry>, comment: &str) -> String {
     let mut out = String::from("{\n");
-    out.push_str(
-        "  \"_comment\": \"Nexa Link window settings (ui.conf). Import with the Settings window or 'nexa-link-ui --import <file>'. Unknown keys are ignored.\",\n",
-    );
+    out.push_str(&format!("  \"_comment\": {},\n", quote(comment)));
     // 키의 첫 마디로 묶는다(지금은 모두 `ui`).
     let mut groups: Vec<(&str, Vec<(&str, String)>)> = Vec::new();
-    for entry in exported() {
+    for entry in entries {
         let (head, tail) = entry.key.split_once('.').unwrap_or(("", entry.key));
         let value = prefs
             .get(entry.key)
@@ -564,6 +589,43 @@ mod tests {
             "{why}"
         );
         assert_eq!(Prefs::load(&conf).get("ui.theme").as_deref(), Some("dark"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_file_written_for_editing_holds_every_setting_and_reads_back_the_same() {
+        let dir = folder("edit-json");
+        let conf = dir.join("ui.conf");
+        Prefs::update(
+            &conf,
+            &[("ui.theme", "dark"), ("ui.settings_nav_width", "260")],
+        )
+        .expect("conf");
+        let file = conf.with_extension("json");
+        assert_eq!(file, dir.join("ui.json"));
+        write_edit_json(&conf, &file).expect("write");
+        let text = std::fs::read_to_string(&file).expect("json");
+        // 옮기는 파일에서는 빠지는 이 PC의 창 모양도 고쳐 쓸 수 있게 들어 있다.
+        assert!(
+            text.contains("\"settings_nav_width\": 260") && text.contains("\"theme\": \"dark\"")
+        );
+        assert!(!to_json(&Prefs::load(&conf)).contains("settings_nav_width"));
+        for entry in registry::stored_entries() {
+            let name = entry.key.trim_start_matches("ui.");
+            assert!(text.contains(&format!("\"{name}\":")), "{}", entry.key);
+        }
+        // 그대로 다시 읽으면 바뀌는 것이 없고, 고친 줄만 바뀐 것으로 나온다.
+        let prefs = Prefs::load(&conf);
+        let same = read_json(&prefs, &text).expect("same");
+        assert!(same.changed.is_empty() && same.skipped() == 0, "{same:?}");
+        let edited = text.replace("\"theme\": \"dark\"", "\"theme\": \"light\"");
+        let found = read_json(&prefs, &edited).expect("edited");
+        assert_eq!(found.changed, [("ui.theme", "light".to_owned())]);
+        // 읽지 못하는 설정 파일에서는 적지 않는다.
+        let broken = dir.join("broken.conf");
+        std::fs::write(&broken, [0xff_u8, 0xfe]).expect("bytes");
+        assert!(write_edit_json(&broken, &dir.join("broken.json")).is_err());
+        assert!(!dir.join("broken.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

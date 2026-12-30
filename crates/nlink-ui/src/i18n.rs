@@ -156,6 +156,22 @@ catalog! {
     CatBehavior => "Behavior", "동작";
     CatStartup => "Startup", "시작";
     CatNetwork => "Network", "네트워크";
+    // 나무의 작은 분류(언어는 항목 이름 `Language`를 같이 쓴다).
+    CatAppearance => "Appearance", "모양";
+    CatConfirmation => "Confirmation", "확인";
+    CatNotices => "Copy & notices", "복사와 알림";
+    CatScrolling => "Scrolling & menus", "스크롤과 메뉴";
+    CatLogin => "At login", "로그인할 때";
+    CatRelay => "Relay", "릴레이";
+    // 설정 창의 아래 막대와 안내 줄(형제 nexa-dir3의 설정 창과 같은 글).
+    AdvancedSwitch => "Advanced", "고급";
+    AdvancedSwitchDesc => "Show advanced settings in the settings window", "설정 창에 고급 항목을 보입니다";
+    AdvancedHidden => "{} advanced setting(s) hidden \u{2014} turn on Advanced", "고급 설정 {}개 숨김 \u{2014} 고급을 켜세요";
+    ChangedSwitch => "Changed", "변경";
+    EditJson => "Edit JSON\u{2026}", "JSON 편집\u{2026}";
+    CloseSettings => "Close", "닫기";
+    JsonOpened => "Opened {} \u{2014} saved changes are applied", "{}을(를) 열었습니다 \u{2014} 저장하면 반영됩니다";
+    JsonReloaded => "Applied {}: {} changed, {} skipped", "반영했습니다 {}: {}개 바뀜 \u{00b7} {}개 건너뜀";
     SearchSettings => "Search settings", "설정 검색";
     NoSettingMatches => "No setting matches '{}'", "'{}'에 맞는 설정이 없습니다";
     LanguageDesc => "Language of this window", "이 창의 언어";
@@ -245,8 +261,7 @@ catalog! {
     TrayOpen => "Open window", "창 열기";
     TrayQuit => "Quit this window (the agent keeps running)", "이 창 끝내기(에이전트는 계속 실행됩니다)";
     // 설정을 파일로 내보내고 가져온다(설정 창의 왼쪽 아래).
-    ChangedOnly => "Changed only", "바뀐 것만";
-    NoChangedSettings => "Every setting here has its default value", "여기에는 기본값과 다른 설정이 없습니다";
+    NoChangedSettings => "No settings differ from their defaults", "기본값과 다른 설정이 없습니다";
     ImportSettings => "Import…", "가져오기…";
     ExportSettings => "Export…", "내보내기…";
     Exported => "Exported {} settings to {}", "설정 {}개를 내보냈습니다: {}";

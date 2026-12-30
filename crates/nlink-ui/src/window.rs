@@ -290,6 +290,9 @@ struct App {
     /// 설정 창 자리에 띄운 파일 선택기와 그것으로 할 일(내보내기 · 가져오기) — 떠 있는 동안 설정 창의 입력과
     /// 그림은 선택기의 것이다(형제 nexa-clip의 설정 창과 같은 방식 · 창을 따로 만들지 않는다).
     picker: Option<(Box<nexa_dlg::FilePicker>, Port)>,
+    /// Edit JSON으로 열어 둔 파일의 감시(형제 nexa-sql과 같다 — 1초마다 고친 시각을 보고, 저장됐으면 들인다).
+    /// 설정 창이 열려 있는 동안만 본다.
+    json_watch: Option<JsonWatch>,
     mods: winit::keyboard::ModifiersState,
     /// Dock에 보이게 해 둔 상태(macOS · `None` = 아직 정하지 않았다).
     dock_shown: Option<bool>,
@@ -551,6 +554,7 @@ impl ApplicationHandler<Msg> for App {
         if std::mem::take(&mut self.want_settings) {
             self.open_settings(el);
         }
+        let json_due = if set_open { self.json_tick(now) } else { None };
         let busy = self.controls.waiting()
             || self.settings_btn.is_animating()
             || (set_open && self.settings.animating(now))
@@ -559,7 +563,12 @@ impl ApplicationHandler<Msg> for App {
         if self.alpha.tick(now) {
             self.apply_alpha();
         }
-        el.set_control_flow(match (busy, self.alpha.due()) {
+        // 다음에 깨어날 때: 움직이는 것이 있으면 곧 · 아니면 투명도와 JSON 감시 가운데 이른 쪽 · 없으면 일이 올 때.
+        let due = match (self.alpha.due(), json_due) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        el.set_control_flow(match (busy, due) {
             (true, _) => ControlFlow::WaitUntil(now + GAUGE_TICK),
             (false, Some(at)) => ControlFlow::WaitUntil(at),
             (false, None) => ControlFlow::Wait,
@@ -1176,7 +1185,7 @@ impl App {
         let attrs = Window::default_attributes()
             .with_title(settings_title())
             .with_inner_size(winit::dpi::LogicalSize::new(820.0, 600.0))
-            .with_min_inner_size(winit::dpi::LogicalSize::new(560.0, 320.0))
+            .with_min_inner_size(winit::dpi::LogicalSize::new(720.0, 360.0))
             .with_window_icon(icon)
             .with_theme(match self.theme_mode {
                 ThemeMode::System => None,
@@ -1216,6 +1225,8 @@ impl App {
 
     fn close_settings(&mut self) {
         self.picker = None;
+        // 닫힌 창은 파일을 보지 않는다(다시 Edit JSON을 누르면 새로 적고 본다).
+        self.json_watch = None;
         self.settings.dismiss();
         self.set_win = None;
         // 닫힌 창은 포커스를 잃었다고 알리지 않을 수 있다.
@@ -1493,6 +1504,12 @@ impl App {
         if let Some(port) = out.port {
             self.open_picker(port);
         }
+        if out.edit_json {
+            self.edit_json();
+        }
+        if out.close {
+            self.close_settings();
+        }
         if let Some(key) = out.copy {
             // 클립보드에 실제로 올라간 뒤에만 체크와 알림을 보인다.
             match nlink_plat::clipboard::set_text(key) {
@@ -1501,6 +1518,70 @@ impl App {
             }
             self.redraw_settings();
         }
+    }
+
+    /// Edit JSON: 설정을 `ui.conf` 옆의 `ui.json`으로 적어 OS가 `.json`에 이어 둔 프로그램으로 열고, 저장을 본다
+    /// (형제 nexa-sql `edit_settings_json` · nexa-dir3와 같은 일 — 설정 파일 자체는 그대로 `ui.conf`다).
+    fn edit_json(&mut self) {
+        let Some(conf) = self.prefs_at.clone() else {
+            self.settings
+                .set_status(crate::i18n::t(Text::SettingsNowhere).to_owned(), false);
+            return self.redraw_settings();
+        };
+        let file = conf.with_extension("json");
+        let opened = crate::portable::write_edit_json(&conf, &file)
+            .and_then(|()| nlink_plat::open::open_file(&file, nlink_plat::platform::OS_KIND));
+        match opened {
+            Ok(()) => {
+                self.json_watch = Some(JsonWatch {
+                    seen: modified(&file),
+                    next: Instant::now() + JSON_POLL,
+                    file: file.clone(),
+                });
+                self.settings
+                    .set_status(tf(Text::JsonOpened, &[&file.display()]), true);
+            }
+            // 적었지만 열지 못했을 수도 있다 — 까닭에 프로그램이 보인다. 파일은 설정 폴더의 `ui.json`이다.
+            Err(why) => self.settings.set_status(why, false),
+        }
+        self.redraw_settings();
+    }
+
+    /// 열어 둔 JSON이 저장됐는지 본다(1초마다) — 저장됐으면 가져오기와 같은 길로 들인다. 다음에 볼 때를 돌려준다.
+    fn json_tick(&mut self, now: Instant) -> Option<Instant> {
+        let watch = self.json_watch.as_mut()?;
+        if now < watch.next {
+            return Some(watch.next);
+        }
+        watch.next = now + JSON_POLL;
+        let next = watch.next;
+        let seen = modified(&watch.file);
+        if seen.is_none() || seen == watch.seen {
+            return Some(next);
+        }
+        watch.seen = seen;
+        let file = watch.file.clone();
+        let read = crate::portable::read_file(&file).and_then(|text| {
+            crate::portable::read_json(&self.prefs, &text)
+                .map_err(|e| format!("{}: {e}", file.display()))
+        });
+        let (text, ok) = match read {
+            Ok(found) => {
+                let unsaved = if found.changed.is_empty() {
+                    None
+                } else {
+                    self.apply(&found.changed)
+                };
+                match unsaved {
+                    Some(why) => (tf(Text::SettingsNotSaved, &[&why]), false),
+                    None => (import_report(Text::JsonReloaded, &file, &found), true),
+                }
+            }
+            Err(why) => (why, false),
+        };
+        self.settings.set_status(text, ok);
+        self.redraw_settings();
+        Some(next)
     }
 
     /// 설정을 내보낼 자리 · 가져올 파일을 고르는 선택기를 설정 창 자리에 띄운다.
@@ -1821,6 +1902,23 @@ impl App {
     }
 }
 
+/// Edit JSON으로 열어 둔 파일.
+#[derive(Debug)]
+struct JsonWatch {
+    file: PathBuf,
+    /// 마지막으로 본 고친 시각.
+    seen: Option<std::time::SystemTime>,
+    /// 다음에 볼 때.
+    next: Instant,
+}
+
+/// 열어 둔 JSON을 보는 간격(형제 nexa-sql과 같다).
+const JSON_POLL: Duration = Duration::from_millis(1000);
+
+fn modified(file: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(file).and_then(|m| m.modified()).ok()
+}
+
 /// 가져오기의 결과 줄과 잘 됐는가 — 저장하지 못했으면(`unsaved` = 까닭) 실패로 알린다.
 fn import_status(
     file: &std::path::Path,
@@ -1829,7 +1927,7 @@ fn import_status(
 ) -> (String, bool) {
     match unsaved {
         Some(why) => (tf(Text::SettingsNotSaved, &[&why]), false),
-        None => (import_report(file, found), true),
+        None => (import_report(Text::Imported, file, found), true),
     }
 }
 
@@ -1847,9 +1945,9 @@ fn picker_drops_repeat(named: NamedKey, repeat: bool, in_text_box: bool) -> bool
 }
 
 /// 가져온 결과를 알리는 한 줄 — 파일 · 바뀐 수 · 건너뛴 수와 건너뛴 키들(모르는 키 · 받지 못하는 값).
-fn import_report(file: &std::path::Path, found: &crate::portable::Import) -> String {
+fn import_report(line: Text, file: &std::path::Path, found: &crate::portable::Import) -> String {
     let mut text = tf(
-        Text::Imported,
+        line,
         &[&file.display(), &found.changed.len(), &found.skipped()],
     );
     if found.skipped() > 0 {
@@ -2026,6 +2124,7 @@ pub(crate) fn run(
         set_cursor: (0, 0),
         set_resizing: false,
         picker: None,
+        json_watch: None,
         mods: winit::keyboard::ModifiersState::empty(),
         dock_shown: None,
         set_win: None,
@@ -2291,7 +2390,7 @@ mod tests {
         let file = std::path::Path::new("in.json");
         let found = crate::portable::read_json(&prefs, r#"{"ui":{"theme":"dark"}}"#).expect("read");
         assert_eq!(
-            import_report(file, &found),
+            import_report(Text::Imported, file, &found),
             "Imported in.json: 1 changed, 0 skipped"
         );
         let found = crate::portable::read_json(
@@ -2300,7 +2399,7 @@ mod tests {
         )
         .expect("read");
         assert_eq!(
-            import_report(file, &found),
+            import_report(Text::Imported, file, &found),
             "Imported in.json: 1 changed, 2 skipped (skipped: ui.nope, ui.confirm_ms)"
         );
     }

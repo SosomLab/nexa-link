@@ -5,18 +5,39 @@
 
 use crate::i18n::{t, Msg};
 
-/// 설정 창 왼쪽의 분류.
+/// 설정 창 왼쪽 나무의 큰 분류(형제 nexa-dir3의 설정 창과 같은 짜임: 큰 분류 아래에 작은 분류).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Cat {
+pub(crate) enum Group {
     General,
     Behavior,
     Startup,
     Network,
 }
 
-impl Cat {
-    pub(crate) const ALL: [Self; 4] = [Self::General, Self::Behavior, Self::Startup, Self::Network];
+/// 작은 분류 — 항목은 여기에 속한다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cat {
+    Appearance,
+    Language,
+    Confirmation,
+    Notices,
+    Scrolling,
+    Login,
+    Relay,
+}
 
+/// 나무의 차례 — 큰 분류와 그 아래 작은 분류들.
+pub(crate) const TREE: &[(Group, &[Cat])] = &[
+    (Group::General, &[Cat::Appearance, Cat::Language]),
+    (
+        Group::Behavior,
+        &[Cat::Confirmation, Cat::Notices, Cat::Scrolling],
+    ),
+    (Group::Startup, &[Cat::Login]),
+    (Group::Network, &[Cat::Relay]),
+];
+
+impl Group {
     pub(crate) fn label(self) -> Msg {
         match self {
             Self::General => Msg::CatGeneral,
@@ -24,6 +45,27 @@ impl Cat {
             Self::Startup => Msg::CatStartup,
             Self::Network => Msg::CatNetwork,
         }
+    }
+}
+
+impl Cat {
+    pub(crate) fn label(self) -> Msg {
+        match self {
+            Self::Appearance => Msg::CatAppearance,
+            Self::Language => Msg::Language,
+            Self::Confirmation => Msg::CatConfirmation,
+            Self::Notices => Msg::CatNotices,
+            Self::Scrolling => Msg::CatScrolling,
+            Self::Login => Msg::CatLogin,
+            Self::Relay => Msg::CatRelay,
+        }
+    }
+
+    /// 이 작은 분류가 든 큰 분류.
+    pub(crate) fn group(self) -> Group {
+        TREE.iter()
+            .find(|(_, cats)| cats.contains(&self))
+            .map_or(Group::General, |(group, _)| *group)
     }
 }
 
@@ -58,6 +100,7 @@ pub(crate) enum Id {
     ScrollbarHideMs,
     MenusCloseOnBlur,
     SettingsNavWidth,
+    SettingsAdvanced,
     ConfirmMs,
     CopyMs,
     FlashHoldMs,
@@ -83,6 +126,18 @@ pub(crate) struct Entry {
     pub(crate) stored: bool,
     /// macOS에서만 보이는 항목인가.
     pub(crate) macos_only: bool,
+    /// 고급 항목인가 — 설정 창의 Advanced 스위치가 꺼져 있으면 카드가 숨는다(값은 그대로 쓰인다).
+    pub(crate) advanced: bool,
+    /// 카드가 없는 항목인가 — 창이 스스로 적는 상태(설정 창의 스위치 등). 검색에도 나오지 않는다.
+    pub(crate) internal: bool,
+}
+
+/// 고급 항목으로 표시한다.
+const fn advanced(entry: Entry) -> Entry {
+    Entry {
+        advanced: true,
+        ..entry
+    }
 }
 
 const fn stored(
@@ -103,6 +158,8 @@ const fn stored(
         default,
         stored: true,
         macos_only: false,
+        advanced: false,
+        internal: false,
     }
 }
 
@@ -123,6 +180,8 @@ const fn outside(
         default: "",
         stored: false,
         macos_only: false,
+        advanced: false,
+        internal: false,
     }
 }
 
@@ -135,20 +194,12 @@ const FLASH: Kind = Kind::Int {
 /// 창 투명도의 범위(% · 0 = 불투명 · 90을 넘으면 창이 거의 보이지 않아 되돌리기 어렵다 — 형제 저장소와 같다).
 const TRANSPARENCY: Kind = Kind::Int { min: 0, max: 90 };
 
-/// 모든 항목(설정 창에 보이는 차례).
+/// 모든 항목(설정 창에 보이는 차례 — 나무의 차례와 같다: 큰 분류를 고르면 그 아래 작은 분류의 카드가 이 차례로 나온다).
 pub(crate) const ENTRIES: &[Entry] = &[
-    stored(
-        Id::Lang,
-        "ui.lang",
-        Cat::General,
-        (Msg::Language, Msg::LanguageDesc),
-        Kind::Lang(&["system", "en", "ko"]),
-        "system",
-    ),
     stored(
         Id::Theme,
         "ui.theme",
-        Cat::General,
+        Cat::Appearance,
         (Msg::Theme, Msg::ThemeDesc),
         Kind::Choice(&["system", "light", "dark"]),
         "system",
@@ -158,7 +209,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
         ..stored(
             Id::Dock,
             "ui.dock_icon",
-            Cat::General,
+            Cat::Appearance,
             (Msg::DockIcon, Msg::DockIconDesc),
             Kind::Bool,
             "on",
@@ -167,7 +218,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     stored(
         Id::Transparency,
         "ui.transparency",
-        Cat::General,
+        Cat::Appearance,
         (Msg::Transparency, Msg::TransparencyDesc),
         TRANSPARENCY,
         "5",
@@ -175,66 +226,58 @@ pub(crate) const ENTRIES: &[Entry] = &[
     stored(
         Id::TransparencyBlur,
         "ui.transparency_blur",
-        Cat::General,
+        Cat::Appearance,
         (Msg::TransparencyBlur, Msg::TransparencyBlurDesc),
         TRANSPARENCY,
         "10",
     ),
-    stored(
+    advanced(stored(
         Id::DialogKeepsActive,
         "ui.dialog_keeps_active",
-        Cat::General,
+        Cat::Appearance,
         (Msg::DialogKeepsActive, Msg::DialogKeepsActiveDesc),
         Kind::Bool,
         "on",
-    ),
-    stored(
+    )),
+    advanced(stored(
         Id::BlurGraceMs,
         "ui.blur_grace_ms",
-        Cat::General,
+        Cat::Appearance,
         (Msg::BlurGraceMs, Msg::BlurGraceMsDesc),
         Kind::Int { min: 0, max: 2000 },
         "150",
-    ),
-    stored(
-        Id::Scrollbars,
-        "ui.scrollbars",
-        Cat::General,
-        (Msg::Scrollbars, Msg::ScrollbarsDesc),
-        Kind::Choice(&["auto", "always"]),
-        "auto",
-    ),
-    stored(
-        Id::ScrollbarHideMs,
-        "ui.scrollbar_hide_ms",
-        Cat::General,
-        (Msg::ScrollbarHideMs, Msg::ScrollbarHideMsDesc),
-        Kind::Int {
-            min: 500,
-            max: 10_000,
-        },
-        "2000",
-    ),
-    stored(
-        Id::MenusCloseOnBlur,
-        "ui.menus_close_on_blur",
-        Cat::General,
-        (Msg::MenusCloseOnBlur, Msg::MenusCloseOnBlurDesc),
-        Kind::Bool,
-        "on",
-    ),
-    stored(
+    )),
+    advanced(stored(
         Id::SettingsNavWidth,
         "ui.settings_nav_width",
-        Cat::General,
+        Cat::Appearance,
         (Msg::SettingsNavWidth, Msg::SettingsNavWidthDesc),
         Kind::Int { min: 140, max: 600 },
         "190",
+    )),
+    Entry {
+        internal: true,
+        ..stored(
+            Id::SettingsAdvanced,
+            "ui.settings_advanced",
+            Cat::Appearance,
+            (Msg::AdvancedSwitch, Msg::AdvancedSwitchDesc),
+            Kind::Bool,
+            "off",
+        )
+    },
+    stored(
+        Id::Lang,
+        "ui.lang",
+        Cat::Language,
+        (Msg::Language, Msg::LanguageDesc),
+        Kind::Lang(&["system", "en", "ko"]),
+        "system",
     ),
     stored(
         Id::ConfirmMs,
         "ui.confirm_ms",
-        Cat::Behavior,
+        Cat::Confirmation,
         (Msg::ConfirmTime, Msg::ConfirmDesc),
         // 아래쪽은 버튼이 빠른 두 번 누름을 버리는 시간(350ms)보다 넉넉히 길어야 한다 — 짧으면 두 번째 누름이
         // 닿기 전에 물려 Stop · Revoke가 동작할 수 없다.
@@ -247,7 +290,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     stored(
         Id::CopyMs,
         "ui.copy_feedback_ms",
-        Cat::Behavior,
+        Cat::Notices,
         (Msg::CopyTime, Msg::CopyTimeDesc),
         Kind::Int {
             min: nexa_ctl::controls::COPY_FEEDBACK_MS_MIN,
@@ -255,47 +298,74 @@ pub(crate) const ENTRIES: &[Entry] = &[
         },
         "2000",
     ),
-    stored(
+    advanced(stored(
         Id::FlashHoldMs,
         "ui.flash_hold_ms",
-        Cat::Behavior,
+        Cat::Notices,
         (Msg::FlashHold, Msg::FlashHoldDesc),
         FLASH,
         "1200",
-    ),
-    stored(
+    )),
+    advanced(stored(
         Id::FlashMs,
         "ui.flash_ms",
-        Cat::Behavior,
+        Cat::Notices,
         (Msg::FlashFade, Msg::FlashFadeDesc),
         FLASH,
         "600",
+    )),
+    stored(
+        Id::Scrollbars,
+        "ui.scrollbars",
+        Cat::Scrolling,
+        (Msg::Scrollbars, Msg::ScrollbarsDesc),
+        Kind::Choice(&["auto", "always"]),
+        "auto",
     ),
+    advanced(stored(
+        Id::ScrollbarHideMs,
+        "ui.scrollbar_hide_ms",
+        Cat::Scrolling,
+        (Msg::ScrollbarHideMs, Msg::ScrollbarHideMsDesc),
+        Kind::Int {
+            min: 500,
+            max: 10_000,
+        },
+        "2000",
+    )),
+    advanced(stored(
+        Id::MenusCloseOnBlur,
+        "ui.menus_close_on_blur",
+        Cat::Scrolling,
+        (Msg::MenusCloseOnBlur, Msg::MenusCloseOnBlurDesc),
+        Kind::Bool,
+        "on",
+    )),
     outside(
         Id::LoginWindow,
         "",
-        Cat::Startup,
+        Cat::Login,
         (Msg::OpenWindowAtLogin, Msg::OpenWindowDesc),
         Kind::Bool,
     ),
     outside(
         Id::LoginAgent,
         "",
-        Cat::Startup,
+        Cat::Login,
         (Msg::StartAgentAtLogin, Msg::StartAgentDesc),
         Kind::Bool,
     ),
     outside(
         Id::Service,
         "",
-        Cat::Startup,
+        Cat::Login,
         (Msg::ServiceTitle, Msg::ServiceDesc),
         Kind::Info,
     ),
     outside(
         Id::Relay,
         "net.relay",
-        Cat::Network,
+        Cat::Relay,
         (Msg::RelayServer, Msg::RelayServerDesc),
         Kind::Relay,
     ),
@@ -365,7 +435,12 @@ pub(crate) fn set_help() -> String {
 /// 검색어가 그 항목에 맞는가(지금 언어의 글로 — 키 · 이름 / 설명 · 분류 이름).
 pub(crate) fn hit(entry: &Entry, query: &str) -> bool {
     let short = format!("{} {}", entry.key, t(entry.label));
-    let long = format!("{} {}", t(entry.desc), t(entry.cat.label()));
+    let long = format!(
+        "{} {} {}",
+        t(entry.desc),
+        t(entry.cat.group().label()),
+        t(entry.cat.label())
+    );
     nexa_ctl::controls::query_hit(query, &short, &long)
 }
 
@@ -417,5 +492,42 @@ mod tests {
         assert!(!hit(confirm, "relay"));
         assert!(hit(by_id(Id::Relay), "net.relay"));
         assert!(hit(by_id(Id::Relay), "network"));
+    }
+
+    #[test]
+    fn every_entry_sits_in_the_tree_and_advanced_ones_are_stored_settings() {
+        for e in ENTRIES {
+            assert!(
+                TREE.iter().any(|(_, cats)| cats.contains(&e.cat)),
+                "{:?}",
+                e.id
+            );
+            // 고급 · 카드 없는 항목은 파일의 설정이다(숨겨도 `--set`으로 바꿀 수 있어야 한다).
+            assert!(!(e.advanced || e.internal) || e.stored, "{:?}", e.id);
+        }
+        // 작은 분류는 한 큰 분류에만 든다.
+        for (group, cats) in TREE {
+            for cat in *cats {
+                assert_eq!(cat.group(), *group);
+                assert_eq!(TREE.iter().filter(|(_, c)| c.contains(cat)).count(), 1);
+            }
+        }
+        let advanced: Vec<&str> = ENTRIES
+            .iter()
+            .filter(|e| e.advanced)
+            .map(|e| e.key)
+            .collect();
+        assert_eq!(
+            advanced,
+            [
+                "ui.dialog_keeps_active",
+                "ui.blur_grace_ms",
+                "ui.settings_nav_width",
+                "ui.flash_hold_ms",
+                "ui.flash_ms",
+                "ui.scrollbar_hide_ms",
+                "ui.menus_close_on_blur",
+            ]
+        );
     }
 }

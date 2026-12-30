@@ -23,6 +23,7 @@ pub(crate) const KEY_TRANSPARENCY_BLUR: &str = "ui.transparency_blur";
 pub(crate) const KEY_DIALOG_KEEPS_ACTIVE: &str = "ui.dialog_keeps_active";
 pub(crate) const KEY_BLUR_GRACE_MS: &str = "ui.blur_grace_ms";
 pub(crate) const KEY_SETTINGS_NAV_WIDTH: &str = "ui.settings_nav_width";
+pub(crate) const KEY_SETTINGS_ADVANCED: &str = "ui.settings_advanced";
 pub(crate) const KEY_SCROLLBARS: &str = "ui.scrollbars";
 pub(crate) const KEY_SCROLLBAR_HIDE_MS: &str = "ui.scrollbar_hide_ms";
 pub(crate) const KEY_MENUS_CLOSE_ON_BLUR: &str = "ui.menus_close_on_blur";
@@ -116,6 +117,8 @@ pub(crate) struct Prefs {
     pub(crate) blur_grace_ms: u64,
     /// 설정 창의 분류 목록 폭(논리 px · 경계를 끌면 바뀐다).
     pub(crate) settings_nav_width: u64,
+    /// 설정 창의 Advanced 스위치(고급 항목을 보일 것인가 — 창이 스스로 적는다).
+    pub(crate) settings_advanced: bool,
     /// 스크롤 막대를 늘 보일 것인가(끄면 굴릴 때만) · 숨기까지의 시간(ms).
     pub(crate) scrollbars_always: bool,
     pub(crate) scrollbar_hide_ms: u64,
@@ -142,6 +145,7 @@ impl Default for Prefs {
             dialog_keeps_active: true,
             blur_grace_ms: BLUR_GRACE_MS_DEFAULT,
             settings_nav_width: SETTINGS_NAV_WIDTH_DEFAULT,
+            settings_advanced: false,
             scrollbars_always: false,
             scrollbar_hide_ms: SCROLLBAR_HIDE_MS_DEFAULT,
             menus_close_on_blur: true,
@@ -189,6 +193,7 @@ impl Prefs {
             KEY_DIALOG_KEEPS_ACTIVE => self.dialog_keeps_active = value == "on",
             KEY_BLUR_GRACE_MS => self.blur_grace_ms = number(),
             KEY_SETTINGS_NAV_WIDTH => self.settings_nav_width = number(),
+            KEY_SETTINGS_ADVANCED => self.settings_advanced = value == "on",
             KEY_SCROLLBARS => self.scrollbars_always = value == "always",
             KEY_SCROLLBAR_HIDE_MS => self.scrollbar_hide_ms = number(),
             KEY_MENUS_CLOSE_ON_BLUR => self.menus_close_on_blur = value == "on",
@@ -217,6 +222,7 @@ impl Prefs {
             .to_owned(),
             KEY_BLUR_GRACE_MS => self.blur_grace_ms.to_string(),
             KEY_SETTINGS_NAV_WIDTH => self.settings_nav_width.to_string(),
+            KEY_SETTINGS_ADVANCED => if self.settings_advanced { "on" } else { "off" }.to_owned(),
             KEY_SCROLLBARS => if self.scrollbars_always {
                 "always"
             } else {
@@ -337,7 +343,7 @@ mod tests {
         let text = changed.serialize();
         assert_eq!(
             text,
-            "_schema=1\nui.lang=ko\nui.theme=light\nui.dock_icon=off\nui.confirm_ms=5000\n"
+            "_schema=1\nui.theme=light\nui.dock_icon=off\nui.lang=ko\nui.confirm_ms=5000\n"
         );
         // 기본값으로 되돌리면 그 줄이 사라진다.
         changed.set(KEY_THEME, "system").expect("back");

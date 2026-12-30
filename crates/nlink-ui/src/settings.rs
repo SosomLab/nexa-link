@@ -12,8 +12,8 @@ use nexa_ctl::controls::combo::{Combo, ComboControl, ComboItem};
 use nexa_ctl::controls::switch::Switch;
 use nexa_ctl::controls::textbox::TextBox;
 use nexa_ctl::controls::{
-    CardTone, Control, CopyBtn, Flash, FlashTone, ScrollBars, SetCard, SplitAxis, SplitEvent,
-    Splitter,
+    CardTone, Control, CopyBtn, Flash, FlashTone, LabelSide, ScrollBars, SetCard, SplitAxis,
+    SplitEvent, Splitter, TreeControl, TreeModel, TreeNode, TreeView,
 };
 use nexa_ctl::draw::{DrawCtx, FontSlot};
 use nexa_ctl::event::InputEvent;
@@ -23,7 +23,7 @@ use nexa_ctl::widget::{Invalidations, Widget};
 
 use crate::i18n::{t, tf, Lang, Msg};
 use crate::prefs::Prefs;
-use crate::registry::{self, Cat, Entry, Id, Kind};
+use crate::registry::{self, Entry, Id, Kind, TREE};
 use nlink_plat::login::Item;
 
 /// 화면에서 고른 것 — 설정 키와 값(`Prefs::set`에 그대로 넘긴다).
@@ -42,6 +42,10 @@ const NAV_MAX: f32 = 600.0;
 const RIGHT_MIN: f32 = 320.0;
 /// 창 가장자리 · 구역 사이의 여백(논리 px).
 const PAD: f32 = 12.0;
+/// 아래 막대(형제 nexa-dir3와 같은 치수): 높이 · 버튼 하나의 폭 · 버튼 사이.
+const BAR_H: f32 = 28.0;
+const BAR_BTN_W: f32 = 96.0;
+const BAR_GAP: f32 = 8.0;
 
 /// 릴레이 콤보의 값 — 공용 · 없음(그 밖의 값 = 직접 넣은 주소).
 const RELAY_PUBLIC: &str = "public";
@@ -115,6 +119,56 @@ pub(crate) struct Outcome {
     pub(crate) copy: Option<&'static str>,
     /// 내보내기 · 가져오기 버튼을 눌렀다(창이 파일을 고르게 한 뒤 [`SettingsView::set_status`]로 결과를 알린다).
     pub(crate) port: Option<Port>,
+    /// Edit JSON 버튼을 눌렀다(창이 설정을 JSON으로 적어 OS의 프로그램으로 열고, 저장되면 들인다).
+    pub(crate) edit_json: bool,
+    /// Close 버튼을 눌렀다.
+    pub(crate) close: bool,
+}
+
+/// 카드를 보일 것인가(형제 nexa-dir3 `card_pass`와 같은 판정).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pass {
+    Show,
+    /// 고급 항목이라 숨었다(위의 안내 줄이 센다).
+    HiddenAdvanced,
+    /// 보일 자리가 아니다(다른 분류 · 검색에 맞지 않음 · 바뀌지 않음).
+    Gone,
+}
+
+/// 보일 자리에 든 카드의 판정(순수): "변경"이 켜져 있으면 바뀐 것만(고급 여부와 무관) · 꺼져 있으면 고급 항목은
+/// Advanced가 켜져 있을 때만.
+fn card_pass(changed_on: bool, in_changed_set: bool, adv_on: bool, is_adv: bool) -> Pass {
+    if changed_on {
+        if in_changed_set {
+            Pass::Show
+        } else {
+            Pass::Gone
+        }
+    } else if is_adv && !adv_on {
+        Pass::HiddenAdvanced
+    } else {
+        Pass::Show
+    }
+}
+
+/// 왼쪽 나무 — 큰 분류 아래에 작은 분류(모두 펼친 채로 시작한다).
+fn tree_model() -> TreeModel {
+    let roots = TREE
+        .iter()
+        .map(|(group, cats)| {
+            TreeNode::branch(
+                t(group.label()),
+                cats.iter()
+                    .map(|cat| TreeNode::leaf(t(cat.label())))
+                    .collect(),
+            )
+        })
+        .collect();
+    let mut model = TreeModel::new(roots);
+    for at in 0..TREE.len() {
+        model.set_expanded(&[at], true);
+    }
+    model
 }
 
 /// 설정을 파일로 옮기는 방향.
@@ -152,9 +206,10 @@ struct Card {
 pub(crate) struct SettingsView {
     search: TextBox,
     query: String,
-    cat: Cat,
-    cat_hover: Option<Cat>,
-    cat_rects: Vec<(Cat, Rect)>,
+    /// 왼쪽 나무 · 고른 자리(큰 분류, 그 아래 작은 분류 — 없으면 큰 분류 전체) · 마지막으로 본 나무의 줄.
+    tree: TreeView,
+    sel: (usize, Option<usize>),
+    tree_row: usize,
     cards: Vec<Card>,
     /// 위로 민 만큼(px) · 밀 수 있는 끝 · 카드 목록의 자리.
     scroll: i32,
@@ -172,11 +227,20 @@ pub(crate) struct SettingsView {
     scale: f32,
     /// 창이 포커스를 잃으면 열린 목록을 닫을 것인가(`ui.menus_close_on_blur`).
     close_on_blur: bool,
-    /// 왼쪽 아래: 기본값과 다른 카드만 보는 스위치 · 설정을 파일로 가져오고 내보내는 버튼(형제 nexa-sql의 설정 창과
-    /// 같은 기능) · 그 결과를 알리는 맨 아래 줄(글 · 잘 됐는가).
+    /// 아래 막대(형제 nexa-dir3의 설정 창과 같은 짜임): 왼쪽에 스위치 둘(고급 항목 보기 · 기본값과 다른 것만
+    /// 보기), 오른쪽에 버튼 넷. "변경"을 켜는 순간의 바뀐 키들을 붙잡아 둔다 — 값을 고치는 동안 카드가 사라지지
+    /// 않게(`None` = 꺼짐).
+    advanced: Switch,
     changed_only: Switch,
-    import: Button,
+    changed_keys: Option<Vec<&'static str>>,
     export: Button,
+    import: Button,
+    json: Button,
+    close: Button,
+    /// 카드 목록 위의 안내 한 줄(숨은 고급 항목의 수 · 바뀐 것이 없음)과 숨은 고급 항목의 수.
+    note: Option<String>,
+    adv_hidden: usize,
+    /// 내보내기 · 가져오기 · JSON 편집의 결과를 알리는 줄(글 · 잘 됐는가 — 아래 막대의 위).
     status: Option<(String, bool)>,
     flash: Flash,
     flash_at: Rect,
@@ -318,9 +382,9 @@ impl SettingsView {
         let mut view = Self {
             search: TextBox::new(t(Msg::SearchSettings)).with_clearable(),
             query: String::new(),
-            cat: Cat::General,
-            cat_hover: None,
-            cat_rects: Vec::new(),
+            tree: TreeView::new(tree_model()),
+            sel: (0, None),
+            tree_row: 0,
             cards: registry::ENTRIES
                 .iter()
                 .map(|e| Card::new(e, prefs, sys))
@@ -335,9 +399,17 @@ impl SettingsView {
             nav_max: NAV_MIN,
             scale: 1.0,
             close_on_blur: true,
-            changed_only: Switch::new(t(Msg::ChangedOnly), false),
-            import: Button::new(t(Msg::ImportSettings)),
+            advanced: Switch::new(t(Msg::AdvancedSwitch), prefs.settings_advanced)
+                .with_label_side(LabelSide::Right),
+            changed_only: Switch::new(t(Msg::ChangedSwitch), false)
+                .with_label_side(LabelSide::Right),
+            changed_keys: None,
             export: Button::new(t(Msg::ExportSettings)),
+            import: Button::new(t(Msg::ImportSettings)),
+            json: Button::new(t(Msg::EditJson)),
+            close: Button::new(t(Msg::CloseSettings)),
+            note: None,
+            adv_hidden: 0,
             status: None,
             flash,
             flash_at: Rect::default(),
@@ -361,7 +433,13 @@ impl SettingsView {
             .with_clearable()
             .with_text(&self.query);
         fresh.query = std::mem::take(&mut self.query);
-        fresh.cat = self.cat;
+        // 나무는 새 글로 다시 만들어졌다 — 접어 둔 것과 고른 줄을 옮긴다.
+        for (at, row) in self.tree.model().roots().iter().enumerate() {
+            fresh.tree.model_mut().set_expanded(&[at], row.expanded);
+        }
+        fresh.tree.set_selected_row(self.tree.selected_row());
+        fresh.sel = self.sel;
+        fresh.tree_row = self.tree_row;
         fresh.scroll = self.scroll;
         fresh.over = self.over;
         // 끄는 중이거나 보이는 중인 막대 · 경계는 그대로 넘긴다(글만 바뀌었다).
@@ -369,6 +447,7 @@ impl SettingsView {
         std::mem::swap(&mut fresh.split, &mut self.split);
         fresh.nav_w = self.nav_w;
         fresh.changed_only.set_on(self.changed_only.is_on());
+        fresh.changed_keys = self.changed_keys.take();
         fresh.status = self.status.take();
         fresh.tray = self.tray;
         fresh.macos = self.macos;
@@ -388,6 +467,7 @@ impl SettingsView {
         self.flash_ms = (prefs.flash_hold_ms, prefs.flash_ms);
         self.dock_icon = prefs.dock_icon;
         self.close_on_blur = prefs.menus_close_on_blur;
+        self.advanced.set_on(prefs.settings_advanced);
         // 끄는 중에는 저장된 값이 손의 자리를 되돌리지 않게 둔다.
         if !self.split.is_dragging() {
             #[allow(clippy::cast_precision_loss)]
@@ -479,9 +559,15 @@ impl SettingsView {
 
     /// 지금 보일 카드인가.
     fn shows(&self, card: &Card) -> bool {
+        self.pass(card) == Pass::Show
+    }
+
+    /// 카드의 판정 — 검색어가 있으면 모든 분류에서 찾고, "변경"이 켜져 있으면 나무와 무관하게 바뀐 것 전부,
+    /// 아니면 나무에서 고른 분류의 것(큰 분류를 고르면 그 아래 전부).
+    fn pass(&self, card: &Card) -> Pass {
         let e = card.entry;
-        if e.macos_only && !self.macos {
-            return false;
+        if e.internal || (e.macos_only && !self.macos) {
+            return Pass::Gone;
         }
         let known = match (e.id, &self.os) {
             (Id::LoginWindow, os) => os.is_some(),
@@ -489,14 +575,51 @@ impl SettingsView {
             (Id::Service, os) => os.as_ref().is_some_and(|os| os.service.is_some()),
             _ => true,
         };
-        known
-            // "바뀐 것만": 기본값과 다른 카드만(저장하는 항목만 바뀔 수 있다).
-            && (!self.changed_only.is_on() || card.changed)
-            && if self.query.trim().is_empty() {
-                e.cat == self.cat
-            } else {
-                registry::hit(e, &self.query)
-            }
+        let changed_on = self.changed_keys.is_some();
+        let here = if !self.query.trim().is_empty() {
+            registry::hit(e, &self.query)
+        } else if changed_on {
+            true
+        } else {
+            let (group, cat) = self.sel;
+            TREE.get(group).is_some_and(|(_, cats)| match cat {
+                Some(at) => cats.get(at) == Some(&e.cat),
+                None => cats.contains(&e.cat),
+            })
+        };
+        if !(known && here) {
+            return Pass::Gone;
+        }
+        let in_set = self
+            .changed_keys
+            .as_ref()
+            .is_some_and(|keys| keys.contains(&e.key));
+        card_pass(changed_on, in_set, self.advanced.is_on(), e.advanced)
+    }
+
+    /// 큰 분류의 줄을 고른다(그 아래 작은 분류의 카드가 모두 보인다).
+    #[cfg(test)]
+    fn pick(&mut self, group: registry::Group) {
+        let at = TREE.iter().position(|(g, _)| *g == group).unwrap_or(0);
+        let rows = self.tree.model().flatten();
+        let row = rows.iter().position(|r| r.path == [at]).unwrap_or(0);
+        self.tree.set_selected_row(row);
+        self.tree_row = row;
+        self.sel = (at, None);
+        self.scroll = 0;
+    }
+
+    /// "변경" 보기를 켜고 끈다 — 켜는 순간의 바뀐 키들을 붙잡는다.
+    fn set_changed_only(&mut self, on: bool) {
+        self.changed_only.set_on(on);
+        self.changed_keys = on.then(|| {
+            self.cards
+                .iter()
+                .filter(|c| c.changed)
+                .map(|c| c.entry.key)
+                .collect()
+        });
+        self.scroll = 0;
     }
 
     fn modal(&self) -> Option<usize> {
@@ -612,7 +735,7 @@ impl SettingsView {
     /// 커서가 창을 떠났다 · 창이 포커스를 잃었다 — 올려 둔 것(분류 · 복사 버튼 · 경계 · 막대의 굵은 모습)을 푼다.
     /// 바뀐 것이 있으면 `true`.
     pub(crate) fn pointer_gone(&mut self) -> bool {
-        let mut moved = self.cat_hover.take().is_some();
+        let mut moved = false;
         for card in &mut self.cards {
             moved |= card.copy.set_hover(false);
         }
@@ -670,7 +793,9 @@ impl SettingsView {
         // 막대는 시각으로 숨는다 · 경계는 올리면 서서히 진해진다.
         moved |= self.bars.tick(at);
         moved |= self.split.tick(at);
-        moved |= self.import.tick(at) | self.export.tick(at);
+        moved |= self.tree.tick(at);
+        moved |=
+            self.import.tick(at) | self.export.tick(at) | self.json.tick(at) | self.close.tick(at);
         for card in &mut self.cards {
             moved |= card.reset.tick(at);
             moved |= card.copy.next_tick(now).is_some();
@@ -691,6 +816,8 @@ impl SettingsView {
             || self.split.is_animating()
             || self.import.is_animating()
             || self.export.is_animating()
+            || self.json.is_animating()
+            || self.close.is_animating()
             || self.search.is_animating()
             || self.cards.iter().any(|c| {
                 c.reset.is_animating()
@@ -780,23 +907,11 @@ impl SettingsView {
                         out.copy = Some(card.entry.key);
                     }
                 }
-                if let Some((cat, _)) = self.cat_rects.iter().find(|(_, r)| r.contains(p)) {
-                    // 분류를 고르면 검색어가 지워진다(검색 결과는 분류와 무관한 전체였다).
-                    self.cat = *cat;
-                    self.scroll = 0;
-                    self.set_query("");
-                    self.search.set_text("");
-                }
+                self.tree.set_focused(self.tree.bounds().contains(p));
                 out.redraw = true;
             }
             InputEvent::MouseMove { x, y } => {
                 let p = Point { x, y };
-                let hover = self
-                    .cat_rects
-                    .iter()
-                    .find(|(_, r)| r.contains(p))
-                    .map(|(c, _)| *c);
-                out.redraw |= std::mem::replace(&mut self.cat_hover, hover) != hover;
                 for card in &mut self.cards {
                     let over = card.copy.hit(p);
                     out.redraw |= card.copy.set_hover(over);
@@ -816,9 +931,36 @@ impl SettingsView {
         if !keys || self.search.is_focused() {
             self.search.on_event(ev, &mut inv);
         }
+        // 나무: 누름은 그 위에서만, 움직임과 뗌은 늘(올려 둔 줄이 풀리게) · 키는 포커스가 있을 때.
+        let on_tree = match *ev {
+            InputEvent::MouseDown { x, y, .. } => self.tree.bounds().contains(Point { x, y }),
+            _ if keys => self.tree.is_focused(),
+            _ => true,
+        };
+        if on_tree {
+            self.tree.on_event(ev, &mut inv);
+        }
+        let row = self.tree.selected_row();
+        if row != self.tree_row {
+            // 다른 줄을 골랐다 — 그 분류를 처음부터 보이고, 검색어는 지운다(검색 결과는 분류와 무관한 전체였다).
+            self.tree_row = row;
+            if let Some(path) = self.tree.model().flatten().get(row).map(|r| r.path.clone()) {
+                self.sel = (path.first().copied().unwrap_or(0), path.get(1).copied());
+            }
+            self.scroll = 0;
+            self.set_query("");
+            self.search.set_text("");
+            out.redraw = true;
+        }
         if !keys {
+            self.advanced.on_event(ev, &mut inv);
             self.changed_only.on_event(ev, &mut inv);
-            for button in [&mut self.import, &mut self.export] {
+            for button in [
+                &mut self.export,
+                &mut self.import,
+                &mut self.json,
+                &mut self.close,
+            ] {
                 button.on_event(ev, &mut inv);
                 // 누른 버튼에 포커스 테가 남지 않게.
                 button.set_focused(false);
@@ -855,10 +997,24 @@ impl SettingsView {
             self.set_query(&query);
             out.redraw = true;
         }
-        if self.changed_only.take_toggled().is_some() {
-            // 보이는 카드가 달라진다 — 처음부터 보인다.
+        if let Some(on) = self.changed_only.take_toggled() {
+            self.set_changed_only(on);
+            out.redraw = true;
+        }
+        if let Some(on) = self.advanced.take_toggled() {
+            // 스위치의 자리는 설정에 남는다(다음에 열어도 그대로).
+            out.changes.push((
+                crate::prefs::KEY_SETTINGS_ADVANCED,
+                if on { "on" } else { "off" }.to_owned(),
+            ));
             self.scroll = 0;
             out.redraw = true;
+        }
+        if self.json.take_clicked() {
+            out.edit_json = true;
+        }
+        if self.close.take_clicked() {
+            out.close = true;
         }
         if self.import.take_clicked() {
             out.port = Some(Port::Import);
@@ -984,22 +1140,49 @@ impl SettingsView {
         let text_h = dc.text_height();
         let pad = px(PAD);
         let field_h = text_h + px(12.0);
-        // 맨 아래 줄: 내보내기 · 가져오기의 결과(있을 때만 자리를 잡는다).
-        let foot = if self.status.is_some() {
-            text_h + px(8.0)
-        } else {
-            0
-        };
-        let bottom = h - pad - foot;
+        let hidden = Rect::default();
+        self.scale = scale;
+        // 아래 막대(창 폭 전체): 왼쪽에 스위치 둘, 오른쪽에 같은 크기의 버튼 넷.
+        let bar_h = px(BAR_H);
+        let by = h - pad - bar_h;
+        let mut x = pad;
+        for switch in [&mut self.advanced, &mut self.changed_only] {
+            switch.set_scale(scale);
+            let width = switch.wanted_width(dc) + px(4.0);
+            switch.set_bounds(Rect::new(x, by, width, bar_h), &mut inv);
+            switch.paint(dc, theme);
+            x += width + px(20.0);
+        }
+        let (bw, bgap) = (px(BAR_BTN_W), px(BAR_GAP));
+        let mut bx = w - pad - 4 * bw - 3 * bgap;
+        for button in [
+            &mut self.export,
+            &mut self.import,
+            &mut self.json,
+            &mut self.close,
+        ] {
+            button.set_scale(scale);
+            // 스위치와 겹칠 만큼 좁은 창에서는 놓지 않는다(놓이지 않은 버튼은 누를 수 없다).
+            if bx >= x {
+                button.set_bounds(Rect::new(bx, by, bw, bar_h), &mut inv);
+                button.paint(dc, theme);
+            } else {
+                button.set_bounds(hidden, &mut inv);
+            }
+            bx += bw + bgap;
+        }
+        dc.select_font(FontSlot::Base, false);
+        // 결과 줄: 아래 막대의 바로 위(있을 때만 자리를 잡는다).
+        let mut bottom = by - pad;
         if let Some((text, ok)) = &self.status {
-            let row = Rect::new(pad, h - pad - text_h, (w - 2 * pad).max(1), text_h);
+            let row = Rect::new(pad, bottom - text_h, (w - 2 * pad).max(1), text_h);
             let color = if *ok { theme.text_dim } else { theme.danger };
             dc.push_clip(row);
             dc.text(row.x, row.y, row, text, color);
             dc.pop_clip();
+            bottom = row.y - px(8.0);
         }
         // 왼쪽 폭: 끌어서 정한 값을, 오른쪽에 카드가 들어갈 자리를 남기는 데까지만.
-        self.scale = scale;
         #[allow(clippy::cast_precision_loss)]
         {
             self.nav_max =
@@ -1007,87 +1190,20 @@ impl SettingsView {
         }
         let left_w = px(self.nav_w.clamp(NAV_MIN, self.nav_max));
 
-        // 왼쪽: 검색란과 분류.
+        // 왼쪽: 검색란과 나무꼴 분류.
         self.search.set_scale(scale);
         self.search
             .set_bounds(Rect::new(pad, pad, left_w, field_h), &mut inv);
         self.search.paint(dc, theme);
-        let row_h = text_h + px(14.0);
         let searching = !self.query.trim().is_empty();
-        self.cat_rects.clear();
-        let mut y = pad + field_h + px(10.0);
-        for cat in Cat::ALL {
-            let row = Rect::new(pad, y, left_w, row_h - px(2.0));
-            if cat == self.cat && !searching {
-                dc.fill_round_rect(row, px(6.0), theme.panel_bg_alt);
-                dc.fill_rect(
-                    Rect::new(row.x, row.y + px(5.0), px(3.0), row.h - px(10.0)),
-                    theme.accent,
-                );
-            } else if self.cat_hover == Some(cat) {
-                dc.fill_round_rect_alpha(row, px(6.0), theme.panel_bg_alt, 0.6);
-            }
-            let color = if cat == self.cat && !searching {
-                theme.text
-            } else {
-                theme.text_dim
-            };
-            dc.text(
-                row.x + px(12.0),
-                row.y + (row.h - text_h) / 2,
-                row,
-                t(cat.label()),
-                color,
-            );
-            self.cat_rects.push((cat, row));
-            y += row_h;
-        }
-        // 왼쪽 아래: "바뀐 것만" 스위치와 가져오기 · 내보내기 버튼(나란히 들어가지 않으면 위아래로 · 분류와 겹칠 만큼
-        // 창이 낮으면 놓지 않는다 — 놓이지 않은 컨트롤은 누를 수 없다).
-        let gap_s = px(6.0);
-        let want = |dc: &mut dyn DrawCtx, b: &Button| dc.text_width(b.label()) + px(24.0);
-        let (iw, ew) = (want(dc, &self.import), want(dc, &self.export));
-        let side_by_side = iw + gap_s + ew <= left_w;
-        let buttons_h = if side_by_side {
-            field_h
-        } else {
-            2 * field_h + gap_s
-        };
-        let block_top = bottom - buttons_h - gap_s - field_h;
-        let hidden = Rect::default();
-        self.changed_only.set_scale(scale);
-        self.import.set_scale(scale);
-        self.export.set_scale(scale);
-        if block_top >= y {
-            let sw_w = self.changed_only.wanted_width(dc).min(left_w);
-            self.changed_only
-                .set_bounds(Rect::new(pad, block_top, sw_w, field_h), &mut inv);
-            let row = block_top + field_h + gap_s;
-            if side_by_side {
-                let half = (left_w - gap_s) / 2;
-                self.import
-                    .set_bounds(Rect::new(pad, row, half, field_h), &mut inv);
-                self.export.set_bounds(
-                    Rect::new(pad + half + gap_s, row, left_w - half - gap_s, field_h),
-                    &mut inv,
-                );
-            } else {
-                self.import
-                    .set_bounds(Rect::new(pad, row, left_w, field_h), &mut inv);
-                self.export.set_bounds(
-                    Rect::new(pad, row + field_h + gap_s, left_w, field_h),
-                    &mut inv,
-                );
-            }
-            self.changed_only.paint(dc, theme);
-            self.import.paint(dc, theme);
-            self.export.paint(dc, theme);
-            dc.select_font(FontSlot::Base, false);
-        } else {
-            self.changed_only.set_bounds(hidden, &mut inv);
-            self.import.set_bounds(hidden, &mut inv);
-            self.export.set_bounds(hidden, &mut inv);
-        }
+        let tree_top = pad + field_h + px(8.0);
+        self.tree.set_scale(scale);
+        self.tree.set_bounds(
+            Rect::new(pad, tree_top, left_w, (bottom - tree_top).max(0)),
+            &mut inv,
+        );
+        self.tree.paint(dc, theme);
+        dc.select_font(FontSlot::Base, false);
         let split = pad + left_w + pad;
         // 경계: 가는 선 + 올리거나 끌 때 진해지는 손잡이(잡히는 띠는 선의 양쪽으로 조금 넓다).
         let band = px(SPLIT_W);
@@ -1099,20 +1215,42 @@ impl SettingsView {
         ));
         self.split.paint(dc, theme);
 
-        // 오른쪽: 카드 목록(목록 밖으로 나간 부분은 잘린다 · 컨트롤은 온전히 들어온 것만 놓는다).
+        // 오른쪽 맨 위: 안내 한 줄(숨은 고급 항목의 수 · 바뀐 것이 없음) — 있을 때만 자리를 잡는다.
+        let passes: Vec<Pass> = self.cards.iter().map(|c| self.pass(c)).collect();
+        self.adv_hidden = passes
+            .iter()
+            .filter(|p| **p == Pass::HiddenAdvanced)
+            .count();
+        let none_shown = !passes.contains(&Pass::Show);
+        self.note = if self.changed_keys.is_some() && none_shown {
+            Some(t(Msg::NoChangedSettings).to_owned())
+        } else if self.adv_hidden > 0 {
+            Some(tf(Msg::AdvancedHidden, &[&self.adv_hidden]))
+        } else {
+            None
+        };
+        let mut list_top = pad;
+        if let Some(note) = &self.note {
+            let row = Rect::new(split + pad, pad, (w - split - 2 * pad).max(1), text_h);
+            dc.text(row.x + px(4.0), row.y + px(2.0), row, note, theme.text_dim);
+            list_top += text_h + px(10.0);
+        }
+        // 카드 목록(목록 밖으로 나간 부분은 잘린다 · 컨트롤은 온전히 들어온 것만 놓는다).
         let bar_w = px(6.0);
         let list = Rect::new(
             split + pad,
-            pad,
+            list_top,
             (w - split - 2 * pad - bar_w).max(1),
-            (bottom - pad).max(1),
+            (bottom - list_top).max(1),
         );
         self.list = list;
         // 막대가 보는 자리 = 목록 + 오른쪽에 남긴 여백(가는 막대는 그 여백에, 굵은 막대는 카드 끝에 조금 겹친다).
         self.vp = Rect::new(list.x, list.y, list.w + bar_w, list.h);
         let gap = px(8.0);
         let key_room = text_h + px(10.0);
-        let shown: Vec<bool> = self.cards.iter().map(|c| self.shows(c)).collect();
+        let shown: Vec<bool> = passes.iter().map(|p| *p == Pass::Show).collect();
+        // 큰 분류 전체 · 검색 결과 · "변경" 보기에서는 카드가 어느 분류의 것인지 제목에 적는다.
+        let with_cat = searching || self.sel.1.is_none() || self.changed_keys.is_some();
         let notes: Vec<Option<(String, CardTone)>> =
             self.cards.iter().map(|c| self.note_of(c)).collect();
         let relay_desc = format!("{} {}", t(Msg::RelayServerDesc), t(Msg::RelayToken));
@@ -1121,7 +1259,6 @@ impl SettingsView {
         let mut open: Option<usize> = None;
         dc.push_clip(list);
         for (i, card) in self.cards.iter_mut().enumerate() {
-            let hidden = Rect::default();
             if !shown[i] {
                 // 보이지 않는 카드의 컨트롤은 자리가 없어 누를 수 없다.
                 place_ctl(&mut card.ctl, hidden, scale, &mut inv);
@@ -1131,7 +1268,7 @@ impl SettingsView {
             }
             count += 1;
             let entry = card.entry;
-            let title = if searching {
+            let title = if with_cat {
                 format!("{} \u{203a} {}", t(entry.cat.label()), t(entry.label))
             } else {
                 t(entry.label).to_owned()
@@ -1141,6 +1278,20 @@ impl SettingsView {
             } else {
                 tf(Msg::DefaultIs, &[&card.default_shown])
             };
+            // 컨트롤의 폭과, `Default: …`를 어디에 적을지: 컨트롤과 같은 줄의 오른쪽 끝(형제 nexa-dir3와 같다) —
+            // 그 줄에 들어갈 자리가 없을 때만 아래 줄로 내린다.
+            let want_w = match (&card.ctl, entry.id) {
+                (Ctl::Combo(_), Id::Relay) => px(320.0),
+                (Ctl::Combo(_), _) => px(220.0),
+                (Ctl::Text(_), _) => px(110.0),
+                (Ctl::Switch(sw), _) => sw.wanted_width(dc).max(px(44.0)),
+                (Ctl::Info, _) => 0,
+            };
+            let reset_w = dc.text_width(card.reset.label()) + px(24.0);
+            let tail_w = dc.text_width(&tail);
+            let tail_beside = !tail.is_empty()
+                && !matches!(card.ctl, Ctl::Info)
+                && want_w + px(10.0) + reset_w + px(16.0) + tail_w <= list.w - px(40.0);
             let frame = SetCard {
                 title: &title,
                 key: entry.key,
@@ -1150,7 +1301,7 @@ impl SettingsView {
                     t(entry.desc)
                 },
                 note: notes[i].as_ref().map(|(s, tone)| (s.as_str(), *tone)),
-                tail: &tail,
+                tail: if tail_beside { "" } else { &tail },
                 control_h: if matches!(card.ctl, Ctl::Info) {
                     0
                 } else {
@@ -1186,14 +1337,7 @@ impl SettingsView {
                 card.copy.set_rect(hidden);
             }
             // 컨트롤과 Reset.
-            let width = match (&card.ctl, entry.id) {
-                (Ctl::Combo(_), Id::Relay) => px(320.0),
-                (Ctl::Combo(_), _) => px(220.0),
-                (Ctl::Text(_), _) => px(110.0),
-                (Ctl::Switch(sw), _) => sw.wanted_width(dc).max(px(44.0)),
-                (Ctl::Info, _) => 0,
-            }
-            .min(place.control.w);
+            let width = want_w.min(place.control.w);
             let at = Rect::new(place.control.x, place.control.y, width, place.control.h);
             if place.control.h > 0 && inside(at) {
                 place_ctl(&mut card.ctl, at, scale, &mut inv);
@@ -1203,7 +1347,6 @@ impl SettingsView {
                 } else {
                     paint_ctl(&card.ctl, dc, theme);
                 }
-                let reset_w = dc.text_width(card.reset.label()) + px(24.0);
                 let reset_at = Rect::new(at.right() + px(10.0), at.y, reset_w, at.h);
                 if card.changed && entry.stored && reset_at.right() <= place.control.right() {
                     card.reset.set_scale(scale);
@@ -1211,6 +1354,16 @@ impl SettingsView {
                     card.reset.paint(dc, theme);
                 } else {
                     card.reset.set_bounds(hidden, &mut inv);
+                }
+                if tail_beside {
+                    dc.select_font(FontSlot::Base, false);
+                    dc.text(
+                        place.control.right() - tail_w,
+                        at.y + (at.h - text_h) / 2,
+                        place.control,
+                        &tail,
+                        theme.text_dim,
+                    );
                 }
             } else {
                 place_ctl(&mut card.ctl, hidden, scale, &mut inv);
@@ -1227,8 +1380,9 @@ impl SettingsView {
         if count == 0 {
             let none = if searching {
                 tf(Msg::NoSettingMatches, &[&self.query.trim()])
-            } else if self.changed_only.is_on() {
-                t(Msg::NoChangedSettings).to_owned()
+            } else if self.note.is_some() {
+                // 위의 안내 줄이 까닭을 말한다(바뀐 것이 없음 · 고급 항목만 있는 분류).
+                String::new()
             } else {
                 t(Msg::Reading).to_owned()
             };
@@ -1321,6 +1475,7 @@ fn service_lines(registered: bool, windows: bool) -> [String; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::registry::Group;
     use nexa_ctl::controls::RecordCtx;
     use nexa_ctl::event::Key;
 
@@ -1338,12 +1493,39 @@ mod tests {
         view.sync(&Prefs::default());
         view.flash_ms = (200, 200);
         view.macos = true;
+        // 시험은 고급 항목까지 본다(숨기는 것은 그것을 보는 시험이 따로 끈다).
+        view.advanced.set_on(true);
         view
+    }
+
+    /// 나무에서 그 글의 줄을 누른다(줄의 자리는 나무가 안다 — 위에서부터 눌러 본다).
+    fn click_tree(view: &mut SettingsView, label: &str) -> Outcome {
+        let area = view.tree.bounds();
+        let mut y = area.y + 4;
+        while y < area.bottom() {
+            let out = view.on_event(&down(area.x + area.w / 2, y));
+            view.on_event(&InputEvent::MouseUp {
+                x: area.x + area.w / 2,
+                y,
+            });
+            if view.tree.selected_label().as_deref() == Some(label) {
+                return out;
+            }
+            y += 8;
+        }
+        panic!("no row '{label}' in the tree");
     }
 
     fn draw(view: &mut SettingsView) -> RecordCtx {
         let mut dc = RecordCtx::with_surface(820, 620);
         view.paint(&mut dc, &Theme::light(), (820, 620), 1.0, Instant::now());
+        dc
+    }
+
+    /// 긴 창에 그린다(한 분류의 카드가 모두 들어온다).
+    fn draw_tall(view: &mut SettingsView) -> RecordCtx {
+        let mut dc = RecordCtx::with_surface(820, 2400);
+        view.paint(&mut dc, &Theme::light(), (820, 2400), 1.0, Instant::now());
         dc
     }
 
@@ -1369,6 +1551,8 @@ mod tests {
         out.logins.extend(up.logins);
         out.relay = out.relay.or(up.relay);
         out.port = out.port.or(up.port);
+        out.edit_json |= up.edit_json;
+        out.close |= up.close;
         out.redraw |= up.redraw;
         out
     }
@@ -1412,19 +1596,49 @@ mod tests {
     }
 
     #[test]
-    fn the_import_and_export_buttons_ask_the_window_and_the_result_shows_on_the_last_line() {
+    fn the_bottom_bar_has_two_switches_and_four_buttons_that_ask_the_window() {
         let mut view = view();
         let dc = draw(&mut view);
-        assert!(says(&dc, "Import\u{2026}") && says(&dc, "Export\u{2026}"));
-        assert!(says(&dc, "Changed only"));
-        let (import, export) = (view.import.bounds(), view.export.bounds());
-        assert_eq!(click(&mut view, import).port, Some(Port::Import));
-        assert_eq!(click(&mut view, export).port, Some(Port::Export));
+        for label in [
+            "Advanced",
+            "Changed",
+            "Export\u{2026}",
+            "Import\u{2026}",
+            "Edit JSON\u{2026}",
+            "Close",
+        ] {
+            assert!(says(&dc, label), "{label}");
+        }
+        // 한 줄에: 스위치 둘이 왼쪽, 같은 크기의 버튼 넷이 오른쪽 끝에 붙어 차례로.
+        let buttons = [
+            view.export.bounds(),
+            view.import.bounds(),
+            view.json.bounds(),
+            view.close.bounds(),
+        ];
+        let row = buttons[0].y;
+        assert!(buttons.iter().all(|b| b.y == row && b.w == 96 && b.h == 28));
+        assert!(buttons.windows(2).all(|p| p[1].x == p[0].right() + 8));
+        assert_eq!(buttons[3].right(), 820 - 12);
+        assert_eq!(buttons[3].bottom(), 620 - 12);
+        let (advanced, changed) = (view.advanced.bounds(), view.changed_only.bounds());
+        assert!(advanced.y == row && changed.y == row && advanced.x == 12);
+        assert!(advanced.right() < changed.x && changed.right() < buttons[0].x);
+        // 나무 · 카드 목록은 막대의 위에서 끝난다.
+        assert!(view.tree.bounds().bottom() <= row && view.list.bottom() <= row);
+
+        assert_eq!(click(&mut view, buttons[0]).port, Some(Port::Export));
+        assert_eq!(click(&mut view, buttons[1]).port, Some(Port::Import));
+        let out = click(&mut view, buttons[2]);
+        assert!(out.edit_json && !out.close && out.port.is_none());
+        let out = click(&mut view, buttons[3]);
+        assert!(out.close && !out.edit_json);
         // 다른 곳을 누르면 아무것도 청하지 않는다.
         let search = view.search.bounds();
-        assert_eq!(click(&mut view, search).port, None);
+        let out = click(&mut view, search);
+        assert!(out.port.is_none() && !out.edit_json && !out.close);
 
-        // 결과는 맨 아래 줄에 — 다음 결과가 오면 바뀌고, 창을 닫으면 지워진다.
+        // 결과는 막대의 바로 위 줄에 — 다음 결과가 오면 바뀌고, 창을 닫으면 지워진다.
         view.set_status("Exported 14 settings to /x/y.json".to_owned(), true);
         let dc = draw(&mut view);
         let y = dc
@@ -1433,47 +1647,201 @@ mod tests {
             .find(|(_, _, _, s)| s.contains("Exported 14 settings"))
             .map(|(_, y, _, _)| *y)
             .expect("status");
-        // 그 줄만큼 버튼과 목록이 올라간다.
-        assert!(y > 560 && view.export.bounds().bottom() < y && view.list.bottom() < y);
+        // 그 줄만큼 나무와 목록이 올라간다. 막대는 그대로다.
+        assert!(y < row && view.list.bottom() < y && view.tree.bounds().bottom() < y);
+        assert_eq!(view.export.bounds(), buttons[0]);
         view.set_status("/x/y.json: not a settings file".to_owned(), false);
         let dc = draw(&mut view);
         assert!(says(&dc, "not a settings file") && !says(&dc, "Exported 14"));
         view.dismiss();
         assert!(!says(&draw(&mut view), "not a settings file"));
 
-        // 낮은 창에서는 분류와 겹치지 않게 놓지 않는다 — 놓이지 않은 버튼은 누를 수 없다.
-        let mut dc = RecordCtx::with_surface(820, 200);
-        view.paint(&mut dc, &Theme::light(), (820, 200), 1.0, Instant::now());
-        assert!(!says(&dc, "Export\u{2026}"));
+        // 스위치와 겹칠 만큼 좁으면 겹치는 버튼은 놓지 않는다 — 놓이지 않은 버튼은 누를 수 없다.
+        let mut dc = RecordCtx::with_surface(520, 400);
+        view.paint(&mut dc, &Theme::light(), (520, 400), 1.0, Instant::now());
         assert_eq!(view.export.bounds(), Rect::default());
+        assert!(view.close.bounds().w > 0);
     }
 
     #[test]
-    fn changed_only_shows_just_the_cards_that_differ_from_their_defaults() {
+    fn the_tree_shows_a_group_or_one_of_its_categories_and_folds() {
+        let mut view = view();
+        let dc = draw(&mut view);
+        // 큰 분류와 그 아래 작은 분류가 모두 펼쳐져 있다.
+        for label in [
+            "General",
+            "Appearance",
+            "Behavior",
+            "Confirmation",
+            "Startup",
+            "At login",
+            "Network",
+            "Relay",
+        ] {
+            assert!(says(&dc, label), "{label}");
+        }
+        // 처음에는 첫 큰 분류 — 그 아래 작은 분류의 카드가 모두, 제목에 분류가 붙어 나온다.
+        assert_eq!(view.sel, (0, None));
+        assert!(says(&dc, "Appearance \u{203a} Theme"));
+        assert!(says(&draw_tall(&mut view), "Language \u{203a} Language"));
+        // 작은 분류를 누르면 그것만(제목에 분류가 붙지 않는다).
+        click_tree(&mut view, "Language");
+        let dc = draw(&mut view);
+        assert_eq!(view.sel, (0, Some(1)));
+        assert_eq!(view.drawn().0, 1);
+        assert!(says(&dc, "ui.lang") && !says(&dc, "ui.theme") && !says(&dc, "\u{203a}"));
+        click_tree(&mut view, "Scrolling & menus");
+        let dc = draw(&mut view);
+        assert!(says(&dc, "ui.scrollbars") && says(&dc, "ui.menus_close_on_blur"));
+        assert!(!says(&dc, "ui.confirm_ms"));
+        // 큰 분류를 접으면 그 아래 줄이 사라지고, 펼치면 돌아온다(다른 큰 분류는 그대로).
+        let rows = |view: &SettingsView| view.tree.model().flatten().len();
+        let all = rows(&view);
+        view.tree.model_mut().toggle(&[1]);
+        assert_eq!(rows(&view), all - 3);
+        let dc = draw(&mut view);
+        assert!(!says(&dc, "Confirmation") && says(&dc, "Appearance"));
+        // 접힌 채로도 나머지 줄은 제 분류를 고른다.
+        click_tree(&mut view, "Relay");
+        assert_eq!(view.sel, (3, Some(0)));
+        assert!(says(&draw(&mut view), "Relay server"));
+        view.tree.model_mut().toggle(&[1]);
+        assert_eq!(rows(&view), all);
+        // 글이 바뀌어 다시 만들어도 고른 줄과 접어 둔 것은 그대로다.
+        view.tree.model_mut().toggle(&[0]);
+        let row = view.tree.selected_row();
+        view.rebuild(&Prefs::default(), SYS);
+        assert_eq!(rows(&view), all - 2);
+        assert_eq!((view.tree.selected_row(), view.sel), (row, (3, Some(0))));
+    }
+
+    #[test]
+    fn advanced_settings_hide_until_the_switch_is_on_and_a_line_counts_them() {
+        // 판정(형제 nexa-dir3 `card_pass`): 조건마다 결과를 혼자 바꾸는 쌍.
+        assert_eq!(card_pass(false, false, false, true), Pass::HiddenAdvanced);
+        assert_eq!(card_pass(false, false, true, true), Pass::Show);
+        assert_eq!(card_pass(false, false, false, false), Pass::Show);
+        assert_eq!(card_pass(true, false, true, false), Pass::Gone);
+        assert_eq!(card_pass(true, true, false, true), Pass::Show);
+
+        let mut view = view();
+        view.sync(&Prefs::default());
+        let dc = draw_tall(&mut view);
+        // General: 고급 셋(설정 창이 주 창을 활성으로 · 유예 시간 · 분류 목록의 폭)이 숨고, 맨 위 줄이 그 수를 말한다.
+        assert_eq!(view.adv_hidden, 3);
+        assert!(says(
+            &dc,
+            "3 advanced setting(s) hidden \u{2014} turn on Advanced"
+        ));
+        assert!(says(&dc, "ui.theme") && !says(&dc, "ui.blur_grace_ms"));
+        let note_y = dc
+            .texts
+            .iter()
+            .find(|(_, _, _, s)| s.contains("advanced setting(s) hidden"))
+            .map(|(_, y, _, _)| *y)
+            .expect("note");
+        assert!(note_y < view.list.y, "the line sits above the cards");
+        // 검색도 같다 — 맞은 고급 항목은 숨고 수로만 나온다.
+        view.set_query("time");
+        draw_tall(&mut view);
+        let shown = view.drawn().0;
+        assert!(view.adv_hidden >= 2, "flash times");
+        view.set_query("");
+        // 스위치를 켜면 설정에 남기라고 알리고, 저장된 값이 돌아오면 모두 보인다(안내 줄은 사라진다).
+        let switch = view.advanced.bounds();
+        let out = click(&mut view, switch);
+        assert_eq!(out.changes, [("ui.settings_advanced", "on".to_owned())]);
+        let mut prefs = Prefs::default();
+        prefs.set("ui.settings_advanced", "on").expect("set");
+        view.sync(&prefs);
+        let dc = draw_tall(&mut view);
+        assert_eq!(view.adv_hidden, 0);
+        assert!(says(&dc, "ui.blur_grace_ms") && !says(&dc, "advanced setting(s) hidden"));
+        view.set_query("time");
+        draw_tall(&mut view);
+        assert!(view.drawn().0 > shown);
+        // 스위치 자신의 설정은 카드가 없고 검색에도 나오지 않는다.
+        view.set_query("settings_advanced");
+        draw_tall(&mut view);
+        assert_eq!(view.drawn().0, 0);
+    }
+
+    #[test]
+    fn the_default_is_written_at_the_right_end_of_the_control_row() {
+        let mut view = view();
+        let dc = draw(&mut view);
+        let at = |dc: &RecordCtx, what: &str| {
+            dc.texts
+                .iter()
+                .find(|(_, _, _, s)| s.as_str() == what)
+                .map(|(x, y, _, _)| (*x, *y))
+        };
+        let control = card(&view, Id::Theme).ctl_bounds();
+        let (x, y) = at(&dc, "Default: System (Light)").expect("default");
+        // 컨트롤과 같은 줄(세로로 그 안) · 컨트롤의 오른쪽 · 카드의 오른쪽 끝 가까이.
+        assert!(y >= control.y && y < control.bottom(), "{y} in {control:?}");
+        assert!(x > control.right());
+        assert!(x > view.list.x + view.list.w / 2);
+        // 값이 바뀌어 Reset이 놓여도 그 오른쪽이다.
+        let mut prefs = Prefs::default();
+        prefs.set("ui.theme", "dark").expect("theme");
+        view.sync(&prefs);
+        let dc = draw(&mut view);
+        let reset = card(&view, Id::Theme).reset.bounds();
+        let (x, _) = at(&dc, "Default: System (Light)").expect("default");
+        assert!(reset.w > 0 && x > reset.right());
+        // 들어갈 자리가 없는 좁은 창에서는 아래 줄로 내려간다(겹치지 않는다).
+        let mut dc = RecordCtx::with_surface(560, 620);
+        view.paint(&mut dc, &Theme::light(), (560, 620), 1.0, Instant::now());
+        let control = card(&view, Id::Theme).ctl_bounds();
+        if let Some((_, y)) = at(&dc, "Default: System (Light)") {
+            assert!(
+                y >= control.bottom() || control.w == 0,
+                "{y} vs {control:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn changed_shows_what_differed_when_it_was_turned_on_in_every_category() {
         let mut view = view();
         draw(&mut view);
         let before = view.drawn().0;
         let switch = view.changed_only.bounds();
         let out = click(&mut view, switch);
         assert!(out.redraw && out.changes.is_empty());
-        // 모두 기본값이면 보일 카드가 없다 — 그렇다고 말한다.
+        // 모두 기본값이면 보일 카드가 없다 — 위의 줄이 그렇다고 말한다.
         let dc = draw(&mut view);
         assert_eq!(view.drawn().0, 0);
-        assert!(says(&dc, "Every setting here has its default value"));
-        // 하나를 바꾸면 그 카드만 보인다.
+        assert!(says(&dc, "No settings differ from their defaults"));
+        click(&mut view, switch);
+        // 둘을 바꾼 뒤 켜면 그 둘만 — 나무에서 고른 분류와 무관하고, 고급 항목이어도(스위치가 꺼져 있어도) 나온다.
         let mut prefs = Prefs::default();
         prefs.set("ui.theme", "dark").expect("theme");
+        prefs.set("ui.flash_ms", "900").expect("flash");
         view.sync(&prefs);
+        draw(&mut view);
+        click(&mut view, switch);
         let dc = draw(&mut view);
-        assert_eq!(view.drawn().0, 1);
-        assert!(says(&dc, "ui.theme") && !says(&dc, "ui.lang"));
-        // 언어가 바뀌어 카드를 다시 만들어도 스위치는 그대로다.
+        assert_eq!(view.drawn().0, 2);
+        assert!(says(&dc, "ui.theme") && says(&dc, "ui.flash_ms") && !says(&dc, "ui.lang"));
+        assert!(
+            says(&dc, "Copy & notices \u{203a}"),
+            "the category is in the title"
+        );
+        // 켠 채로 값을 기본으로 되돌려도 카드는 남는다(고치는 동안 사라지지 않는다).
+        prefs.set("ui.theme", "system").expect("theme");
+        view.sync(&prefs);
+        draw(&mut view);
+        assert_eq!(view.drawn().0, 2);
+        // 언어가 바뀌어 카드를 다시 만들어도 그대로다.
         view.rebuild(&prefs, SYS);
         draw(&mut view);
-        assert_eq!(view.drawn().0, 1);
-        // 끄면 모두 다시 보인다.
+        assert_eq!(view.drawn().0, 2);
+        // 끄면 고른 분류로 돌아간다.
         let switch = view.changed_only.bounds();
         click(&mut view, switch);
+        view.advanced.set_on(true);
         draw(&mut view);
         assert_eq!(view.drawn().0, before);
     }
@@ -1481,7 +1849,7 @@ mod tests {
     #[test]
     fn a_category_shows_its_cards_and_the_first_choices_name_what_the_os_has() {
         let mut view = view();
-        let dc = draw(&mut view);
+        let dc = draw_tall(&mut view);
         // General: 언어 · 테마 · Dock · 창 투명도 넷 · 스크롤바 둘 · 메뉴 닫기 · 분류 목록의 폭. 다른 분류의 카드는 없다.
         for what in [
             "Language",
@@ -1495,7 +1863,7 @@ mod tests {
             assert!(says(&dc, what), "{what}");
         }
         assert!(!says(&dc, "Relay server") && !says(&dc, "ui.confirm_ms"));
-        assert_eq!(view.drawn().0, 11);
+        assert_eq!(view.drawn().0, 8);
         // 콤보의 얼굴 = OS의 지금 값을 괄호에.
         assert!(says(&dc, "System (English)") && says(&dc, "System (Light)"));
         assert!(says(&dc, "Default: System (Light)"));
@@ -1503,7 +1871,7 @@ mod tests {
         assert!(!says(&dc, "Reset"));
         // macOS 밖에서는 Dock 카드가 없다.
         view.macos = false;
-        assert!(!says(&draw(&mut view), "Show Dock icon"));
+        assert!(!says(&draw_tall(&mut view), "Show Dock icon"));
         // 어두운 OS · 한국어 OS면 괄호의 글이 따라간다.
         let mut other = SettingsView::new(
             &Prefs::default(),
@@ -1512,7 +1880,7 @@ mod tests {
                 dark: Some(true),
             },
         );
-        let dc = draw(&mut other);
+        let dc = draw_tall(&mut other);
         assert!(says(&dc, "System (Korean)") && says(&dc, "System (Dark)"));
     }
 
@@ -1546,7 +1914,7 @@ mod tests {
     #[test]
     fn a_number_is_saved_as_it_is_typed_only_while_it_is_in_range() {
         let mut view = view();
-        view.cat = Cat::Behavior;
+        view.pick(Group::Behavior);
         draw(&mut view);
         let field = card(&view, Id::ConfirmMs).ctl_bounds();
         view.on_event(&down(field.x + field.w - 4, field.y + field.h / 2));
@@ -1590,7 +1958,7 @@ mod tests {
         type_text(&mut view, "time");
         let dc = draw(&mut view);
         // 결과는 분류와 무관한 전체이고 제목에 분류가 붙는다.
-        assert!(says(&dc, "Behavior \u{203a} Notice time"));
+        assert!(says(&dc, "Copy & notices \u{203a} Notice time"));
         assert!(says(&dc, "ui.confirm_ms") && !says(&dc, "ui.theme"));
         // 낱말은 모두 맞아야 한다.
         type_text(&mut view, " out");
@@ -1601,13 +1969,7 @@ mod tests {
         let dc = draw(&mut view);
         assert!(says(&dc, "No setting matches 'time out zzz'"));
         // 분류를 누르면 검색어가 지워지고 그 분류가 보인다.
-        let network = view
-            .cat_rects
-            .iter()
-            .find(|(c, _)| *c == Cat::Network)
-            .expect("network")
-            .1;
-        view.on_event(&down(network.x + 5, network.y + 5));
+        click_tree(&mut view, "Network");
         assert!(view.query.is_empty() && view.search.display_text().is_empty());
         assert!(says(&draw(&mut view), "Relay server"));
         // Esc: 검색어가 있으면 그것부터 지우고, 없으면 물릴 것이 없다(창을 닫는다).
@@ -1619,7 +1981,7 @@ mod tests {
     #[test]
     fn startup_cards_wait_for_what_the_os_says_and_switches_ask_for_login_items() {
         let mut view = view();
-        view.cat = Cat::Startup;
+        view.pick(Group::Startup);
         // 읽어 오기 전에는 카드가 없다(틀린 상태를 보이지 않는다).
         let dc = draw(&mut view);
         assert!(view.drawn().0 == 0 && says(&dc, "reading..."));
@@ -1660,7 +2022,7 @@ mod tests {
             RelayPick::Own("http://127.0.0.1:3340".to_owned())
         );
         let mut view = view();
-        view.cat = Cat::Network;
+        view.pick(Group::Network);
         // 읽기 전: 잠겨 있다.
         let dc = draw(&mut view);
         assert!(says(&dc, "Relay server") && says(&dc, "net.relay"));
@@ -1756,7 +2118,7 @@ mod tests {
     #[test]
     fn a_short_window_scrolls_by_what_is_cut_and_only_over_the_list() {
         let mut view = view();
-        view.cat = Cat::Behavior;
+        view.pick(Group::Behavior);
         let mut dc = RecordCtx::with_surface(820, 240);
         let theme = Theme::light();
         view.paint(&mut dc, &theme, (820, 240), 1.0, Instant::now());
@@ -1823,18 +2185,18 @@ mod tests {
         prefs.set("ui.theme", "dark").expect("theme");
         prefs.set("ui.confirm_ms", "5000").expect("confirm");
         for (cat, name) in [
-            (Cat::General, "general"),
-            (Cat::Behavior, "behavior"),
-            (Cat::Startup, "startup"),
-            (Cat::Network, "network"),
+            (Group::General, "general"),
+            (Group::Behavior, "behavior"),
+            (Group::Startup, "startup"),
+            (Group::Network, "network"),
         ] {
             let mut view = SettingsView::new(&prefs, SYS);
             view.macos = true;
-            view.cat = cat;
+            view.pick(cat);
             view.set_os(os.clone());
             view.set_live_relays(Some(vec!["https://relay.example/".to_owned()]));
             shoot(&mut view, &Theme::light(), name);
-            if cat == Cat::General {
+            if cat == Group::General {
                 // 열린 콤보와 복사 알림.
                 let theme = card(&view, Id::Theme).ctl_bounds();
                 click(&mut view, theme);
@@ -1858,7 +2220,7 @@ mod tests {
     #[test]
     fn the_view_draws_in_both_themes_and_a_language_change_keeps_what_was_read() {
         let mut view = view();
-        view.cat = Cat::Startup;
+        view.pick(Group::Startup);
         view.set_os(Os {
             logins: (Some(true), false),
             service: Some(true),
@@ -1871,7 +2233,7 @@ mod tests {
             assert!(dc.texts.len() > 8);
         }
         view.rebuild(&Prefs::default(), SYS);
-        assert_eq!(view.cat, Cat::Startup);
+        assert_eq!(view.sel, (2, None));
         let dc = draw(&mut view);
         assert_eq!(view.drawn().0, 3, "the values read from the OS survive");
         assert!(says(&dc, "On."));
@@ -2004,7 +2366,7 @@ mod tests {
     fn the_scrollbar_shows_while_scrolling_thickens_under_the_pointer_and_hides_later() {
         use std::time::Duration;
         let mut view = view();
-        view.cat = Cat::Behavior;
+        view.pick(Group::Behavior);
         let mut dc = RecordCtx::with_surface(820, 240);
         let theme = Theme::light();
         let t0 = Instant::now();
