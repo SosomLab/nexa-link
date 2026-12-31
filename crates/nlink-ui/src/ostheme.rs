@@ -89,23 +89,29 @@ impl Watch {
             }
             let var = |name| std::env::var_os(name).map(std::path::PathBuf::from);
             let (config, home) = (var("XDG_CONFIG_HOME"), var("HOME"));
-            let Some(dir) = nlink_plat::theme::dconf_dir(config.as_deref(), home.as_deref())
-                .filter(|dir| dir.is_dir())
-            else {
-                return;
-            };
-            self.dir = nexa_fs::dirwatch::DirWatch::spawn(
-                &[dir],
-                nexa_fs::dirwatch::DirWatchOpts {
-                    exclude_names: Vec::new(),
-                    debounce_ms: 300,
-                },
-            );
+            if let Some(dir) = nlink_plat::theme::dconf_dir(config.as_deref(), home.as_deref()) {
+                self.watch_dir(dir);
+            }
         }
         #[cfg(not(target_os = "linux"))]
         {
             let _ = on;
         }
+    }
+
+    /// 이 폴더를 지켜본다(없는 폴더면 켜지지 않는다). 시험은 임시 폴더를 준다.
+    #[cfg(target_os = "linux")]
+    fn watch_dir(&mut self, dir: std::path::PathBuf) {
+        if !dir.is_dir() {
+            return;
+        }
+        self.dir = nexa_fs::dirwatch::DirWatch::spawn(
+            &[dir],
+            nexa_fs::dirwatch::DirWatchOpts {
+                exclude_names: Vec::new(),
+                debounce_ms: 300,
+            },
+        );
     }
 
     /// 지난번에 본 뒤로 그 폴더가 바뀌었는가(쌓인 신호를 모두 거둔다).
@@ -179,6 +185,29 @@ mod tests {
             watch.set(true);
             assert!(!watch.is_on(), "only Linux watches a folder");
         }
+    }
+
+    /// Linux: 폴더를 지켜보면 그 안의 파일이 바뀔 때 신호가 오고, 끄면 그친다. 임시 폴더만 쓴다(실제 dconf는 건드리지 않는다).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_watched_folder_reports_a_changed_file_until_the_watch_is_turned_off() {
+        let dir = std::env::temp_dir().join(format!("nlink-ostheme-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let mut watch = Watch::default();
+        watch.watch_dir(dir.join("missing"));
+        assert!(!watch.is_on(), "a folder that is not there is not watched");
+        watch.watch_dir(dir.clone());
+        assert!(watch.is_on());
+        std::fs::write(dir.join("user"), b"one").expect("write");
+        let seen = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            watch.changed()
+        });
+        watch.set(false);
+        let off = !watch.is_on() && !watch.changed();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(seen, "the change was not reported within 10 seconds");
+        assert!(off, "a watch turned off reports nothing");
     }
 
     /// 배선: 창은 OS 호출을 스스로 하지 않고(형제 `nexa-sys` · `nlink-plat`의 함수만 부른다), 명령으로 묻는 것은

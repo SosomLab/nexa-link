@@ -31,7 +31,9 @@ pub fn query_command(os: OsKind) -> Option<(PathBuf, &'static [&'static str])> {
 /// 명령의 답을 푼다(순수): 어두우면 `Some(true)`, 밝으면 `Some(false)`, 알 수 없으면 `None`.
 ///
 /// - macOS: 키가 없어 실패하면 밝게다(`AppleInterfaceStyle`은 어두울 때만 있다) · 있으면 값이 `Dark`인가.
-/// - Linux: `prefer-dark` · `prefer-light`만 답이다. `default`(선호 없음) · 실패(GNOME이 아닌 데스크톱)는 모름.
+/// - Linux: `prefer-dark`만 어둡게다. `prefer-light`와 `default`는 밝게 — GNOME은 밝은 쪽을 고르면 `default`를
+///   적는다(설정 앱과 빠른 설정의 어두운 모드 스위치가 `default` ↔ `prefer-dark`를 오간다). 형제 nexa-sql · nexa-dir3은
+///   `default`를 모름으로 두지만, 그러면 GNOME의 밝은 모드에서 창이 어둡게 남는다. 실패(GNOME이 아닌 데스크톱)만 모름.
 pub fn parse(os: OsKind, success: bool, stdout: &str) -> Option<bool> {
     match os {
         OsKind::Windows => None,
@@ -41,7 +43,7 @@ pub fn parse(os: OsKind, success: bool, stdout: &str) -> Option<bool> {
                 None
             } else if stdout.contains("prefer-dark") {
                 Some(true)
-            } else if stdout.contains("prefer-light") {
+            } else if stdout.contains("prefer-light") || stdout.contains("default") {
                 Some(false)
             } else {
                 None
@@ -104,10 +106,11 @@ mod tests {
         assert_eq!(parse(OsKind::MacOs, false, ""), Some(false));
         assert_eq!(parse(OsKind::MacOs, true, "Light\n"), Some(false));
         assert_eq!(parse(OsKind::MacOs, false, "Dark\n"), Some(false));
-        // Linux: 따옴표가 붙어 나온다 · default와 실패는 모름.
+        // Linux: 따옴표가 붙어 나온다 · default는 밝게(GNOME의 밝은 모드) · 실패와 모르는 글은 모름.
         assert_eq!(parse(OsKind::Xdg, true, "'prefer-dark'\n"), Some(true));
         assert_eq!(parse(OsKind::Xdg, true, "'prefer-light'\n"), Some(false));
-        assert_eq!(parse(OsKind::Xdg, true, "'default'\n"), None);
+        assert_eq!(parse(OsKind::Xdg, true, "'default'\n"), Some(false));
+        assert_eq!(parse(OsKind::Xdg, true, "'something-else'\n"), None);
         assert_eq!(parse(OsKind::Xdg, false, "'prefer-dark'\n"), None);
         assert_eq!(parse(OsKind::Windows, true, "Dark"), None);
     }

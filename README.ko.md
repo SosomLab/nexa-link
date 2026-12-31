@@ -120,7 +120,7 @@ cargo build --release          # 이 저장소 옆에 형제 저장소 ../nexa-u
   | 키 | 값 | 기본값 | 하는 일 |
   | --- | --- | --- | --- |
   | `ui.lang` | `system`, `en`, `ko` | `system` | 창의 언어: 영어 또는 한국어 |
-  | `ui.theme` | `system`, `light`, `dark` | `system` | 라이트 또는 다크. `system`은 창이 보이는 동안 OS를 따릅니다: Windows는 레지스트리의 앱 테마를 읽고(2초마다 다시), macOS는 창이 알림을 받고, Linux는 데스크톱이 창에 알려 주지 않으면 `gsettings`(GNOME `color-scheme`)에 묻고 dconf 폴더를 지켜봅니다. 아무도 알려 주지 않으면 다크입니다 |
+  | `ui.theme` | `system`, `light`, `dark` | `system` | 라이트 또는 다크. `system`은 창이 보이는 동안 OS를 따릅니다: Windows는 레지스트리의 앱 테마를 읽고(2초마다 다시), macOS는 창이 알림을 받고, Linux는 데스크톱이 창에 알려 주지 않으면 `gsettings`(GNOME `color-scheme` · `default`는 라이트로 봄)에 묻고 dconf 폴더를 지켜봅니다. 아무도 알려 주지 않으면 다크입니다 |
   | `ui.dock_icon` | `on`, `off` | `on` | macOS 전용: `off`면 Dock과 Cmd+Tab에서 앱이 사라집니다(메뉴 막대 아이콘이 있는 동안만) |
   | `ui.close_to_tray` | `on`, `off` | `on` | 트레이 아이콘이 있는 동안 창을 닫으면 숨습니다. `off`면 닫을 때 창이 끝납니다(에이전트는 계속 실행) |
   | `ui.transparency` | 0-90 (%) | 5 | 포커스가 있는 동안의 창 투명도(0 = 불투명). 설정 창은 늘 이 값을 씁니다 |
