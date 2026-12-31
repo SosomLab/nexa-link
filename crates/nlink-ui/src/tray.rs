@@ -131,7 +131,7 @@ pub(crate) fn app_icon(agent: &Agent, side: u32) -> Vec<u8> {
 /// 메뉴 머리줄: 앱 이름과 지금 도는 판 — 설치본을 바꾼 뒤 어느 판이 떠 있는지 아이콘에서 바로 보인다
 /// (형제 `nexa-clip`의 트레이 머리줄과 같다).
 pub(crate) fn version_line() -> String {
-    format!("{} v{}", crate::view::TITLE, env!("CARGO_PKG_VERSION"))
+    format!("{} v{}", crate::view::NAME, env!("CARGO_PKG_VERSION"))
 }
 
 /// 지금 상태로 트레이에 올릴 것.
@@ -141,7 +141,7 @@ pub(crate) fn content(agent: &Agent) -> TrayContent {
     TrayContent {
         rgba: icon(SIDE, look),
         side: SIDE,
-        tooltip: format!("{} - {state}", crate::view::TITLE),
+        tooltip: format!("{} - {state}", crate::view::NAME),
         items: vec![
             TrayItem::Action {
                 id: 0,
@@ -187,11 +187,17 @@ mod tests {
             Agent::Unknown("?".to_owned()),
         ];
         let tips: Vec<String> = states.iter().map(|a| content(a).tooltip).collect();
-        let title = crate::view::TITLE;
+        // 트레이에는 제품의 이름만 — debug 표시는 창 제목에만 붙는다(형제 nexa-beep과 같다).
+        let title = crate::view::NAME;
+        assert_eq!(title, "Nexa Link");
+        assert!(!version_line().contains("Debug") && version_line().starts_with("Nexa Link v"));
         assert_eq!(tips[0], format!("{title} - asking the agent..."));
         assert_eq!(tips[1], format!("{title} - the agent is not running"));
         assert_eq!(tips[2], format!("{title} - the agent's state is unknown"));
-        assert_eq!(title.ends_with("(Debug)"), cfg!(debug_assertions));
+        assert_eq!(
+            crate::view::TITLE.ends_with("(Debug)"),
+            cfg!(debug_assertions)
+        );
         // 모름은 꺼짐과 다른 색이다("떠 있지 않다"고 말하지 않는다).
         assert_ne!(content(&states[1]).rgba, content(&states[2]).rgba);
     }

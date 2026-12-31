@@ -432,12 +432,15 @@ impl Controls {
     }
 }
 
-/// 창 제목 · 트레이의 앱 이름. debug 빌드는 "(Debug)"를 붙인다 — 설치본과 개발 빌드를 제목으로 가른다
-/// (형제 저장소 `nexa-clip` · `nexa-dir3` · `nexa-beep`의 `APP_TITLE`과 같은 규칙).
+/// 제품의 이름 — 트레이의 머리줄과 툴팁은 늘 이것이다(debug 표시를 붙이지 않는다).
+pub(crate) const NAME: &str = "Nexa Link";
+
+/// 창 제목. debug 빌드는 "(Debug)"를 붙인다 — 설치본과 개발 빌드를 제목으로 가른다. 붙는 곳은 **창 제목뿐**이다
+/// (형제 nexa-beep `app.rs`의 `APP_TITLE`: "트레이 툴팁 · 알림 · About의 제품명은 그대로(창 제목만)").
 pub(crate) const TITLE: &str = if cfg!(debug_assertions) {
     "Nexa Link (Debug)"
 } else {
-    "Nexa Link"
+    NAME
 };
 
 /// 넓이 `max_w`에 들어가지 않는 글은 가운데를 `...`으로 줄인다 — 앞(무슨 줄인지)과 뒤(경로의 마지막
