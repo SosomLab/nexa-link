@@ -1,0 +1,39 @@
+// nexa-link.rc — `nexa-link.exe`의 리소스(아이콘 + 버전 정보). 틀 = 형제 nexa-sql의 `packaging/windows/nsql.rc`.
+// build.rs(본체 = packaging/windows/winres.rs)가 rc.exe(MSVC)나 windres(GNU)로 컴파일해 링크한다.
+// 판 번호는 build.rs가 OUT_DIR에 만든 래퍼 .rc(#define NLINK_VER_* → #include 이 파일)로 넘긴다.
+// 이 파일을 직접 컴파일하면 아래 기본값(0.0.0)이 쓰인다. 글은 영어 ASCII만(패키지에 박히는 정보).
+#ifndef NLINK_VER_MAJOR
+#define NLINK_VER_MAJOR 0
+#define NLINK_VER_MINOR 0
+#define NLINK_VER_PATCH 0
+#define NLINK_VER_STR "0.0.0"
+#endif
+
+// 탐색기가 보여 주는 파일 아이콘 = 가장 낮은 ID의 ICON 리소스(PNG 장 16 · 24 · 32 · 48 · 256).
+1 ICON "../branding/nexa-link.ico"
+
+1 VERSIONINFO
+FILEVERSION     NLINK_VER_MAJOR,NLINK_VER_MINOR,NLINK_VER_PATCH,0
+PRODUCTVERSION  NLINK_VER_MAJOR,NLINK_VER_MINOR,NLINK_VER_PATCH,0
+FILEOS          0x40004L
+FILETYPE        0x1L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName",      "SosomLab\0"
+      VALUE "FileDescription",  "Nexa Link - peer-to-peer tunnel for RDP, Screen Sharing, SSH, and PowerShell\0"
+      VALUE "FileVersion",      NLINK_VER_STR "\0"
+      VALUE "InternalName",     "nexa-link\0"
+      VALUE "LegalCopyright",   "Copyright (c) 2026 SosomLab - PolyForm Noncommercial 1.0.0\0"
+      VALUE "OriginalFilename", "nexa-link.exe\0"
+      VALUE "ProductName",      "Nexa Link\0"
+      VALUE "ProductVersion",   NLINK_VER_STR "\0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

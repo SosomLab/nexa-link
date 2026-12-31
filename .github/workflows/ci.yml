@@ -98,6 +98,8 @@ jobs:
           PKG="$(sed -n 's/^★ PACKAGE OK //p' package.log)"
           test -n "$PKG"
           NLINK_CI_SYSTEM=1 NLINK_PKG="$PKG" bash scripts/system-service-windows.sh
+          # 실행 파일의 아이콘 · 버전 정보(T-92 ⑧ · 판정하지 않는다 — 없으면 경고 줄).
+          bash scripts/ci/win-version.sh target/release/nexa-link.exe
           bash packaging/portable/build-portable.sh
       # 측정(R-6 · DR-3): 이 OS에서의 상주 메모리 · 크기 · 추가 지연을 로그에 남긴다. 예산은
       # 크기 · 메모리만 판정한다(scripts/budget.conf의 이 환경 구획 · 사용자 확정 2026-12-26) — 지연 · 처리량 ·
@@ -290,6 +292,7 @@ jobs:
           cargo build --release
           EXE=""; [ "$RUNNER_OS" = Windows ] && EXE=".exe"
           echo "ui_size_bytes=$(wc -c < ../../target/ui/release/nexa-link-ui$EXE | tr -d ' ')"
+          if [ "$RUNNER_OS" = Windows ]; then bash ../../scripts/ci/win-version.sh ../../target/ui/release/nexa-link-ui.exe; fi
       # 숨긴 창이 메모리를 얼마나 쥐고 있는지 잰다(T-92 ⑤ · 판정하지 않는다 — 수치만 남긴다).
       - name: window memory, shown and hidden (not judged)
         run: |

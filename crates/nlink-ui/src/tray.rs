@@ -179,6 +179,36 @@ pub(crate) fn content(agent: &Agent) -> TrayContent {
 mod tests {
     use super::*;
 
+    /// Windows 실행 파일에 넣는 아이콘(`packaging/branding/nexa-link.ico`)의 원본 — 떠 있을 때의 그림.
+    /// `NLINK_UI_ICON=<폴더> cargo test brand_icon`이 크기별 RGBA를 쓰고 `scripts/make-ico.py`가 묶는다.
+    const ICO_SIDES: [u32; 5] = [16, 24, 32, 48, 256];
+
+    #[test]
+    fn brand_icon_frames_are_the_running_look_at_every_size_the_ico_carries() {
+        for side in ICO_SIDES {
+            let px = icon(side, plain(GREEN));
+            assert_eq!(px.len(), (side * side * 4) as usize);
+            // 한가운데는 불투명하고 모서리는 비어 있다(원이 판을 가득 채운다).
+            assert_eq!(px[3], 0, "{side}: the corner is clear");
+            let mid = ((side / 2 * side + side / 2) * 4 + 3) as usize;
+            assert_eq!(px[mid], 255, "{side}: the middle is solid");
+            if let Some(dir) = std::env::var_os("NLINK_UI_ICON") {
+                let path = std::path::Path::new(&dir).join(format!("icon-{side}.rgba"));
+                std::fs::write(path, &px).expect("write the frame");
+            }
+        }
+        // 묶인 파일이 같은 크기들을 싣고 있다(ICO 머리: 0 · 1 · 장 수, 장마다 16바이트 · 너비 0 = 256).
+        let ico = include_bytes!("../../../packaging/branding/nexa-link.ico");
+        assert_eq!(&ico[..6], [0, 0, 1, 0, ICO_SIDES.len() as u8, 0]);
+        let sides: Vec<u32> = (0..ICO_SIDES.len())
+            .map(|i| match ico[6 + 16 * i] {
+                0 => 256,
+                n => u32::from(n),
+            })
+            .collect();
+        assert_eq!(sides, ICO_SIDES);
+    }
+
     #[test]
     fn each_state_has_its_own_words_and_the_running_one_its_own_colour() {
         let states = [
