@@ -296,6 +296,7 @@ fn announce_relays_into(
                     health: match r.state {
                         nlink_iroh::RelayState::Connecting => control::RelayHealth::Connecting,
                         nlink_iroh::RelayState::Connected => control::RelayHealth::Connected,
+                        nlink_iroh::RelayState::Displaced => control::RelayHealth::Displaced,
                         nlink_iroh::RelayState::Denied(_) => control::RelayHealth::Refused,
                         nlink_iroh::RelayState::Failed(_) => control::RelayHealth::Failing,
                     },
@@ -407,6 +408,7 @@ fn relay_link(
         RelayLink::best(transport.relays().iter().map(|r| match r.state {
             nlink_iroh::RelayState::Connecting => RelayLink::Connecting,
             nlink_iroh::RelayState::Connected => RelayLink::Connected,
+            nlink_iroh::RelayState::Displaced => RelayLink::Displaced,
             nlink_iroh::RelayState::Denied(_) => RelayLink::Refused,
             nlink_iroh::RelayState::Failed(_) => RelayLink::Failing,
         }))

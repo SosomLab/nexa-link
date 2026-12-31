@@ -88,6 +88,7 @@ catalog! {
     RelayConnected => "connected", "연결됨";
     RelayRefused => "refused", "거절됨";
     RelayFailing => "failing", "실패 · 다시 시도 중";
+    RelayDisplaced => "displaced", "자리 내줌 · 같은 설정 폴더의 다른 프로그램";
     Links => "Outgoing connections ({})", "나가는 연결 ({})";
     ConnectTo => "Connect to a device", "기기에 연결";
     // 시킨 일의 결과.
@@ -268,6 +269,7 @@ catalog! {
     TrayRunning => "the agent is running", "에이전트가 실행 중입니다";
     TraySession => "a session is open", "세션이 열려 있습니다";
     TrayUdpHeld => "a UDP session is held", "UDP 세션이 막혀 있습니다";
+    TraySeatLost => "another program took the relay seat", "다른 프로그램이 릴레이 자리를 가져갔습니다";
     TrayOpen => "Open window", "창 열기";
     TrayQuit => "Quit this window (the agent keeps running)", "이 창 끝내기(에이전트는 계속 실행됩니다)";
     // 설정을 파일로 내보내고 가져온다(설정 창의 왼쪽 아래).
@@ -349,6 +351,7 @@ pub(crate) fn relay_word(health: nlink_core::control::RelayHealth) -> &'static s
         H::Connected => Msg::RelayConnected,
         H::Refused => Msg::RelayRefused,
         H::Failing => Msg::RelayFailing,
+        H::Displaced => Msg::RelayDisplaced,
     })
 }
 
@@ -444,7 +447,13 @@ mod tests {
         ] {
             assert_eq!(link_word(state), state.word());
         }
-        for health in [H::Connecting, H::Connected, H::Refused, H::Failing] {
+        for health in [
+            H::Connecting,
+            H::Connected,
+            H::Refused,
+            H::Failing,
+            H::Displaced,
+        ] {
             assert_eq!(relay_word(health), health.word());
         }
         assert_eq!(tr(Lang::Ko, Msg::LinkDirect), "직접 연결");

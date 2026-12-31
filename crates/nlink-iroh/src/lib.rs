@@ -9,6 +9,8 @@
 //! - 데이터그램: QUIC 데이터그램(RFC 9221). noq는 데이터그램에 경로 고정 수단이 없어
 //!   `direct_only` 송신은 "열린 경로가 전부 직접(IP) 경로일 때만" 보낸다([`direct_only_allows`]).
 
+mod seat;
+
 use core::future::{poll_fn, Future};
 use core::pin::pin;
 use core::task::Poll;
@@ -156,6 +158,8 @@ pub struct IrohTransport {
     /// 이 끝점이 일회용 끝점이면, 저를 뽑은 끝점의 목록 — 닫힐 때 거기서 빠진다(닫힌 끝점이 목록에 남아
     /// 메모리를 붙들지 않게 · DR-17).
     listed_in: Option<std::sync::Arc<std::sync::Mutex<Vec<Endpoint>>>>,
+    /// 이 끝점의 릴레이 자리 — 같은 신원의 다른 프로그램에 내줬는지([`RelayState::Displaced`]).
+    seat: std::sync::Arc<seat::Seat>,
 }
 
 // 디버그 출력에 릴레이 토큰이 나오지 않게 한다(있다 · 없다만).
@@ -188,6 +192,10 @@ pub enum RelayState {
     Connecting,
     /// 붙었다 — 이 릴레이로 상대가 이 기기를 찾을 수 있다.
     Connected,
+    /// 붙어 있지만 자리를 내줬다 — 같은 신원의 다른 프로그램이 이 릴레이에 나중에 붙었다. 릴레이는 신원 하나에
+    /// 자리 하나만 주므로, 그 프로그램이 떠날 때까지 상대는 이 기기를 릴레이로 찾지 못한다(이미 열린 직접
+    /// 경로의 세션은 그대로다). 자리가 돌아오면 `Connected`가 된다.
+    Displaced,
     /// 릴레이가 이 기기를 받아 주지 않았다(토큰 · 허용 목록). 다시 해도 같은 결과이므로 사용자가 고쳐야
     /// 한다. 글은 릴레이가 알려 준 까닭(없을 수 있다).
     Denied(String),
@@ -204,11 +212,16 @@ pub struct RelayReport {
     pub state: RelayState,
 }
 
-fn relay_report(status: &iroh::endpoint::RelayStatus) -> RelayReport {
+/// `seat_lost` = 릴레이가 이 끝점에 "같은 신원이 또 붙었다"고 알린 상태인가([`seat`]).
+fn relay_report(status: &iroh::endpoint::RelayStatus, seat_lost: bool) -> RelayReport {
     RelayReport {
         url: status.url().to_string(),
         state: if status.is_connected() {
-            RelayState::Connected
+            if seat_lost {
+                RelayState::Displaced
+            } else {
+                RelayState::Connected
+            }
         } else if let Some(reason) = status.auth_denied_reason() {
             RelayState::Denied(reason.to_owned())
         } else if let Some(error) = status.last_error() {
@@ -227,7 +240,7 @@ impl IrohTransport {
             .home_relay_status()
             .get()
             .iter()
-            .map(relay_report)
+            .map(|status| relay_report(status, self.seat.is_lost()))
             .collect()
     }
 
@@ -242,14 +255,25 @@ impl IrohTransport {
         mut on_change: impl FnMut(&[RelayReport]) + Send + 'static,
     ) -> impl Future<Output = ()> + Send + 'static {
         let mut watcher = self.ep.home_relay_status();
+        // 자리를 내준 것은 연결 상태가 바뀌지 않은 채로 일어난다 — 그 표시도 함께 지켜본다.
+        let seat = std::sync::Arc::clone(&self.seat);
+        let mut seat_changes = seat.watch();
         async move {
             let mut value = watcher.get();
             loop {
-                let reports: Vec<RelayReport> = value.iter().map(relay_report).collect();
+                let lost = *seat_changes.borrow_and_update();
+                let reports: Vec<RelayReport> = value
+                    .iter()
+                    .map(|status| relay_report(status, lost))
+                    .collect();
                 on_change(&reports);
-                match watcher.updated().await {
-                    Ok(next) => value = next,
-                    Err(_) => return,
+                tokio::select! {
+                    next = watcher.updated() => match next {
+                        Ok(next) => value = next,
+                        Err(_) => return,
+                    },
+                    // 보내는 쪽(`seat`)을 이 future가 쥐고 있어 닫히지 않는다.
+                    _ = seat_changes.changed() => {}
                 }
             }
         }
@@ -398,13 +422,17 @@ impl IrohTransport {
         for a in opts.external_addrs {
             builder = builder.external_addr(a);
         }
-        let ep = builder.bind().await.map_err(|e| {
-            // 까닭을 남긴다(주소가 이미 쓰이는지 · 권한인지 — 진단의 첫 단서 · docs/01 §4-5).
-            TransportError::new(
-                TransportErrorKind::Other,
-                format!("endpoint bind failed: {e}"),
-            )
-        })?;
+        // 끝점을 우리 span 안에서 묶는다 — 그 안에서 생기는 릴레이 일꾼의 로그가 이 끝점의 것으로 가려진다.
+        let seat = std::sync::Arc::new(seat::Seat::new());
+        let ep = tracing::Instrument::instrument(builder.bind(), seat.span())
+            .await
+            .map_err(|e| {
+                // 까닭을 남긴다(주소가 이미 쓰이는지 · 권한인지 — 진단의 첫 단서 · docs/01 §4-5).
+                TransportError::new(
+                    TransportErrorKind::Other,
+                    format!("endpoint bind failed: {e}"),
+                )
+            })?;
         Ok(Self {
             ep,
             datagram_send_buffer: opts.datagram_send_buffer,
@@ -414,6 +442,7 @@ impl IrohTransport {
             trust_test_relay,
             children: std::sync::Arc::default(),
             listed_in: None,
+            seat,
         })
     }
 }

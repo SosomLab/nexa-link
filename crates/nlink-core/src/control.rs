@@ -10,6 +10,7 @@
 //!        id <기기 ID>
 //!        uptime <초>
 //!        relay <URL> <connecting|connected|refused|failing>       (쓰는 릴레이마다 한 줄)
+//!        seat lost                 (바로 앞 릴레이의 자리를 같은 신원의 다른 프로그램에 내줬다 — 그럴 때만 · 없을 수 있다)
 //!        session <기기 ID> <서비스> <tcp|udp> <열린 지 몇 초>     (세션마다 한 줄)
 //!        udp <sending|held>        (바로 앞 UDP 세션의 지금 모습 — 한 번이라도 보낸 뒤에만 · 없을 수 있다)
 //!        link <기기 ID> <서비스> <로컬 포트> <connecting|opening|direct|refused|unavailable|retrying|stopped>   (에이전트가 맡은 나가는 접속마다 한 줄)
@@ -413,16 +414,29 @@ pub enum RelayHealth {
     Refused,
     /// 붙지 못하고 다시 시도하는 중.
     Failing,
+    /// 붙어 있지만 자리를 내줬다 — 같은 신원의 다른 프로그램이 그 릴레이에 나중에 붙어, 상대가 이 기기를
+    /// 릴레이로 찾지 못한다. 통로에는 `relay <URL> connected` 다음 줄 `seat lost`로 싣는다(이 낱말을 모르는
+    /// 옛 프로그램은 그 줄을 건너뛰고 전처럼 "connected"로 읽는다).
+    Displaced,
 }
 
 impl RelayHealth {
-    /// 글 형식의 낱말.
+    /// 사람에게 보이는 낱말(통로의 `relay` 줄에 싣는 낱말은 [`Self::wire_word`]).
     pub fn word(self) -> &'static str {
         match self {
             Self::Connecting => "connecting",
             Self::Connected => "connected",
             Self::Refused => "refused",
             Self::Failing => "failing",
+            Self::Displaced => "displaced",
+        }
+    }
+
+    /// 통로의 `relay` 줄에 싣는 낱말 — 자리를 내준 것은 "connected"에 `seat lost` 줄을 덧붙여 알린다.
+    fn wire_word(self) -> &'static str {
+        match self {
+            Self::Displaced => Self::Connected.word(),
+            other => other.word(),
         }
     }
 
@@ -491,7 +505,10 @@ impl Status {
         for r in &self.relays {
             // 한 줄 = 낱말 세 개여야 한다 — 빈칸 · 제어 문자가 든 URL은 싣지 않는다.
             if is_word(&r.url) {
-                out.push_str(&format!("relay {} {}\n", r.url, r.health.word()));
+                out.push_str(&format!("relay {} {}\n", r.url, r.health.wire_word()));
+                if r.health == RelayHealth::Displaced {
+                    out.push_str("seat lost\n");
+                }
             }
         }
         for s in &self.sessions {
@@ -563,6 +580,16 @@ impl Status {
                         url: url.to_owned(),
                         health,
                     });
+                }
+                // 바로 앞 릴레이의 자리 — 붙어 있는 것에만 뜻이 있다. 모르는 꼴은 건너뛴다.
+                (Some("seat"), _) => {
+                    if let ((Some("lost"), None), Some(last)) =
+                        ((words.next(), words.next()), relays.last_mut())
+                    {
+                        if last.health == RelayHealth::Connected {
+                            last.health = RelayHealth::Displaced;
+                        }
+                    }
                 }
                 (Some("session"), _) => {
                     let (Some(peer), Some(service), Some(kind), Some(age), None) = (
@@ -1156,5 +1183,58 @@ mod tests {
         // 같은 판에서 더해진 모르는 줄은 건너뛴다.
         let more = text.replace("uptime ", "future 1 2 3\nuptime ");
         assert_eq!(Status::parse(&more), Ok(status()));
+    }
+    /// 자리를 내준 릴레이는 `relay … connected` 다음 줄 `seat lost`로 오간다 — 그 줄을 모르는 옛 프로그램은
+    /// 건너뛰고 "connected"로 읽는다(모르는 낱말을 `relay` 줄에 실으면 답 전체가 거절된다).
+    #[test]
+    fn a_displaced_relay_travels_as_connected_plus_a_seat_line() {
+        let status = Status {
+            id: PeerId::from_bytes([1; 32]),
+            uptime_secs: 5,
+            version: String::new(),
+            relays: vec![
+                RelayInfo {
+                    url: "https://relay.example/".to_owned(),
+                    health: RelayHealth::Displaced,
+                },
+                RelayInfo {
+                    url: "https://relay2.example/".to_owned(),
+                    health: RelayHealth::Refused,
+                },
+            ],
+            sessions: Vec::new(),
+            links: Vec::new(),
+        };
+        let text = status.encode();
+        assert!(
+            text.contains("relay https://relay.example/ connected\nseat lost\nrelay https://relay2.example/ refused\n"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("displaced"),
+            "old readers reject unknown relay words"
+        );
+        assert_eq!(Status::parse(&text).as_ref(), Ok(&status));
+        // 옛 프로그램이 읽는 모습: `seat` 줄이 없는 것과 같다.
+        let old = Status::parse(&text.replace("seat lost\n", "")).expect("parse");
+        assert_eq!(old.relays[0].health, RelayHealth::Connected);
+        // 붙지 않은 릴레이 뒤의 `seat lost` · 모르는 꼴 · 릴레이 없이 온 줄은 뜻이 없다.
+        for odd in [
+            "ok 1\nid ID\nuptime 1\nrelay https://relay.example/ failing\nseat lost\nend\n",
+            "ok 1\nid ID\nuptime 1\nrelay https://relay.example/ connected\nseat kept\nend\n",
+            "ok 1\nid ID\nuptime 1\nrelay https://relay.example/ connected\nseat lost now\nend\n",
+            "ok 1\nid ID\nuptime 1\nseat lost\nend\n",
+        ] {
+            let odd = odd.replace("ID", &status.id.to_string());
+            let parsed = Status::parse(&odd).expect("parse");
+            assert!(
+                parsed
+                    .relays
+                    .iter()
+                    .all(|r| r.health != RelayHealth::Displaced),
+                "{odd}"
+            );
+        }
+        assert_eq!(RelayHealth::Displaced.word(), "displaced");
     }
 }

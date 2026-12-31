@@ -47,6 +47,13 @@ fn summary(agent: &Agent) -> (Msg, Look) {
         Agent::Running { status, .. } => {
             if status.sessions.iter().any(|s| s.udp_sending == Some(false)) {
                 (Msg::TrayUdpHeld, plain(AMBER))
+            } else if status
+                .relays
+                .iter()
+                .any(|r| r.health == nlink_core::control::RelayHealth::Displaced)
+            {
+                // 붙어는 있지만 상대가 이 기기를 릴레이로 찾지 못한다 — 살펴볼 것이다.
+                (Msg::TraySeatLost, plain(AMBER))
             } else if status.sessions.is_empty() {
                 (Msg::TrayRunning, plain(GREEN))
             } else {
@@ -350,5 +357,31 @@ mod tests {
         );
         let (words, look) = summary(&running(vec![session(Some(true)), session(Some(false))]));
         assert_eq!((words, look), (Msg::TrayUdpHeld, plain(AMBER)));
+    }
+
+    /// 릴레이 자리를 다른 프로그램에 내준 에이전트는 주황이다(세션이 없어도 · 붙은 릴레이는 녹색 그대로).
+    #[test]
+    fn a_relay_seat_taken_by_another_program_turns_it_amber() {
+        use nlink_core::control::{RelayHealth, RelayInfo, Status};
+        use nlink_core::id::PeerId;
+        let with = |health| Agent::Running {
+            status: Status {
+                id: PeerId::from_bytes([7; 32]),
+                uptime_secs: 1,
+                version: String::new(),
+                relays: vec![RelayInfo {
+                    url: "https://relay.example/".to_owned(),
+                    health,
+                }],
+                sessions: Vec::new(),
+                links: Vec::new(),
+            },
+            rules: Ok(String::new()),
+        };
+        assert_eq!(
+            summary(&with(RelayHealth::Displaced)),
+            (Msg::TraySeatLost, plain(AMBER))
+        );
+        assert_eq!(summary(&with(RelayHealth::Connected)).1, plain(GREEN));
     }
 }

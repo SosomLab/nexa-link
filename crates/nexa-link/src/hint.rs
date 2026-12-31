@@ -97,6 +97,12 @@ pub(crate) fn relay_line(url: &str, state: &nlink_iroh::RelayState) -> Option<(b
     match state {
         RelayState::Connecting => None,
         RelayState::Connected => Some((true, format!("relay ready {url}"))),
+        RelayState::Displaced => Some((
+            false,
+            format!(
+                "warning: relay {url} gave this device's place to another nexa-link program that uses the same settings folder (one identity gets one relay seat); peers cannot find this program through the relay until that one ends. Run outgoing connections with another --home, or let the running 'expose' make them with 'nexa-link link'"
+            ),
+        )),
         RelayState::Denied(reason) => {
             let reason = if reason.is_empty() {
                 String::new()
@@ -130,6 +136,7 @@ pub(crate) fn cause_lines(causes: &[nlink_core::diag::Cause]) -> Vec<&'static st
             Cause::NoWayToFindPeer => "there is no way to find the peer: no relay is set and no peer address was given (set 'net.relay' on both devices, or switch on 'net.public_relay' on both, or pass the peer's address)",
             Cause::RelayRefused => "the relay refused this device (with a relay of your own, check 'net.relay_token' or its allow list)",
             Cause::RelayUnreachable => "the relay cannot be reached from this network (it may be down, or this network blocks it; check 'net.relay')",
+            Cause::RelaySeatTaken => "another nexa-link program using this settings folder took this device's place at the relay, so the relay delivers nothing to this one (stop the other program, or run this one with another --home; a running 'expose' can make the connection itself with 'nexa-link link')",
             Cause::RelayNotReady => "the relay was still connecting when the attempt ended (try again; 'path.direct_wait_secs' sets how long to wait)",
             Cause::PeerNotFound => "the relay is connected but the peer is not there (is 'nexa-link expose' running on the peer, with the same 'net.relay', or with 'net.public_relay' switched on there too?)",
             Cause::PeerAddrsUnreachable => "the peer did not answer at the address given (it may be off, the address may have changed, or UDP is blocked on the way)",
@@ -473,6 +480,10 @@ mod tests {
         use nlink_iroh::RelayState;
         let url = "https://relay.example/";
         assert_eq!(relay_line(url, &RelayState::Connecting), None);
+        // 자리를 내준 것은 경고(표준 오류)이고 할 일을 알려 준다 — 고정 줄 "relay ready"가 아니다.
+        let (fixed, seat) = relay_line(url, &RelayState::Displaced).expect("line");
+        assert!(!fixed && seat.starts_with("warning: relay https://relay.example/ gave"));
+        assert!(seat.contains("--home") && seat.contains("nexa-link link"));
         assert_eq!(
             relay_line(url, &RelayState::Connected),
             Some((true, "relay ready https://relay.example/".to_owned()))

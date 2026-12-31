@@ -15,6 +15,8 @@ pub enum RelayLink {
     Failing,
     /// 릴레이가 접근을 거절했다.
     Refused,
+    /// 붙어 있지만 자리를 같은 신원의 다른 프로그램에 내줬다(릴레이가 이 프로그램에게는 아무것도 전하지 않는다).
+    Displaced,
     /// 붙어 있다.
     Connected,
 }
@@ -52,6 +54,8 @@ pub enum Cause {
     RelayUnreachable,
     /// 릴레이에 아직 붙는 중이었다 — 너무 일찍 포기했을 수 있다.
     RelayNotReady,
+    /// 릴레이의 자리를 같은 신원의 다른 프로그램이 가져갔다(같은 설정 폴더로 뜬 다른 `nexa-link`).
+    RelaySeatTaken,
     /// 릴레이에는 붙었는데 상대가 거기 없다(상대가 꺼져 있거나 다른 릴레이를 쓴다).
     PeerNotFound,
     /// 알고 있던 상대의 주소로 닿지 않는다(상대가 꺼져 있거나 주소가 바뀌었거나 UDP가 막혔다).
@@ -81,6 +85,7 @@ pub fn check_local(relay: Option<RelayLink>, local_routable: bool) -> Vec<Cause>
         Some(RelayLink::Refused) => vec![Cause::RelayRefused],
         Some(RelayLink::Failing) => vec![Cause::RelayUnreachable],
         Some(RelayLink::Connecting) => vec![Cause::RelayNotReady],
+        Some(RelayLink::Displaced) => vec![Cause::RelaySeatTaken],
         Some(RelayLink::Connected) => Vec::new(),
     }
 }
@@ -107,6 +112,7 @@ pub fn diagnose(facts: &NetFacts) -> Vec<Cause> {
         Some(RelayLink::Refused) => out.push(Cause::RelayRefused),
         Some(RelayLink::Failing) => out.push(Cause::RelayUnreachable),
         Some(RelayLink::Connecting) => out.push(Cause::RelayNotReady),
+        Some(RelayLink::Displaced) => out.push(Cause::RelaySeatTaken),
         Some(RelayLink::Connected) => out.push(Cause::PeerNotFound),
     }
     if facts.peer_addrs_known {
@@ -139,6 +145,15 @@ mod tests {
         );
         assert_eq!(RelayLink::best([Connecting, Failing]), Some(Failing));
         assert_eq!(RelayLink::best([Failing, Refused]), Some(Refused));
+        // 자리를 내준 릴레이는 거절보다는 낫고 붙은 것보다는 못하다.
+        assert_eq!(
+            RelayLink::best([Refused, RelayLink::Displaced]),
+            Some(RelayLink::Displaced)
+        );
+        assert_eq!(
+            RelayLink::best([RelayLink::Displaced, Connected]),
+            Some(Connected)
+        );
     }
 
     #[test]
@@ -150,6 +165,10 @@ mod tests {
         assert_eq!(check_local(Some(Refused), true), [Cause::RelayRefused]);
         assert_eq!(check_local(Some(Failing), true), [Cause::RelayUnreachable]);
         assert_eq!(check_local(Some(Connecting), true), [Cause::RelayNotReady]);
+        assert_eq!(
+            check_local(Some(RelayLink::Displaced), true),
+            [Cause::RelaySeatTaken]
+        );
         assert!(Cause::NoRelay.is_note() && !Cause::Offline.is_note());
     }
 
@@ -183,6 +202,10 @@ mod tests {
             (
                 facts(NoPath, Some(RelayLink::Connecting), false, true),
                 &[RelayNotReady],
+            ),
+            (
+                facts(NoPath, Some(RelayLink::Displaced), false, true),
+                &[RelaySeatTaken],
             ),
             // 릴레이가 없을 때: 주소도 없으면 찾을 길이 없고, 주소가 있으면 그 주소가 안 닿는 것이다.
             (facts(NoPath, None, false, true), &[NoWayToFindPeer]),

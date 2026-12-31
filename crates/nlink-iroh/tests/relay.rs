@@ -367,6 +367,84 @@ async fn relay_state(t: &IrohTransport) -> RelayState {
     state
 }
 
+/// 릴레이 상태가 `want`가 될 때까지 기다린다(시간 안에 되지 않으면 마지막으로 본 상태를 돌려준다).
+async fn relay_becomes(t: &IrohTransport, want: &RelayState) -> RelayState {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let watch = tokio::spawn(t.watch_relays(move |reports| {
+        if let Some(r) = reports.first() {
+            let _ = tx.send(r.state.clone());
+        }
+    }));
+    let mut last = RelayState::Connecting;
+    let _ = timeout(Duration::from_secs(10), async {
+        while let Some(state) = rx.recv().await {
+            last = state;
+            if last == *want {
+                break;
+            }
+        }
+    })
+    .await;
+    watch.abort();
+    last
+}
+
+/// 같은 신원 둘이 한 릴레이에 붙으면 먼저 붙은 쪽이 자리를 내준다 — 연결은 붙어 있지만 상대는 그쪽을 릴레이로
+/// 찾지 못한다(T-58). 그것이 `Displaced`로 보이고, 나중 것이 떠나면 `Connected`로 돌아온다. 자리 표시는
+/// 끝점마다 따로다(한 프로세스의 다른 끝점은 그대로 `Connected`).
+///
+/// iroh가 로그로만 남기는 신호를 받아 아는 것이라(`src/seat.rs`), iroh를 올려 그 로그의 글이나 span 이름이
+/// 바뀌면 이 시험이 먼저 깨진다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_program_with_the_same_identity_displaces_the_first_at_the_relay() {
+    timeout(LIMIT, async {
+        let (_map, url, _server) = iroh::test_utils::run_relay_server().await.unwrap();
+        let url = url.to_string();
+        let opts = || BindOptions {
+            relay_urls: vec![url.clone()],
+            bind_addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0))],
+            ..BindOptions::default()
+        };
+        let secret = generate_secret();
+        let first = IrohTransport::bind_trusting_test_relay(secret, opts())
+            .await
+            .unwrap();
+        let other = IrohTransport::bind_trusting_test_relay(generate_secret(), opts())
+            .await
+            .unwrap();
+        assert_eq!(relay_state(&first).await, RelayState::Connected);
+        assert_eq!(relay_state(&other).await, RelayState::Connected);
+
+        // 같은 신원으로 하나 더 붙는다(같은 설정 폴더로 `expose`와 `connect`를 함께 켠 것과 같다).
+        let second = IrohTransport::bind_trusting_test_relay(secret, opts())
+            .await
+            .unwrap();
+        assert_eq!(relay_state(&second).await, RelayState::Connected);
+        assert_eq!(
+            relay_becomes(&first, &RelayState::Displaced).await,
+            RelayState::Displaced,
+            "the first program must learn that it lost its relay seat"
+        );
+        assert_eq!(first.relays()[0].state, RelayState::Displaced);
+        // 나중에 붙은 쪽과 다른 신원의 끝점은 그대로다.
+        assert_eq!(second.relays()[0].state, RelayState::Connected);
+        assert_eq!(other.relays()[0].state, RelayState::Connected);
+
+        // 나중 것이 떠나면 자리가 돌아온다.
+        second.close().await;
+        assert_eq!(
+            relay_becomes(&first, &RelayState::Connected).await,
+            RelayState::Connected,
+            "the seat must come back when the other program ends"
+        );
+        assert_eq!(other.relays()[0].state, RelayState::Connected);
+        first.close().await;
+        other.close().await;
+    })
+    .await
+    .expect("relay seat test timed out");
+}
+
 /// 토큰을 가진 쪽만 받는 릴레이(시험용 접근 제어).
 #[derive(Debug)]
 struct TokenOnly(&'static str);
@@ -961,6 +1039,48 @@ fn two_real_programs_say_why_on_a_relay_only_network_and_work_when_a_direct_path
             run(&["unlink", serving_id.as_str()]),
             format!("unlinked {serving_id} {service}\n")
         );
+
+        // 7. 같은 설정 폴더로 `connect`를 따로 켜면 떠 있는 `expose`가 릴레이 자리를 내준다(T-58): 경고 한 줄이
+        //    나오고 `status`가 그 릴레이를 displaced로 보이며, `connect`가 끝나면 자리가 돌아온다.
+        //    상대는 떠 있지 않은 기기다 — `connect`가 찾다가 포기할 때까지 자리를 쥐고 있다.
+        let serving_status = || {
+            let out = std::process::Command::new(&bin)
+                .args(["status", "--home", &serving])
+                .env_remove("NLINK_HOME")
+                .output()
+                .expect("run status");
+            assert!(out.status.success(), "status failed: {out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert!(serving_status().contains(" connected\n"), "before");
+        let nobody = id(&home("nobody"));
+        let mut c = Program::spawn(
+            &bin,
+            &[
+                "connect",
+                nobody.as_str(),
+                "tcp:9",
+                "--home",
+                &serving,
+                "--port",
+                "0",
+                "--bind",
+                "127.0.0.1:0",
+            ],
+        );
+        c.wait_line("'expose' is running from this settings folder", STEP);
+        e.wait_line(
+            "gave this device's place to another nexa-link program",
+            STEP,
+        );
+        let during = serving_status();
+        assert!(
+            during.contains(" displaced\n") && !during.contains(" connected\n"),
+            "{during}"
+        );
+        drop(c);
+        e.wait_line("relay ready", STEP);
+        assert!(serving_status().contains(" connected\n"), "after");
     }
 
     rt.block_on(server.shutdown()).unwrap();

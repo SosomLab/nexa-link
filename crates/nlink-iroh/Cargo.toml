@@ -28,7 +28,7 @@ expect_used = "warn"
 # 이 PC에서 띄운 시험용 릴레이 서버로 "릴레이로 상대를 찾고 직접 경로로 옮겨 가는" 흐름을 시험한다
 # (tests/relay.rs · scripts/gate.sh full). 서버 쪽 의존(axum 등)이 딸려 오므로 기본은 끈다 —
 # 배포 실행 파일과 평소 시험에는 들어가지 않는다.
-relay-test = ["iroh/test-utils", "dep:iroh-relay"]
+relay-test = ["iroh/test-utils", "iroh-relay/server"]
 
 [dependencies]
 nlink-core = { path = "../nlink-core" }
@@ -41,9 +41,17 @@ noq-proto = { version = "=1.7.0", default-features = false }
 futures-core = { version = "0.3", default-features = false }
 # 핸드셰이크를 따로 돌리고 시간 제한을 건다(JoinSet · timeout · Mutex). iroh가 이미 쓰는 crate라 새 의존이 아니다.
 tokio = { workspace = true }
-# 시험용 릴레이에 접근 제어를 달 때만(tests/relay.rs의 토큰 시험 · `relay-test` 기능 뒤). iroh의
-# test-utils가 이미 끌어오는 것과 같은 crate · 같은 판이다 — 배포 실행 파일에는 들어가지 않는다.
-iroh-relay = { version = "=1.7.0", default-features = false, features = ["server"], optional = true }
+# 릴레이가 보내는 건강 신호의 글(`protos::relay::Status`)을 그대로 얻는다(`src/seat.rs`) — iroh가 이미 같은 판 ·
+# 같은 기능으로 끌어오는 crate라 새로 빌드되는 것이 없다. 서버 쪽(`server` 기능 · axum 등)은 시험용 릴레이에만
+# 쓰고 `relay-test` 기능 뒤에 둔다 — 배포 실행 파일에는 들어가지 않는다.
+iroh-relay = { version = "=1.7.0", default-features = false }
+# iroh가 로그로만 남기는 릴레이의 "같은 신원이 또 붙었다" 신호를 받는다(`src/seat.rs`의 작은 구독자) — iroh가 이미
+# 끌어오는 crate를 같은 판으로 직접 쓴다(새로 빌드되는 것이 없다).
+# `release_max_level_info`: 구독자가 하나라도 걸리면 의존 crate들의 로그 코드가 모두 살아나 실행 파일이 약 530 KB
+# 커진다(전에는 구독자가 없어 통째로 지워졌다). 필요한 두 신호는 WARN · INFO라, 릴리스에서는 그 아래(debug ·
+# trace)를 컴파일에서 뺀다 — 늘어나는 크기가 약 96 KB로 준다(macOS x64 실측 4,288,912 → 4,384,536바이트).
+# 이 프로그램은 그 로그를 어디에도 내보내지 않으므로 잃는 것이 없다.
+tracing = { version = "0.1", default-features = false, features = ["std", "release_max_level_info"] }
 
 [dev-dependencies]
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "time"] }
