@@ -2108,6 +2108,12 @@ fn dock_visible(wanted: bool, tray_shown: bool) -> bool {
     wanted || !tray_shown
 }
 
+/// 처음부터 Dock에 보이며 뜰 것인가(순수): 끄라고 했고 트레이 아이콘을 쓸 때만 Dock 없이 뜬다 — `--no-tray`면
+/// 창을 다시 열 길이 Dock뿐이므로 처음부터 숨기지 않는다.
+fn dock_at_start(wanted: bool, want_tray: bool) -> bool {
+    wanted || !want_tray
+}
+
 /// 글 상자에 넘길 편집 키.
 #[derive(Debug, PartialEq, Eq)]
 enum TextKey {
@@ -2202,7 +2208,16 @@ pub(crate) fn run(
     let found = nexa_font::system_ui_font().ok_or("cannot find a system font to draw text with")?;
     let font = Font::from_static(found.data, found.index)
         .map_err(|e| format!("cannot load the system font {}: {e:?}", found.name))?;
-    let el = EventLoop::<Msg>::with_user_event()
+    let mut builder = EventLoop::<Msg>::with_user_event();
+    // Dock 아이콘을 꺼 두었으면 처음부터 Dock 없이 뜬다(떴다가 사라지며 깜빡이지 않게 — 형제 nexa-clip
+    // `tray_cmd.rs`와 같다). 트레이 아이콘이 끝내 오르지 못하면 `sync_dock`이 Dock을 되살린다.
+    let dock_at_start = dock_at_start(prefs.dock_icon, want_tray);
+    #[cfg(target_os = "macos")]
+    if !dock_at_start {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS as _};
+        builder.with_activation_policy(ActivationPolicy::Accessory);
+    }
+    let el = builder
         .build()
         .map_err(|e| format!("cannot start the window system: {e}"))?;
     // 기다리는 동안에는 깨어나지 않는다(이벤트가 올 때만).
@@ -2271,7 +2286,8 @@ pub(crate) fn run(
         picker: None,
         json_watch: None,
         mods: winit::keyboard::ModifiersState::empty(),
-        dock_shown: None,
+        // 숨긴 채 떴으면 그렇게 적어 둔다 — 아이콘이 오르지 못했을 때 `sync_dock`이 되살릴 수 있게.
+        dock_shown: (cfg!(target_os = "macos") && !dock_at_start).then_some(false),
         set_win: None,
         pane_tx: Some(pane_tx),
         pane_done: Some(pane_done),
@@ -2479,6 +2495,20 @@ mod tests {
         assert!(dock_visible(true, true) && dock_visible(true, false));
         assert!(dock_visible(false, false));
         assert!(!dock_visible(false, true));
+        // 처음부터 Dock 없이 뜨는 것은 끄라고 했고 트레이를 쓸 때뿐이다(조건마다 결과를 혼자 바꾸는 쌍).
+        assert!(!dock_at_start(false, true));
+        assert!(dock_at_start(true, true), "the Dock icon is wanted");
+        assert!(
+            dock_at_start(false, false),
+            "--no-tray: the Dock is the only way back"
+        );
+        // 숨긴 채 떴는데 아이콘이 오르지 못하면 되살린다: 적어 둔 값(숨김)과 바라는 값(보임)이 다르다.
+        assert_ne!(Some(dock_visible(false, false)), Some(false));
+        let src = include_str!("window.rs").replace("\r\n", "\n");
+        assert!(src.contains("builder.with_activation_policy(ActivationPolicy::Accessory)"));
+        assert!(src.contains(
+            "dock_shown: (cfg!(target_os = \"macos\") && !dock_at_start).then_some(false)"
+        ));
     }
 
     #[test]
