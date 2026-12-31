@@ -92,7 +92,8 @@ mod tests {
             "the registry, not a command"
         );
         let (program, args) = query_command(OsKind::MacOs).expect("macOS");
-        assert!(program.is_absolute());
+        // 값을 바로 견준다 — `is_absolute()`는 Windows에서 드라이브 글자가 없는 경로를 절대 경로로 보지 않는다.
+        assert_eq!(program, Path::new("/usr/bin/defaults"));
         assert_eq!(args, ["read", "-g", "AppleInterfaceStyle"]);
         let (program, args) = query_command(OsKind::Xdg).expect("Linux");
         assert_eq!(program, Path::new("gsettings"));
