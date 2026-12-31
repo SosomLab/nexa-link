@@ -489,7 +489,7 @@ async fn the_net_watch_reports_a_relay_that_went_away_and_came_back() {
         name: &str,
         views: &mut tokio::sync::mpsc::UnboundedReceiver<NetView>,
         relay_up: bool,
-    ) -> NetView {
+    ) -> Result<NetView, String> {
         let mut seen: Vec<NetView> = Vec::new();
         let found = timeout(STAGE, async {
             loop {
@@ -502,14 +502,25 @@ async fn the_net_watch_reports_a_relay_that_went_away_and_came_back() {
         })
         .await;
         match found {
-            Ok(view) => view,
-            Err(_) => panic!(
+            Ok(view) => Ok(view),
+            Err(_) => Err(format!(
                 "net watch test: '{name}' saw no view with relay_up={relay_up} in {STAGE:?}; seen = {seen:?}"
-            ),
+            )),
         }
     }
 
-    let (server, port) = stage("start the relay", plain_relay(0)).await;
+    // 포트는 OS가 임시로 내주는 범위(Linux 32768~ · macOS/Windows 49152~) **밖에서** 고른다. 0으로 받은 포트는
+    // 닫는 순간 같은 범위에서 포트를 받는 다른 시험의 릴레이가 가져갈 수 있다 — 그러면 끝점이 그 릴레이에 곧바로
+    // 붙어 "릴레이가 사라짐"이 보이지 않는다(T-95: full 게이트에서 한 번 · 한꺼번에 900개를 띄우면 18번 —
+    // 걸린 때의 상태가 모두 같은 주소에 Connected였다). 제품의 멈춤이 아니라 시험의 포트 고르기였다.
+    let port = {
+        let seed = u64::from(std::process::id());
+        (0..200u64)
+            .map(|n| 20_000 + u16::try_from((seed * 31 + n * 7919) % 10_000).unwrap())
+            .find(|port| std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).is_ok())
+            .expect("a free port outside the ephemeral range")
+    };
+    let (server, port) = stage("start the relay", plain_relay(port)).await;
     let opts = BindOptions {
         relay_urls: vec![format!("http://127.0.0.1:{port}")],
         relay_quic_port: Some(0),
@@ -523,7 +534,9 @@ async fn the_net_watch_reports_a_relay_that_went_away_and_came_back() {
     let watch = tokio::spawn(t.watch_net(move |view| {
         let _ = tx.send(view.clone());
     }));
-    let up = until("first connect to the relay", &mut views, true).await;
+    let up = until("first connect to the relay", &mut views, true)
+        .await
+        .unwrap_or_else(|why| panic!("{why}; relays now = {:?}", t.relays()));
     assert!(
         up.ips.iter().all(std::net::IpAddr::is_loopback),
         "bound to loopback only: {up:?}"
@@ -532,7 +545,9 @@ async fn the_net_watch_reports_a_relay_that_went_away_and_came_back() {
     stage("shut the relay down", server.shutdown())
         .await
         .unwrap();
-    let down = until("see the relay gone", &mut views, false).await;
+    let down = until("see the relay gone", &mut views, false)
+        .await
+        .unwrap_or_else(|why| panic!("{why}; relays now = {:?}", t.relays()));
     assert!(
         !worth_redialing(&up, &down),
         "losing the relay is no reason to dial"
@@ -540,7 +555,9 @@ async fn the_net_watch_reports_a_relay_that_went_away_and_came_back() {
 
     let (again, same) = stage("start the relay again on the same port", plain_relay(port)).await;
     assert_eq!(same, port);
-    let back = until("see the relay back", &mut views, true).await;
+    let back = until("see the relay back", &mut views, true)
+        .await
+        .unwrap_or_else(|why| panic!("{why}; relays now = {:?}", t.relays()));
     assert!(
         worth_redialing(&down, &back),
         "the relay came back: {down:?} -> {back:?}"
