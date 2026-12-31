@@ -2069,6 +2069,7 @@ dependencies = [
  "futures-core",
  "iroh",
  "iroh-relay",
+ "log",
  "nlink-core",
  "noq-proto",
  "tokio",

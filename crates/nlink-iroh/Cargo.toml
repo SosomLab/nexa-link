@@ -52,6 +52,12 @@ iroh-relay = { version = "=1.7.0", default-features = false }
 # trace)를 컴파일에서 뺀다 — 늘어나는 크기가 약 96 KB로 준다(macOS x64 실측 4,288,912 → 4,384,536바이트).
 # 이 프로그램은 그 로그를 어디에도 내보내지 않으므로 잃는 것이 없다.
 tracing = { version = "0.1", default-features = false, features = ["std", "release_max_level_info"] }
+# `log`: 위 구독자가 걸리면 의존 crate의 로그 콜사이트마다 딸린 `log` crate 쪽 갈래(`tracing`의 `log` 기능 — 구독자가
+# 없을 때 `log`로 내보내는 길)도 함께 살아난다. 이 프로그램은 `log` 기록기를 걸지 않아 그 갈래는 어디에도 닿지
+# 않으므로, 릴리스에서 컴파일로 뺀다(`release_max_level_off` — 의존 crate들의 `log::` 호출도 함께 빠진다).
+# macOS x64 실측 4,401,024 → 4,380,336바이트(−20,688). iroh가 이미 끌어오는 crate를 같은 판으로 직접 쓴다
+# (새로 빌드되는 것이 없다). debug 빌드는 그대로다.
+log = { version = "0.4", default-features = false, features = ["release_max_level_off"] }
 
 [dev-dependencies]
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "time"] }
