@@ -100,7 +100,7 @@ pub(crate) fn relay_line(url: &str, state: &nlink_iroh::RelayState) -> Option<(b
         RelayState::Displaced => Some((
             false,
             format!(
-                "warning: relay {url} gave this device's place to another nexa-link program that uses the same settings folder (one identity gets one relay seat); peers cannot find this program through the relay until that one ends. Run outgoing connections with another --home, or let the running 'expose' make them with 'nexa-link link'"
+                "warning: relay {url} gave this device's place to another nexa-link program that uses the same identity (one identity gets one relay seat); peers cannot find this program through the relay until that one ends. On this PC that is another program running from this settings folder: run outgoing connections with another --home, or let the running 'expose' make them with 'nexa-link link'. If there is none, a copy of this identity (a copied settings folder or identity.key) is in use somewhere else: stop that copy, or if you cannot trust it, start from a new settings folder (--home; the first run creates a new identity there), have your peers allow the new device ID and revoke the old one"
             ),
         )),
         RelayState::Denied(reason) => {
@@ -136,7 +136,7 @@ pub(crate) fn cause_lines(causes: &[nlink_core::diag::Cause]) -> Vec<&'static st
             Cause::NoWayToFindPeer => "there is no way to find the peer: no relay is set and no peer address was given (set 'net.relay' on both devices, or switch on 'net.public_relay' on both, or pass the peer's address)",
             Cause::RelayRefused => "the relay refused this device (with a relay of your own, check 'net.relay_token' or its allow list)",
             Cause::RelayUnreachable => "the relay cannot be reached from this network (it may be down, or this network blocks it; check 'net.relay')",
-            Cause::RelaySeatTaken => "another nexa-link program using this settings folder took this device's place at the relay, so the relay delivers nothing to this one (stop the other program, or run this one with another --home; a running 'expose' can make the connection itself with 'nexa-link link')",
+            Cause::RelaySeatTaken => "another nexa-link program using this device's identity took its place at the relay, so the relay delivers nothing to this one (on this PC: stop the other program that runs from this settings folder, or run this one with another --home; a running 'expose' can make the connection itself with 'nexa-link link'. If no such program runs here, a copy of this identity is in use somewhere else: stop that copy, or if you cannot trust it, start from a new settings folder, which gets a new identity, and have your peers allow the new device ID and revoke the old one)",
             Cause::RelayNotReady => "the relay was still connecting when the attempt ended (try again; 'path.direct_wait_secs' sets how long to wait)",
             Cause::PeerNotFound => "the relay is connected but the peer is not there (is 'nexa-link expose' running on the peer, with the same 'net.relay', or with 'net.public_relay' switched on there too?)",
             Cause::PeerAddrsUnreachable => "the peer did not answer at the address given (it may be off, the address may have changed, or UDP is blocked on the way)",
@@ -484,6 +484,8 @@ mod tests {
         let (fixed, seat) = relay_line(url, &RelayState::Displaced).expect("line");
         assert!(!fixed && seat.starts_with("warning: relay https://relay.example/ gave"));
         assert!(seat.contains("--home") && seat.contains("nexa-link link"));
+        // 이 PC에 그런 프로그램이 없을 때(신원의 사본이 다른 곳에서 쓰인다)의 할 일도 적는다.
+        assert!(seat.contains("a copy of this identity") && seat.contains("revoke the old one"));
         assert_eq!(
             relay_line(url, &RelayState::Connected),
             Some((true, "relay ready https://relay.example/".to_owned()))

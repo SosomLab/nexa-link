@@ -212,10 +212,16 @@ pub struct RelayReport {
     pub state: RelayState,
 }
 
-/// `seat_lost` = 릴레이가 이 끝점에 "같은 신원이 또 붙었다"고 알린 상태인가([`seat`]).
-fn relay_report(status: &iroh::endpoint::RelayStatus, seat_lost: bool) -> RelayReport {
+/// `seat_lost(주소)` = 그 릴레이가 이 끝점에 "같은 신원이 또 붙었다"고 알린 상태인가([`seat`] —
+/// 릴레이마다 따로 본다).
+fn relay_report(
+    status: &iroh::endpoint::RelayStatus,
+    seat_lost: impl FnOnce(&str) -> bool,
+) -> RelayReport {
+    let url = status.url().to_string();
+    let seat_lost = status.is_connected() && seat_lost(&url);
     RelayReport {
-        url: status.url().to_string(),
+        url,
         state: if status.is_connected() {
             if seat_lost {
                 RelayState::Displaced
@@ -240,7 +246,7 @@ impl IrohTransport {
             .home_relay_status()
             .get()
             .iter()
-            .map(|status| relay_report(status, self.seat.is_lost()))
+            .map(|status| relay_report(status, |url| self.seat.is_lost(url)))
             .collect()
     }
 
@@ -261,10 +267,10 @@ impl IrohTransport {
         async move {
             let mut value = watcher.get();
             loop {
-                let lost = *seat_changes.borrow_and_update();
+                let lost = seat_changes.borrow_and_update().clone();
                 let reports: Vec<RelayReport> = value
                     .iter()
-                    .map(|status| relay_report(status, lost))
+                    .map(|status| relay_report(status, |url| lost.iter().any(|l| l == url)))
                     .collect();
                 on_change(&reports);
                 tokio::select! {

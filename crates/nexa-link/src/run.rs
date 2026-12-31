@@ -471,6 +471,10 @@ pub(crate) fn doctor(home_dir: &Path, common: &Common) -> Result<(), String> {
     use nlink_core::diag::{check_local, RelayLink};
     let settings = settings(home_dir, common)?;
     runtime()?.block_on(async {
+        // 붙기 전에 알린다 — 붙는 순간부터 떠 있는 expose가 자리를 내준다.
+        if let Some(line) = shared_seat_notice(home_dir, &settings, true) {
+            println!("{line}");
+        }
         let transport = endpoint(home_dir, &settings).await?;
         println!("id {}", transport.local_id());
         print_addrs(&transport, &settings);
@@ -1564,13 +1568,36 @@ fn shares_relay_seat(relay_set: bool, agent_running: bool) -> bool {
     relay_set && agent_running
 }
 
-fn warn_shared_seat(home_dir: &Path, settings: &Settings) {
+/// `doctor`가 같은 처지일 때 내는 알림 — 점검도 같은 신원으로 릴레이에 붙으므로 그동안 떠 있는 `expose`가
+/// 자리를 내준다(점검이 끝나면 돌아온다). 점검은 잠깐이라 경고가 아니라 알림이다.
+const DOCTOR_SEAT: &str =
+    "note: 'expose' is running from this settings folder and a relay is set: this check connects to the relay with the same identity, so that 'expose' gives up its relay seat for a moment (new connections may not find it through the relay until the check ends)";
+
+/// 자리를 나눠 쓰게 될 때 낼 글 — 없으면 `None`. `checking` = 잠깐 붙는 점검(`doctor`)인가.
+fn seat_notice(relay_set: bool, agent_running: bool, checking: bool) -> Option<&'static str> {
+    shares_relay_seat(relay_set, agent_running).then_some(if checking {
+        DOCTOR_SEAT
+    } else {
+        SHARED_SEAT
+    })
+}
+
+/// 이 홈의 에이전트와 릴레이 자리를 나눠 쓰게 되는가를 보고 낼 글을 고른다.
+fn shared_seat_notice(
+    home_dir: &Path,
+    settings: &Settings,
+    checking: bool,
+) -> Option<&'static str> {
     let relay_set = !settings.relay.is_empty();
     // 에이전트가 떠 있는지는 제어 통로에 물어 본다(잠금을 잡아 보면 그 틈에 뜨려는 expose를 막는다).
     let running =
         relay_set && platform::control_ask(home_dir, &control::Request::Status.encode()).is_ok();
-    if shares_relay_seat(relay_set, running) {
-        eprintln!("{SHARED_SEAT}");
+    seat_notice(relay_set, running, checking)
+}
+
+fn warn_shared_seat(home_dir: &Path, settings: &Settings) {
+    if let Some(line) = shared_seat_notice(home_dir, settings, false) {
+        eprintln!("{line}");
     }
 }
 
@@ -1838,6 +1865,26 @@ mod tests {
         assert!(super::shares_relay_seat(true, true));
         assert!(!super::shares_relay_seat(false, true));
         assert!(!super::shares_relay_seat(true, false));
+    }
+
+    /// 자리 알림 — 나눠 쓸 때만 나오고, 점검(`doctor`)은 경고가 아니라 "잠깐"이라는 알림을 낸다.
+    #[test]
+    fn the_seat_notice_differs_for_a_short_check() {
+        let check = super::seat_notice(true, true, true).unwrap_or_default();
+        assert!(
+            check.starts_with("note: ") && check.contains("for a moment"),
+            "{check}"
+        );
+        assert!(
+            check.contains("'expose'") && check.contains("relay seat"),
+            "{check}"
+        );
+        let long = super::seat_notice(true, true, false).unwrap_or_default();
+        assert!(long.starts_with("warning: ") && long != check, "{long}");
+        for checking in [true, false] {
+            assert_eq!(super::seat_notice(false, true, checking), None, "no relay");
+            assert_eq!(super::seat_notice(true, false, checking), None, "no agent");
+        }
     }
 
     /// 서비스가 한 요청의 상한보다 많으면 나눠 시키고 결과를 합친다 · 빈 목록(통째로)은 요청 하나.
