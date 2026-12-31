@@ -120,7 +120,7 @@ cargo build --release          # needs the sibling repository ../nexa-ui next to
   | Key | Values | Default | What it does |
   | --- | --- | --- | --- |
   | `ui.lang` | `system`, `en`, `ko` | `system` | Language of the window: English or Korean |
-  | `ui.theme` | `system`, `light`, `dark` | `system` | Light or dark |
+  | `ui.theme` | `system`, `light`, `dark` | `system` | Light or dark. `system` follows the OS while the window is shown: on Windows it reads the app theme from the registry (again every 2 seconds), on macOS the window is told, on Linux it asks `gsettings` (GNOME `color-scheme`) when the desktop does not tell the window and watches the dconf folder for changes. If nobody can tell, it is dark |
   | `ui.dock_icon` | `on`, `off` | `on` | macOS only: `off` hides the app from the Dock and Cmd+Tab, but only while its menu bar icon is there |
   | `ui.close_to_tray` | `on`, `off` | `on` | Closing the window hides it to the tray while the tray icon is there; `off` makes closing quit the window (the agent keeps running) |
   | `ui.transparency` | 0-90 (%) | 5 | How see-through the window is while it has focus (0 = opaque); the settings window always uses this one |

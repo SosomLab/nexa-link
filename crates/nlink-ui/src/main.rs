@@ -15,6 +15,7 @@
 mod alpha;
 mod i18n;
 mod model;
+mod ostheme;
 mod picker;
 mod portable;
 mod prefs;

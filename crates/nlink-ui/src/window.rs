@@ -47,6 +47,8 @@ pub(crate) enum Msg {
     Tray(nexa_tray::TrayEvent),
     /// 설정 화면이 시킨 일의 답과, 시킬 때의 차례.
     Pane(u64, PaneAnswer),
+    /// OS에 명령으로 물은 밝게/어둡게의 답(`None` = 알 수 없다).
+    OsTheme(Option<bool>),
 }
 
 /// 설정 화면이 OS에 시키는 일. 화면 스레드에서 하지 않는다 — 로그인 항목 · 시스템 서비스 · 공용 릴레이는 모두
@@ -222,15 +224,14 @@ fn compose(model: &Model, notice: Option<&Row>) -> Vec<Row> {
     rows
 }
 
-/// 쓸 테마: 설정이 정했으면 그것, `System`이면 OS의 것(모르면 어둡게 — 지금까지의 모습).
-fn theme_for(mode: ThemeMode, os: Option<winit::window::Theme>) -> Theme {
+/// 쓸 테마: 설정이 정했으면 그것, `System`이면 OS의 것(`os_dark` = 창의 값과 OS에 물은 값을 고른 것 —
+/// `ostheme::system_dark` · 모르면 어둡게).
+fn theme_for(mode: ThemeMode, os_dark: Option<bool>) -> Theme {
     let dark = match mode {
         ThemeMode::Dark => true,
         ThemeMode::Light => false,
         // 모를 때의 값은 설정 창의 괄호 글과 한 곳에서 정한다.
-        ThemeMode::System => {
-            crate::settings::system_is_dark(os.map(|t| t == winit::window::Theme::Dark))
-        }
+        ThemeMode::System => crate::settings::system_is_dark(os_dark),
     };
     if dark {
         Theme::dark()
@@ -277,6 +278,13 @@ struct App {
     theme_mode: ThemeMode,
     /// OS의 밝게/어둡게 — 창이 OS를 따르는 동안에만 알 수 있다(테마를 정한 창은 정한 값을 돌려준다).
     os_dark: Option<bool>,
+    /// 그 값의 두 원천: 창이 알려 준 것(winit) · OS에 직접 물은 것(Windows 레지스트리 · macOS · Linux의 명령).
+    win_dark: Option<bool>,
+    os_asked: Option<bool>,
+    /// 명령으로 묻는 중인가(겹쳐 묻지 않는다) · 다음에 다시 볼 때 · Linux의 dconf 폴더 지켜보기.
+    os_asking: bool,
+    theme_next: Instant,
+    theme_watch: crate::ostheme::Watch,
     /// 창의 설정과 그것을 저장할 자리(없으면 저장하지 못한다) · 설정 화면.
     prefs: crate::prefs::Prefs,
     prefs_at: Option<PathBuf>,
@@ -392,7 +400,6 @@ impl ApplicationHandler<Msg> for App {
             Ok(win) => win,
             Err(why) => return self.fail(el, why),
         };
-        self.theme = theme_for(self.theme_mode, win.theme());
         self.note_os_theme(win.theme());
         let win = Rc::new(win);
         #[allow(clippy::cast_possible_truncation)]
@@ -407,6 +414,8 @@ impl ApplicationHandler<Msg> for App {
         self.window = Some(win);
         // 숨긴 채 뜨는 창은 그릴 면을 잡지 않는다(처음 보일 때 잡는다 — `unveil`).
         self.veiled = win_starts_hidden;
+        // 창이 값을 주지 않았으면 OS에 묻는다(답은 뒤에 온다) · 보이는 창이면 바뀌는 것도 지켜본다.
+        self.follow_os_theme();
         if !self.veiled {
             if let Err(why) = self.take_surface() {
                 return self.fail(el, why);
@@ -474,6 +483,11 @@ impl ApplicationHandler<Msg> for App {
                 }
             }
             Msg::Tray(ev) => return self.on_tray(el, ev),
+            Msg::OsTheme(dark) => {
+                self.os_asking = false;
+                self.os_asked = dark;
+                self.retheme();
+            }
             Msg::Pane(seq, answer) => {
                 // 켜고 끈 일의 결과는 늘 적는다. 값은 마지막으로 시킨 일의 답만 올린다 — 그 뒤에 사용자가 또
                 // 바꿨으면 이 답은 옛 모습이다(뒤따라오는 답이 맞춘다).
@@ -568,10 +582,10 @@ impl ApplicationHandler<Msg> for App {
             self.apply_alpha();
         }
         // 다음에 깨어날 때: 움직이는 것이 있으면 곧 · 아니면 투명도와 JSON 감시 가운데 이른 쪽 · 없으면 일이 올 때.
-        let due = match (self.alpha.due(), json_due) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+        let due = [self.alpha.due(), json_due, self.theme_tick(now)]
+            .into_iter()
+            .flatten()
+            .min();
         el.set_control_flow(match (busy, due) {
             (true, _) => ControlFlow::WaitUntil(now + GAUGE_TICK),
             (false, Some(at)) => ControlFlow::WaitUntil(at),
@@ -668,11 +682,9 @@ impl ApplicationHandler<Msg> for App {
             }
             // 크기가 바뀌면 버퍼가 새로 잡힌다 — OS가 다시 그리라고 하지 않는 곳에서도 그린다.
             WindowEvent::ThemeChanged(os) => {
-                self.theme = theme_for(self.theme_mode, Some(os));
                 self.note_os_theme(Some(os));
-                self.settings.rebuild(&self.prefs, self.sys());
-                self.request_redraw();
-                self.redraw_settings();
+                // Windows는 이 값보다 레지스트리가 먼저다 — 다시 읽는다.
+                self.follow_os_theme();
             }
             WindowEvent::Resized(_) => self.request_redraw(),
             WindowEvent::RedrawRequested => match self.paint() {
@@ -838,6 +850,8 @@ impl App {
             }
         }
         self.veiled = true;
+        // 숨은 동안에는 OS 테마를 지켜보지 않는다(감시 스레드가 깨어나지 않게) — 다시 보일 때 한 번 본다.
+        self.theme_watch.set(false);
         // 숨은 창은 그리지 않는다 — 떠 있던 알림을 거둬 숨은 채 깨어나지 않게 한다.
         self.controls.hush();
     }
@@ -850,6 +864,8 @@ impl App {
             if self.surface.is_none() {
                 let _ = self.take_surface();
             }
+            // 숨어 있는 동안 OS 테마가 바뀌었을 수 있다 — 한 번 보고, 다시 지켜본다.
+            self.follow_os_theme();
         }
     }
 
@@ -991,8 +1007,8 @@ impl App {
             });
             w.theme()
         });
-        self.theme = theme_for(self.theme_mode, os);
         self.note_os_theme(os);
+        self.follow_os_theme();
         if let Some(set) = &self.set_win {
             set.window.set_theme(match self.theme_mode {
                 ThemeMode::System => None,
@@ -1154,8 +1170,84 @@ impl App {
     /// 정한 값을 돌려준다 · 그때는 마지막으로 본 OS 값을 그대로 둔다).
     fn note_os_theme(&mut self, seen: Option<winit::window::Theme>) {
         if self.theme_mode == ThemeMode::System {
-            self.os_dark = seen.map(|t| t == winit::window::Theme::Dark);
+            self.win_dark = seen.map(|t| t == winit::window::Theme::Dark);
         }
+        self.retheme();
+    }
+
+    /// 두 원천(창의 값 · OS에 물은 값)에서 OS의 밝게/어둡게를 고르고, 테마가 달라졌으면 다시 그린다.
+    /// "시스템"을 따르지 않는 동안에는 마지막으로 안 OS 값을 그대로 둔다(설정 창의 "System (…)" 글이 쓴다).
+    fn retheme(&mut self) {
+        let before = (self.os_dark, self.theme.is_dark);
+        if self.theme_mode == ThemeMode::System {
+            self.os_dark =
+                crate::ostheme::system_dark(self.os_asked, self.win_dark, crate::ostheme::OS_FIRST);
+        }
+        self.theme = theme_for(self.theme_mode, self.os_dark);
+        if before != (self.os_dark, self.theme.is_dark) {
+            // 고를 것의 괄호 글("System (Dark)")과 알림 색도 따라간다.
+            self.settings.rebuild(&self.prefs, self.sys());
+            self.request_redraw();
+            self.redraw_settings();
+        }
+    }
+
+    /// "시스템"을 따르는 동안 OS의 값을 알아 오고(필요할 때만 묻는다), 바뀌는 것을 지켜볼지 정한다.
+    /// 창을 띄운 뒤 · 설정이 바뀐 뒤 · 숨겼던 창을 다시 보일 때 부른다.
+    fn follow_os_theme(&mut self) {
+        self.ask_os();
+        let system = self.theme_mode == ThemeMode::System;
+        // Linux: 창이 값을 주지 않아 명령으로 묻는 동안에만, 그리고 보이는 동안에만 dconf 폴더를 지켜본다.
+        let watch = crate::ostheme::polls(system, self.veiled, crate::ostheme::OS_POLLS)
+            && crate::ostheme::asks(system, self.win_dark, crate::ostheme::OS_FIRST);
+        self.theme_watch.set(watch);
+        self.theme_next = Instant::now() + crate::ostheme::POLL;
+    }
+
+    /// OS에 밝게/어둡게를 묻는다 — Windows는 레지스트리를 그 자리에서 읽고(≈ µs), 그 밖은 명령을 일꾼 스레드에서
+    /// 돌려 답을 `Msg::OsTheme`으로 받는다(화면 스레드를 막지 않는다).
+    fn ask_os(&mut self) {
+        let system = self.theme_mode == ThemeMode::System;
+        if !crate::ostheme::asks(system, self.win_dark, crate::ostheme::OS_FIRST) {
+            return;
+        }
+        if cfg!(windows) {
+            self.os_asked = nexa_sys::os_theme::prefers_dark();
+            return self.retheme();
+        }
+        if std::mem::replace(&mut self.os_asking, true) {
+            return;
+        }
+        let proxy = self.proxy.clone();
+        let spawned = std::thread::Builder::new()
+            .name("nlink-os-theme".to_owned())
+            .spawn(move || {
+                let dark = nlink_plat::theme::prefers_dark(nlink_plat::platform::OS_KIND);
+                let _ = proxy.send_event(Msg::OsTheme(dark));
+            });
+        if spawned.is_err() {
+            self.os_asking = false;
+        }
+    }
+
+    /// 가끔 다시 본다(보이는 창이 "시스템"을 따르는 동안만 — `ostheme::polls`): Windows는 레지스트리를 다시 읽고,
+    /// Linux는 지켜보던 폴더가 바뀌었을 때만 다시 묻는다. 다음에 깨어날 때를 돌려준다(볼 일이 없으면 `None`).
+    fn theme_tick(&mut self, now: Instant) -> Option<Instant> {
+        let system = self.theme_mode == ThemeMode::System;
+        if !crate::ostheme::polls(system, self.veiled, crate::ostheme::OS_POLLS) {
+            return None;
+        }
+        // Linux에서 창이 값을 주는 데스크톱은 `ThemeChanged`가 온다 — 지켜보지 않으면 깨어날 일도 없다.
+        if !cfg!(windows) && !self.theme_watch.is_on() {
+            return None;
+        }
+        if now >= self.theme_next {
+            self.theme_next = now + crate::ostheme::POLL;
+            if cfg!(windows) || self.theme_watch.changed() {
+                self.ask_os();
+            }
+        }
+        Some(self.theme_next)
     }
 
     /// Dock 아이콘을 설정(`ui.dock_icon`)에 맞춘다(macOS). 숨기는 것은 **트레이 아이콘이 OS에 올라 있을 때만**
@@ -2127,15 +2219,24 @@ pub(crate) fn run(
     let conf_noticed = notice.is_some();
     let pane_flags = PaneFlags::default();
     let (pane_tx, pane_done) = pane_worker(home.clone(), el.create_proxy(), pane_flags.clone());
+    let os_asked = (prefs.theme == ThemeMode::System)
+        .then(nexa_sys::os_theme::prefers_dark)
+        .flatten();
     let mut app = App {
         window: None,
         surface: None,
         ctx: None,
         font,
         // 창이 뜨기 전에는 OS의 밝게/어둡게를 모른다 — 뜨면 맞춘다(`resumed`).
-        theme: theme_for(prefs.theme, None),
+        // Windows는 레지스트리를 바로 읽을 수 있다(≈ µs) — 그 밖의 OS는 창이 뜬 뒤에 안다(`resumed`).
+        theme: theme_for(prefs.theme, os_asked),
         theme_mode: prefs.theme,
-        os_dark: None,
+        os_dark: os_asked,
+        win_dark: None,
+        os_asked,
+        os_asking: false,
+        theme_next: Instant::now(),
+        theme_watch: crate::ostheme::Watch::default(),
         scale: 1.0,
         home: home.clone(),
         proxy: el.create_proxy(),
@@ -2484,11 +2585,10 @@ mod tests {
 
     #[test]
     fn the_theme_follows_the_setting_and_then_the_os() {
-        use winit::window::Theme as Os;
-        assert!(theme_for(ThemeMode::Dark, Some(Os::Light)).is_dark);
-        assert!(!theme_for(ThemeMode::Light, Some(Os::Dark)).is_dark);
-        assert!(!theme_for(ThemeMode::System, Some(Os::Light)).is_dark);
-        assert!(theme_for(ThemeMode::System, Some(Os::Dark)).is_dark);
+        assert!(theme_for(ThemeMode::Dark, Some(false)).is_dark);
+        assert!(!theme_for(ThemeMode::Light, Some(true)).is_dark);
+        assert!(!theme_for(ThemeMode::System, Some(false)).is_dark);
+        assert!(theme_for(ThemeMode::System, Some(true)).is_dark);
         // OS가 알려 주지 않으면(일부 Linux) 지금까지처럼 어둡게.
         assert!(theme_for(ThemeMode::System, None).is_dark);
     }

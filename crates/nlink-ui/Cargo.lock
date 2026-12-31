@@ -717,6 +717,7 @@ dependencies = [
  "nexa-ctl",
  "nexa-dlg",
  "nexa-font",
+ "nexa-fs",
  "nexa-gfx",
  "nexa-sys",
  "nexa-tray",
