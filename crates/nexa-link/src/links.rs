@@ -224,6 +224,9 @@ pub(crate) struct LinkSetup<T: Transport> {
     pub(crate) port_tries: u16,
     /// 다시 잇기 사이 기다림의 상한(초).
     pub(crate) retry_max_secs: u64,
+    /// 망이 달라졌다는 신호(`connect.redial_on_change`가 켜져 있을 때만) — 다시 걸기를 기다리는 링크가
+    /// 기다림을 일찍 끝낸다.
+    pub(crate) changes: Option<Arc<nlink_agent::redial::Changes>>,
     pub(crate) audit: Arc<dyn Audit>,
     /// 링크 목록을 남길 홈 폴더.
     pub(crate) home: PathBuf,
@@ -319,11 +322,6 @@ fn retry_cap(setting: u64) -> u64 {
     } else {
         setting
     }
-}
-
-/// 다음 기다림(초) — 두 배씩, 상한까지.
-fn next_wait(wait: u64, cap: u64) -> u64 {
-    wait.saturating_mul(2).min(cap.max(1))
 }
 
 impl<T> Links<T>
@@ -579,10 +577,15 @@ where
         });
         let who = format!("link {} {service}", peer.short());
         let cap = retry_cap(setup.retry_max_secs);
-        let mut wait = 1;
+        let mut backoff = nlink_core::redial::Backoff::new(cap);
+        let mut listener = setup.changes.as_ref().map(|changes| changes.listen());
         // 같은 까닭은 한 번만 적는다 — 꺼져 있는 상대를 며칠씩 찾는 링크가 로그를 채우지 않게.
         let mut said = String::new();
         loop {
+            // 걸기 직전까지의 신호는 본 것으로 친다 — 걸고 있는 동안과 그 직후의 신호가 다음 기다림을 끝낸다.
+            if let Some(listener) = listener.as_mut() {
+                listener.mark_seen();
+            }
             let dialed = dial_sharing(
                 &*setup.transport,
                 &target,
@@ -611,7 +614,7 @@ where
                     }
                     // 한동안 이어져 있었으면 기다림을 처음으로 되돌린다.
                     if started.elapsed() >= Duration::from_secs(cap) {
-                        wait = 1;
+                        backoff.reset();
                     }
                     describe(&end)
                 }
@@ -622,8 +625,8 @@ where
                 eprintln!("{who} not connected: {why}; trying again (every {cap}s at most)");
                 said = why;
             }
-            tokio::time::sleep(Duration::from_secs(wait)).await;
-            wait = next_wait(wait, cap);
+            // 망이 달라졌다는 신호로 깨어나도 기다림의 길이는 이어 간다(되돌리는 것은 위 한 곳뿐).
+            nlink_agent::redial::pause(&mut backoff, listener.as_mut()).await;
         }
     }
 }
@@ -639,9 +642,10 @@ mod tests {
 
     #[test]
     fn waits_double_up_to_the_cap() {
-        assert_eq!(next_wait(1, 30), 2);
-        assert_eq!(next_wait(16, 30), 30);
-        assert_eq!(next_wait(30, 30), 30);
+        // 간격 자체는 `nlink_core::redial::Backoff`가 센다(1 · 2 · 4 … 상한) — 여기서는 상한만.
+        let mut backoff = nlink_core::redial::Backoff::new(retry_cap(0));
+        let waits: Vec<u64> = (0..7).map(|_| backoff.next_wait()).collect();
+        assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30]);
         // 다시 잇기를 끈 설정(0)이어도 링크는 다시 잇는다 — 기본 상한으로.
         assert_eq!(retry_cap(0), RETRY_CAP_WHEN_OFF);
         assert_eq!(retry_cap(5), 5);

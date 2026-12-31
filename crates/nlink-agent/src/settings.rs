@@ -68,6 +68,8 @@ pub const KEY_AUDIT_FILE: &str = "audit.file";
 pub const KEY_AUDIT_MAX: &str = "audit.max_bytes";
 /// 끊긴 터널을 다시 잇는 시도 사이의 최대 대기 초(0 = 다시 잇지 않음).
 pub const KEY_RECONNECT: &str = "connect.reconnect_max_secs";
+/// 다시 걸기를 기다리는 동안 망이 달라지면(새 주소 · 릴레이가 다시 붙음) 기다림을 끝내고 곧바로 건다.
+pub const KEY_REDIAL_ON_CHANGE: &str = "connect.redial_on_change";
 /// 터널 끝점을 묶을 로컬 UDP 주소 목록.
 pub const KEY_NET_BIND: &str = "net.bind";
 pub const KEY_NET_DIAL_BACK_BIND: &str = "net.dial_back_bind";
@@ -165,6 +167,11 @@ pub const KEYS: &[KeyInfo] = &[
         key: KEY_RECONNECT,
         accepts: "0..=3600",
         about: "when the tunnel drops, connect keeps its local port and redials, waiting 1s, 2s, 4s ... up to this many seconds between tries (0 = exit instead)",
+    },
+    KeyInfo {
+        key: KEY_REDIAL_ON_CHANGE,
+        accepts: "off | on",
+        about: "on: while connect or a link waits to redial, a network change (a new local address, or the relay connecting again) ends the wait after at least 1s instead of the full wait; the waits still grow as before",
     },
     KeyInfo {
         key: KEY_NET_INITIAL_MTU,
@@ -349,6 +356,8 @@ pub struct Settings {
     pub port_tries: u16,
     /// 재연결 시도 사이의 최대 대기 초(0 = 끔).
     pub reconnect_max_secs: u64,
+    /// 다시 걸기를 기다리는 동안 망이 달라지면 곧바로 다시 건다(기본 꺼짐 — 이득을 재기 전 · DR-14).
+    pub redial_on_change: bool,
     /// 끝점 로컬 주소.
     pub bind: Vec<SocketAddr>,
     /// 되걸기용 일회용 끝점의 로컬 주소(비면 `bind`의 주소에 임의 포트).
@@ -407,6 +416,7 @@ impl Default for Settings {
             idle_timeout_secs: 20,
             port_tries: 10,
             reconnect_max_secs: 30,
+            redial_on_change: false,
             bind: Vec::new(),
             dial_back_bind: Vec::new(),
             external_addr: Vec::new(),
@@ -516,6 +526,12 @@ impl Settings {
             }
             KEY_PORT_TRIES => number(value, 1, 100).map(|v| self.port_tries = v),
             KEY_RECONNECT => number(value, 0, 3600).map(|v| self.reconnect_max_secs = v),
+            KEY_REDIAL_ON_CHANGE => match value {
+                "off" => Some(false),
+                "on" => Some(true),
+                _ => None,
+            }
+            .map(|v| self.redial_on_change = v),
             KEY_NET_INITIAL_MTU => number(value, 1200, 1452).map(|v| self.initial_mtu = v),
             KEY_STREAM_WINDOW => {
                 window(value, 16_384, 16_777_216_u32).map(|v| self.stream_window_bytes = v)
@@ -646,6 +662,7 @@ impl Settings {
             },
             KEY_PORT_TRIES => self.port_tries.to_string(),
             KEY_RECONNECT => self.reconnect_max_secs.to_string(),
+            KEY_REDIAL_ON_CHANGE => if self.redial_on_change { "on" } else { "off" }.to_owned(),
             KEY_NET_INITIAL_MTU => self.initial_mtu.to_string(),
             KEY_STREAM_WINDOW => self.stream_window_bytes.unwrap_or(0).to_string(),
             KEY_SEND_WINDOW => self.send_window_bytes.unwrap_or(0).to_string(),
@@ -943,6 +960,7 @@ mod tests {
             idle_timeout_secs: 45,
             port_tries: 3,
             reconnect_max_secs: 0,
+            redial_on_change: true,
             bind: vec![
                 "127.0.0.1:0".parse().expect("addr"),
                 "[::1]:7000".parse().expect("addr"),

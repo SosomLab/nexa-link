@@ -445,6 +445,89 @@ async fn a_second_program_with_the_same_identity_displaces_the_first_at_the_rela
     .expect("relay seat test timed out");
 }
 
+/// 평문 loopback 릴레이를 주어진 포트에 띄운다(0 = 아무 포트). 포트가 아직 풀리지 않았으면 잠깐 다시 해 본다.
+async fn plain_relay(port: u16) -> (iroh_relay::server::Server, u16) {
+    use iroh_relay::server::{RelayConfig, RelayUrls, Server, ServerConfig};
+    let mut tries = 0;
+    let listener = loop {
+        match std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+            Ok(listener) => break listener,
+            Err(e) if tries < 200 => {
+                tries += 1;
+                let _ = e;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(e) => panic!("relay port {port}: {e}"),
+        }
+    };
+    let mut relay = RelayConfig::from_http_listener(listener).unwrap();
+    let addr = relay.http_bind_addr;
+    relay.relay_urls = Some(RelayUrls::new([format!("http://{addr}").parse().unwrap()]).unwrap());
+    let mut config = ServerConfig::default();
+    config.relay = Some(relay);
+    (Server::spawn(config).await.unwrap(), addr.port())
+}
+
+/// 망이 달라진 것을 지켜보는 쪽(`watch_net`)이 릴레이가 끊겼다가 다시 붙는 것을 알린다 — 다시 걸기를
+/// 기다리는 고리가 기다림을 끝낼 신호(`connect.redial_on_change`). 릴레이를 닫았다가 **같은 포트로** 다시 띄운다.
+/// loopback 주소만 있어 주소 쪽 신호는 없고(쓸 만한 IP가 아니다), 릴레이 쪽 신호만 본다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_net_watch_reports_a_relay_that_went_away_and_came_back() {
+    use nlink_core::redial::{worth_redialing, NetView};
+    timeout(LIMIT, async {
+        let (server, port) = plain_relay(0).await;
+        let opts = BindOptions {
+            relay_urls: vec![format!("http://127.0.0.1:{port}")],
+            relay_quic_port: Some(0),
+            bind_addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0))],
+            ..BindOptions::default()
+        };
+        let t = IrohTransport::bind(generate_secret(), opts).await.unwrap();
+        let (tx, mut views) = tokio::sync::mpsc::unbounded_channel::<NetView>();
+        let watch = tokio::spawn(t.watch_net(move |view| {
+            let _ = tx.send(view.clone());
+        }));
+        // 조건이 될 때까지 받은 것을 넘긴다(고정 시간에 기대지 않는다) — 마지막으로 본 것을 돌려준다.
+        async fn until(
+            views: &mut tokio::sync::mpsc::UnboundedReceiver<NetView>,
+            relay_up: bool,
+        ) -> NetView {
+            loop {
+                let view = views.recv().await.expect("the watch ended");
+                if view.relay_up == relay_up {
+                    return view;
+                }
+            }
+        }
+        let up = until(&mut views, true).await;
+        assert!(
+            up.ips.iter().all(std::net::IpAddr::is_loopback),
+            "bound to loopback only: {up:?}"
+        );
+
+        server.shutdown().await.unwrap();
+        let down = until(&mut views, false).await;
+        assert!(
+            !worth_redialing(&up, &down),
+            "losing the relay is no reason to dial"
+        );
+
+        let (again, same) = plain_relay(port).await;
+        assert_eq!(same, port);
+        let back = until(&mut views, true).await;
+        assert!(
+            worth_redialing(&down, &back),
+            "the relay came back: {down:?} -> {back:?}"
+        );
+
+        watch.abort();
+        t.close().await;
+        again.shutdown().await.unwrap();
+    })
+    .await
+    .expect("net watch test timed out");
+}
+
 /// 토큰을 가진 쪽만 받는 릴레이(시험용 접근 제어).
 #[derive(Debug)]
 struct TokenOnly(&'static str);
@@ -1084,5 +1167,147 @@ fn two_real_programs_say_why_on_a_relay_only_network_and_work_when_a_direct_path
     }
 
     rt.block_on(server.shutdown()).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 측정(판정하지 않는다 · DR-14): 끊긴 뒤 망이 돌아왔을 때 `connect`가 다시 잇기까지 걸리는 시간을
+/// `connect.redial_on_change`를 끄고 · 켜고 잰다. 실제 실행 파일 둘 + 평문 loopback 릴레이. 제공 측과 릴레이를
+/// 함께 내렸다가 `NLINK_REDIAL_OUTAGE`초(기본 30) 뒤에 같은 포트로 다시 올리고, 제공 측이 릴레이에 붙은
+/// 때부터 `connect`의 `reconnected`까지를 잰다. 회차는 서로 다른 릴레이 · 홈으로 한꺼번에 돈다.
+///
+/// `NLINK_BIN=<실행 파일> cargo test -p nlink-iroh --features relay-test --test relay -- --ignored --nocapture redial_measure`
+#[test]
+#[ignore = "a measurement, not a check: needs NLINK_BIN and takes minutes"]
+fn redial_measure() {
+    let bin = std::env::var("NLINK_BIN").expect("set NLINK_BIN to the nexa-link program");
+    let num = |name: &str, default: u64| {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(default)
+    };
+    let (runs, outage) = (num("NLINK_REDIAL_RUNS", 5), num("NLINK_REDIAL_OUTAGE", 30));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("redial-measure-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    const STEP: Duration = Duration::from_secs(180);
+
+    let one = |mode: &'static str, run: u64| -> (Duration, usize) {
+        let home = |name: &str| {
+            root.join(format!("{mode}-{run}-{name}"))
+                .to_str()
+                .expect("utf-8 path")
+                .to_owned()
+        };
+        let id = |home: &str| {
+            let out = std::process::Command::new(&bin)
+                .args(["id", "--home", home])
+                .env_remove("NLINK_HOME")
+                .output()
+                .expect("run id");
+            assert!(out.status.success(), "id failed: {out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let (server, port) = rt.block_on(plain_relay(0));
+        let (serving, asking) = (home("serving"), home("asking"));
+        let (serving_id, asking_id) = (id(&serving), id(&asking));
+        for (home, extra) in [
+            (&serving, String::new()),
+            (
+                &asking,
+                format!("connect.reconnect_max_secs=30\nconnect.redial_on_change={mode}\n"),
+            ),
+        ] {
+            let text = format!(
+                "net.relay=http://127.0.0.1:{port}\nnet.relay_quic_port=0\npath.direct_wait_secs=8\npath.dial_back_secs=0\nquic.idle_timeout_secs=10\n{extra}"
+            );
+            std::fs::write(std::path::Path::new(home).join("settings.conf"), text).unwrap();
+        }
+        let allow = format!("{asking_id}=tcp:9");
+        let expose = || {
+            let mut p = Program::spawn(
+                &bin,
+                &[
+                    "expose",
+                    "--allow",
+                    &allow,
+                    "--home",
+                    &serving,
+                    "--bind",
+                    "127.0.0.1:0",
+                ],
+            );
+            p.wait_line("relay ready", STEP);
+            p
+        };
+        let e = expose();
+        let mut c = Program::spawn(
+            &bin,
+            &[
+                "connect",
+                serving_id.as_str(),
+                "tcp:9",
+                "--home",
+                &asking,
+                "--bind",
+                "127.0.0.1:0",
+                "--port",
+                "0",
+            ],
+        );
+        c.wait_line("forward ", STEP);
+        // 끊는다: 제공 측과 릴레이를 함께 내린다.
+        drop(e);
+        rt.block_on(server.shutdown()).unwrap();
+        let cut = Instant::now();
+        c.wait_line("reconnecting", STEP);
+        std::thread::sleep(Duration::from_secs(outage).saturating_sub(cut.elapsed()));
+        // 돌아온다: 같은 포트의 릴레이와 제공 측.
+        let (again, same) = rt.block_on(plain_relay(port));
+        assert_eq!(same, port);
+        let _e = expose();
+        let back = Instant::now();
+        c.wait_line("reconnected", STEP);
+        let took = back.elapsed();
+        let tries = c
+            .seen
+            .iter()
+            .filter(|line| line.contains("reconnect failed"))
+            .count();
+        drop(c);
+        rt.block_on(again.shutdown()).unwrap();
+        (took, tries)
+    };
+
+    for mode in ["off", "on"] {
+        let mut results: Vec<(Duration, usize)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..runs)
+                .map(|run| {
+                    let one = &one;
+                    scope.spawn(move || one(mode, run))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("a run failed"))
+                .collect()
+        });
+        results.sort();
+        let secs: Vec<String> = results
+            .iter()
+            .map(|(took, tries)| format!("{:.1}s/{tries}", took.as_secs_f64()))
+            .collect();
+        println!(
+            "redial {mode}: outage {outage}s · runs {runs} · back→reconnected median {:.1}s max {:.1}s · each(time/failed tries) {}",
+            results[results.len() / 2].0.as_secs_f64(),
+            results[results.len() - 1].0.as_secs_f64(),
+            secs.join(" ")
+        );
+    }
     let _ = std::fs::remove_dir_all(&root);
 }

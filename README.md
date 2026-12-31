@@ -268,6 +268,7 @@ Settings live in `settings.conf` in the settings folder (macOS `~/Library/Applic
 | `acl.silent_deny` | `off` | `on` = a request that is not allowed gets no refusal reply; the stream is just cut. The peer cannot tell "not allowed" from a network failure. Still logged on this side. |
 | `acl.hours` | empty | `expose` accepts connections only inside this daily window, e.g. `09:00-18:00+09:00` (UTC when no offset is given; may wrap past midnight). Open sessions are closed when the window ends. The offset is fixed: it does not follow daylight saving. |
 | `connect.reconnect_max_secs` | `30` | Longest wait between reconnect tries when the tunnel drops (0 = exit instead). |
+| `connect.redial_on_change` | `off` | `on`: while `connect` or a link waits to reconnect, a network change (a new local address, or the relay connecting again) ends the wait after at least 1 second instead of the full wait. The waits still grow as before, and a live connection is never touched. Off by default until it has been measured on real networks. |
 | `udp.direct_guard` | `selected` | `selected` sends UDP while the direct path is selected; `strict` sends only while no relay path is open. |
 | `quic.congestion` | `bbr` | Congestion control (`default`, `cubic`, `newreno`, `bbr`). |
 

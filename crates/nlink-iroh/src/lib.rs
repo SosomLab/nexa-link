@@ -285,6 +285,43 @@ impl IrohTransport {
         }
     }
 
+    /// 이 끝점이 망에서 가진 것(IP · 릴레이에 붙어 있는가)을 지켜본다 — 지금 것으로 한 번, 그 뒤로는 바뀔
+    /// 때마다 `on_change`를 부른다(주기적으로 깨어나지 않는다). 돌려준 future를 버리면 멈춘다.
+    ///
+    /// 망 변화의 감지 · 재바인드 · 릴레이 재접속은 전송이 스스로 한다. 이것은 그 **결과**를 내놓을 뿐이고,
+    /// 다시 걸기를 기다리는 고리가 기다림을 끝낼지 정하는 데 쓴다(`nlink_core::redial::worth_redialing`).
+    /// 릴레이는 연결 그 자체만 본다 — 자리를 내준 것([`RelayState::Displaced`])은 붙어 있는 것으로 센다.
+    pub fn watch_net(
+        &self,
+        mut on_change: impl FnMut(&nlink_core::redial::NetView) + Send + 'static,
+    ) -> impl Future<Output = ()> + Send + 'static {
+        let mut addrs = self.ep.watch_addr();
+        let mut relays = self.ep.home_relay_status();
+        async move {
+            let mut addr = addrs.get();
+            let mut status = relays.get();
+            loop {
+                let mut ips: Vec<std::net::IpAddr> = addr.ip_addrs().map(SocketAddr::ip).collect();
+                ips.sort_unstable();
+                ips.dedup();
+                on_change(&nlink_core::redial::NetView {
+                    ips,
+                    relay_up: status.iter().any(iroh::endpoint::RelayStatus::is_connected),
+                });
+                tokio::select! {
+                    next = addrs.updated() => match next {
+                        Ok(next) => addr = next,
+                        Err(_) => return,
+                    },
+                    next = relays.updated() => match next {
+                        Ok(next) => status = next,
+                        Err(_) => return,
+                    },
+                }
+            }
+        }
+    }
+
     /// 주어진 비밀키 · 선택으로 끝점을 묶는다.
     pub async fn bind(secret: [u8; 32], opts: BindOptions) -> TransportResult<Self> {
         Self::bind_inner(secret, opts, false).await

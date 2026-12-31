@@ -34,6 +34,9 @@ const REVIEWED_KEYS: &[&str] = &[
     "udp.send_buffer_bytes",
     "local.port_tries",
     "connect.reconnect_max_secs",
+    // 01-01 검토: 다시 걸기의 **때**만 당긴다(기본 꺼짐) — 누구에게 거는지 · 상호 인증 · 종단 간 암호화 ·
+    // 허용 목록 · loopback 한정은 그대로다. 새로 내보내는 것이 없다(전송이 이미 아는 주소와 릴레이 상태만 본다).
+    "connect.redial_on_change",
     "net.bind",
     "net.dial_back_bind",
     "net.external_addr",

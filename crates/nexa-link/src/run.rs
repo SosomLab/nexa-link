@@ -267,6 +267,34 @@ fn announce_relays(transport: &IrohTransport, settings: &Settings, stdout_is_dat
 /// 릴레이 상태를 함께 쓰는 자리 — 알림 작업이 채우고 제어 통로의 `status`가 읽는다.
 type RelayBoard = Arc<std::sync::Mutex<Vec<control::RelayInfo>>>;
 
+/// 망이 달라졌을 때 다시 걸기를 기다리는 고리에게 알릴 한 줄(주소는 적지 않는다).
+const NET_CHANGED: &str = "network changed; trying again now";
+
+/// 망이 달라지는 것을 지켜보는 태스크를 띄우고 신호를 내는 쪽을 돌려준다 — `connect.redial_on_change`가
+/// 켜져 있을 때만(꺼져 있으면 태스크도 없다). 무엇이 "달라졌다"인지는 `worth_redialing`이 정한다. 안내 줄은
+/// 기다리는 고리가 있을 때만, 링크가 여럿이어도 한 번 낸다.
+fn watch_changes(
+    transport: &IrohTransport,
+    settings: &Settings,
+) -> Option<Arc<nlink_agent::redial::Changes>> {
+    if !settings.redial_on_change {
+        return None;
+    }
+    let changes = Arc::new(nlink_agent::redial::Changes::new());
+    let tell = Arc::clone(&changes);
+    let mut before: Option<nlink_core::redial::NetView> = None;
+    tokio::spawn(transport.watch_net(move |now| {
+        let worth = before
+            .as_ref()
+            .is_some_and(|before| nlink_core::redial::worth_redialing(before, now));
+        if worth && tell.notify() {
+            eprintln!("{NET_CHANGED}");
+        }
+        before = Some(now.clone());
+    }));
+    Some(changes)
+}
+
 fn announce_relays_into(
     transport: &IrohTransport,
     settings: &Settings,
@@ -1229,6 +1257,7 @@ pub(crate) fn expose(home_dir: &Path, common: &Common, extra: AccessList) -> Res
             relay: settings.relay.first().cloned(),
             port_tries: settings.port_tries,
             retry_max_secs: settings.reconnect_max_secs,
+            changes: watch_changes(&transport, &settings),
             audit: Arc::clone(&audit),
             home: home_dir.to_path_buf(),
         });
@@ -1692,6 +1721,8 @@ pub(crate) fn connect(
         };
         let (listeners, cfg) = (Arc::new(listeners), Arc::new(cfg));
         let max_wait = settings.reconnect_max_secs;
+        let changes = watch_changes(&transport, &settings);
+        let mut listener = changes.as_ref().map(|changes| changes.listen());
         let forwarded = until_signal(async {
             let mut conn = Arc::new(conn);
             loop {
@@ -1705,17 +1736,18 @@ pub(crate) fn connect(
                 // 로컬 포트는 그대로 둔 채 다시 잇는다 — 원격 프로그램은 같은 주소로 다시 붙으면 된다.
                 eprintln!("tunnel ended: {}; reconnecting", describe(&end));
                 println!("reconnecting");
-                let mut wait = 1;
+                let mut backoff = nlink_core::redial::Backoff::new(max_wait);
                 conn = loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+                    // 망이 달라졌다는 신호로 일찍 깨어나도 기다림의 길이는 이어 간다(다음 것은 전처럼 두 배).
+                    nlink_agent::redial::pause(&mut backoff, listener.as_mut()).await;
+                    // 걸기 직전까지의 신호는 본 것으로 친다 — 걸고 있는 동안과 그 직후의 신호가 다음 기다림을 끝낸다.
+                    if let Some(listener) = listener.as_mut() {
+                        listener.mark_seen();
+                    }
                     match nlink_agent::tunnel::dial(&transport, &target, &tunnel, &CONSOLE).await {
                         Ok(conn) => break Arc::new(conn),
                         Err(e) => {
-                            eprintln!(
-                                "reconnect failed: {e}; next try in {}s",
-                                (wait * 2).min(max_wait)
-                            );
-                            wait = (wait * 2).min(max_wait);
+                            eprintln!("reconnect failed: {e}; next try in {}s", backoff.upcoming());
                         }
                     }
                 };

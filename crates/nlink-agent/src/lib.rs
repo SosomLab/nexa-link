@@ -5,6 +5,7 @@
 
 pub mod activity;
 pub mod mem;
+pub mod redial;
 pub mod relay;
 pub mod sessions;
 pub mod settings;

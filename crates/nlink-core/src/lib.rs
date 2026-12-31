@@ -14,6 +14,7 @@ pub mod diag;
 pub mod id;
 pub mod idle;
 pub mod policy;
+pub mod redial;
 pub mod safety;
 pub mod service;
 pub mod sha256;
