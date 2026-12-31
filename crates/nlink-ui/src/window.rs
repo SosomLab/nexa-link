@@ -742,6 +742,12 @@ impl App {
         });
         if self.tray.is_some() {
             self.tray_shown = Some(content);
+            // 숨긴 창은 Dock 아이콘을 눌러도 되살아난다(macOS · T-92 ④) — 트레이 아이콘을 누른 것과 같은 길.
+            // 창을 숨길 수 있는 것은 아이콘이 오른 뒤뿐이라 여기서 건다. 걸지 못해도(다른 OS) 그대로 돈다.
+            let proxy = self.proxy.clone();
+            let _ = nexa_tray::on_dock_reopen(move || {
+                let _ = proxy.send_event(Msg::Tray(nexa_tray::TrayEvent::Activate));
+            });
         }
     }
 
@@ -2506,6 +2512,19 @@ mod tests {
         assert_ne!(Some(dock_visible(false, false)), Some(false));
         let src = include_str!("window.rs").replace("\r\n", "\n");
         assert!(src.contains("builder.with_activation_policy(ActivationPolicy::Accessory)"));
+        // Dock 아이콘을 누르면 트레이 아이콘을 누른 것과 같은 길로 창이 되살아난다(아이콘이 오른 뒤에만 건다).
+        let hook = src
+            .find("nexa_tray::on_dock_reopen(move ||")
+            .expect("the Dock hook");
+        let shown = src
+            .find("self.tray_shown = Some(content);")
+            .expect("tray is up");
+        assert!(
+            shown < hook && hook - shown < 600,
+            "hooked right after the tray icon is up"
+        );
+        assert!(src[hook..].contains("Msg::Tray(nexa_tray::TrayEvent::Activate)"));
+        assert!(src.contains("Activate | Item(crate::tray::OPEN) => self.raise_main()"));
         assert!(src.contains(
             "dock_shown: (cfg!(target_os = \"macos\") && !dock_at_start).then_some(false)"
         ));
