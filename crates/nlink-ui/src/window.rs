@@ -2495,7 +2495,6 @@ mod tests {
 
     #[test]
     fn closing_hides_only_when_a_tray_icon_can_bring_the_window_back() {
-        // MC/DC: 두 조건이 각각 결과를 뒤집는다.
         // MC/DC: 세 조건이 각각 결과를 뒤집는다.
         assert!(close_hides(true, false, true));
         assert!(!close_hides(false, false, true), "no icon: closing quits");

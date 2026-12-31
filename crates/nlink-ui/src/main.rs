@@ -54,7 +54,8 @@ const USAGE_TEXT: &str =
                  this version does not know and values it does not accept are
                  skipped and named
   --no-tray      no tray icon; closing the window quits
-                 (with a tray icon, closing only hides the window)
+                 (with a tray icon, closing only hides the window
+                 unless ui.close_to_tray is off)
   --hidden       start with only the tray icon (the window opens from it); this is
                  how the window starts at login when you switch that on in Settings
   --start-agent  start 'nexa-link expose' for the folder unless it is already
