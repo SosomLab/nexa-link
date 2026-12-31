@@ -445,6 +445,19 @@ async fn a_second_program_with_the_same_identity_displaces_the_first_at_the_rela
     .expect("relay seat test timed out");
 }
 
+/// 닫았다가 **같은 포트로 다시 띄울** 릴레이의 포트 — OS가 임시로 내주는 범위(Linux 32768~ · macOS/Windows
+/// 49152~) **밖에서** 고른다. 0으로 받은 포트는 닫는 순간 같은 범위에서 포트를 받는 다른 시험의 릴레이가 가져갈
+/// 수 있다 — 그러면 끝점이 그 릴레이에 곧바로 붙어 "릴레이가 사라짐"이 보이지 않는다(T-95: full 게이트에서 한 번 ·
+/// 한꺼번에 900개를 띄우면 18번 — 걸린 때의 상태가 모두 같은 주소에 Connected였다). 제품의 멈춤이 아니라 시험의
+/// 포트 고르기였다.
+fn port_nobody_else_gets() -> u16 {
+    let seed = u64::from(std::process::id());
+    (0..200u64)
+        .map(|n| 20_000 + u16::try_from((seed * 31 + n * 7919) % 10_000).unwrap())
+        .find(|port| std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).is_ok())
+        .expect("a free port outside the ephemeral range")
+}
+
 /// 평문 loopback 릴레이를 주어진 포트에 띄운다(0 = 아무 포트). 포트가 아직 풀리지 않았으면 잠깐 다시 해 본다.
 async fn plain_relay(port: u16) -> (iroh_relay::server::Server, u16) {
     use iroh_relay::server::{RelayConfig, RelayUrls, Server, ServerConfig};
@@ -509,17 +522,7 @@ async fn the_net_watch_reports_a_relay_that_went_away_and_came_back() {
         }
     }
 
-    // 포트는 OS가 임시로 내주는 범위(Linux 32768~ · macOS/Windows 49152~) **밖에서** 고른다. 0으로 받은 포트는
-    // 닫는 순간 같은 범위에서 포트를 받는 다른 시험의 릴레이가 가져갈 수 있다 — 그러면 끝점이 그 릴레이에 곧바로
-    // 붙어 "릴레이가 사라짐"이 보이지 않는다(T-95: full 게이트에서 한 번 · 한꺼번에 900개를 띄우면 18번 —
-    // 걸린 때의 상태가 모두 같은 주소에 Connected였다). 제품의 멈춤이 아니라 시험의 포트 고르기였다.
-    let port = {
-        let seed = u64::from(std::process::id());
-        (0..200u64)
-            .map(|n| 20_000 + u16::try_from((seed * 31 + n * 7919) % 10_000).unwrap())
-            .find(|port| std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).is_ok())
-            .expect("a free port outside the ephemeral range")
-    };
+    let port = port_nobody_else_gets();
     let (server, port) = stage("start the relay", plain_relay(port)).await;
     let opts = BindOptions {
         relay_urls: vec![format!("http://127.0.0.1:{port}")],
@@ -1255,7 +1258,7 @@ fn redial_measure() {
             assert!(out.status.success(), "id failed: {out:?}");
             String::from_utf8(out.stdout).unwrap().trim().to_owned()
         };
-        let (server, port) = rt.block_on(plain_relay(0));
+        let (server, port) = rt.block_on(plain_relay(port_nobody_else_gets()));
         let (serving, asking) = (home("serving"), home("asking"));
         let (serving_id, asking_id) = (id(&serving), id(&asking));
         for (home, extra) in [
