@@ -169,8 +169,9 @@ fn pane_worker(
 
 /// 창을 닫으라고 했을 때 할 일 — 트레이 아이콘이 있으면 숨기기만 한다(아이콘으로 다시 연다 · 끝내기는 메뉴에).
 /// 아이콘이 없으면 다시 열 길이 없으므로 끝낸다. 시험용으로 스스로 끝나는 창(`--frames`)은 늘 끝낸다.
-fn close_hides(tray_shown: bool, self_ending: bool) -> bool {
-    tray_shown && !self_ending
+/// 숨기기를 끈 사람(`ui.close_to_tray=off`)에게는 닫기 = 끝내기다(에이전트는 계속 돈다).
+fn close_hides(tray_shown: bool, self_ending: bool, close_to_tray: bool) -> bool {
+    tray_shown && !self_ending && close_to_tray
 }
 
 /// 설정 파일에서 쓰지 못한 것의 알림 줄 — 첫 번째 까닭에 나머지 수를 붙인다.
@@ -874,7 +875,7 @@ impl App {
             .tray
             .as_ref()
             .is_some_and(nexa_tray::TrayHandle::is_shown);
-        if close_hides(shown, self.frames_left.is_some()) {
+        if close_hides(shown, self.frames_left.is_some(), self.prefs.close_to_tray) {
             // 확인을 기다리던 버튼은 물린다(다시 열었을 때 한 번 누른 것이 동작하지 않게).
             self.controls.disarm();
             self.veil();
@@ -2495,9 +2496,17 @@ mod tests {
     #[test]
     fn closing_hides_only_when_a_tray_icon_can_bring_the_window_back() {
         // MC/DC: 두 조건이 각각 결과를 뒤집는다.
-        assert!(close_hides(true, false));
-        assert!(!close_hides(false, false), "no icon: closing quits");
-        assert!(!close_hides(true, true), "a self-ending test window quits");
+        // MC/DC: 세 조건이 각각 결과를 뒤집는다.
+        assert!(close_hides(true, false, true));
+        assert!(!close_hides(false, false, true), "no icon: closing quits");
+        assert!(
+            !close_hides(true, true, true),
+            "a self-ending test window quits"
+        );
+        assert!(
+            !close_hides(true, false, false),
+            "ui.close_to_tray=off: closing quits"
+        );
     }
 
     /// 일이 끝나기 전에 묻기 시작한 답은 늦게 와도 화면에 오르지 않는다 · 같은 차례의 답은 계속 오른다.

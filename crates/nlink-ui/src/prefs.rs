@@ -19,6 +19,7 @@ pub(crate) const KEY_FLASH_HOLD_MS: &str = "ui.flash_hold_ms";
 pub(crate) const KEY_FLASH_MS: &str = "ui.flash_ms";
 pub(crate) const KEY_FLASH_SHAPE: &str = "ui.flash_shape";
 pub(crate) const KEY_DOCK_ICON: &str = "ui.dock_icon";
+pub(crate) const KEY_CLOSE_TO_TRAY: &str = "ui.close_to_tray";
 pub(crate) const KEY_TRANSPARENCY: &str = "ui.transparency";
 pub(crate) const KEY_TRANSPARENCY_BLUR: &str = "ui.transparency_blur";
 pub(crate) const KEY_DIALOG_KEEPS_ACTIVE: &str = "ui.dialog_keeps_active";
@@ -162,6 +163,8 @@ pub(crate) struct Prefs {
     pub(crate) flash_shape: FlashShape,
     /// Dock 아이콘을 보일 것인가(macOS · 끄면 트레이 아이콘이 있는 동안 Dock과 ⌘Tab에서 사라진다).
     pub(crate) dock_icon: bool,
+    /// 트레이 아이콘이 있는 동안 창 닫기 = 숨기기(끄면 닫을 때 끝난다).
+    pub(crate) close_to_tray: bool,
     /// 창 투명도(% · 0 = 불투명) — 포커스가 있을 때 · 없을 때.
     pub(crate) transparency: u64,
     pub(crate) transparency_blur: u64,
@@ -195,6 +198,7 @@ impl Default for Prefs {
             flash_ms: FLASH_MS_DEFAULT,
             flash_shape: FlashShape::default(),
             dock_icon: true,
+            close_to_tray: true,
             transparency: TRANSPARENCY_DEFAULT,
             transparency_blur: TRANSPARENCY_BLUR_DEFAULT,
             dialog_keeps_active: true,
@@ -247,6 +251,7 @@ impl Prefs {
                     .ok_or_else(|| format!("unknown flash shape '{value}'"))?;
             }
             KEY_DOCK_ICON => self.dock_icon = value == "on",
+            KEY_CLOSE_TO_TRAY => self.close_to_tray = value == "on",
             KEY_TRANSPARENCY => self.transparency = number(),
             KEY_TRANSPARENCY_BLUR => self.transparency_blur = number(),
             KEY_DIALOG_KEEPS_ACTIVE => self.dialog_keeps_active = value == "on",
@@ -272,6 +277,7 @@ impl Prefs {
             KEY_FLASH_MS => self.flash_ms.to_string(),
             KEY_FLASH_SHAPE => self.flash_shape.code().to_owned(),
             KEY_DOCK_ICON => if self.dock_icon { "on" } else { "off" }.to_owned(),
+            KEY_CLOSE_TO_TRAY => if self.close_to_tray { "on" } else { "off" }.to_owned(),
             KEY_TRANSPARENCY => self.transparency.to_string(),
             KEY_TRANSPARENCY_BLUR => self.transparency_blur.to_string(),
             KEY_DIALOG_KEEPS_ACTIVE => if self.dialog_keeps_active {

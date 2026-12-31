@@ -122,6 +122,7 @@ cargo build --release          # needs the sibling repository ../nexa-ui next to
   | `ui.lang` | `system`, `en`, `ko` | `system` | Language of the window: English or Korean |
   | `ui.theme` | `system`, `light`, `dark` | `system` | Light or dark |
   | `ui.dock_icon` | `on`, `off` | `on` | macOS only: `off` hides the app from the Dock and Cmd+Tab, but only while its menu bar icon is there |
+  | `ui.close_to_tray` | `on`, `off` | `on` | Closing the window hides it to the tray while the tray icon is there; `off` makes closing quit the window (the agent keeps running) |
   | `ui.transparency` | 0-90 (%) | 5 | How see-through the window is while it has focus (0 = opaque); the settings window always uses this one |
   | `ui.transparency_blur` | 0-90 (%) | 10 | The same for the main window while another program has focus |
   | `ui.dialog_keeps_active` | `on`, `off` | `on` | On: while the settings window has focus the main window keeps the focused transparency |

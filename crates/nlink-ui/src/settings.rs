@@ -1934,7 +1934,8 @@ mod tests {
             assert!(says(&dc, what), "{what}");
         }
         assert!(!says(&dc, "Relay server") && !says(&dc, "ui.confirm_ms"));
-        assert_eq!(view.drawn().0, 8);
+        assert!(says(&dc, "ui.close_to_tray"));
+        assert_eq!(view.drawn().0, 9);
         // 콤보의 얼굴 = OS의 지금 값을 괄호에.
         assert!(says(&dc, "System (English)") && says(&dc, "System (Light)"));
         assert!(says(&dc, "Default: System (Light)"));

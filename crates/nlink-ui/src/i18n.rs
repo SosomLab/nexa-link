@@ -182,6 +182,8 @@ catalog! {
     LangEnglish => "English", "English";
     LangKorean => "한국어", "한국어";
     DockIcon => "Show Dock icon", "Dock 아이콘 표시";
+    CloseToTray => "Keep running in tray when closed", "창을 닫아도 트레이에 남기";
+    CloseToTrayDesc => "Closing the window hides it to the tray instead of quitting, while the tray icon is there. Off: closing quits this window (the agent keeps running).", "트레이 아이콘이 있는 동안, 창을 닫으면 종료 대신 트레이로 숨습니다. 끄면 닫을 때 이 창이 끝납니다(에이전트는 계속 실행됩니다).";
     DockIconDesc => "macOS only: off hides the app from the Dock and Cmd+Tab while its menu bar icon is there. Open the window from that icon.", "macOS 전용: 끄면 메뉴 막대 아이콘이 있는 동안 Dock과 Cmd+Tab에서 앱이 사라집니다. 창은 그 아이콘에서 엽니다.";
     DockNoTray => "The menu bar icon is not there, so the Dock icon stays.", "메뉴 막대 아이콘이 없어 Dock 아이콘을 그대로 둡니다.";
     ConfirmDesc => "How long Stop, Revoke and Disconnect wait for the second press, in milliseconds", "중지 · 회수 · 끊기가 두 번째 누름을 기다리는 시간(ms)";

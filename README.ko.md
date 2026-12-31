@@ -122,6 +122,7 @@ cargo build --release          # 이 저장소 옆에 형제 저장소 ../nexa-u
   | `ui.lang` | `system`, `en`, `ko` | `system` | 창의 언어: 영어 또는 한국어 |
   | `ui.theme` | `system`, `light`, `dark` | `system` | 라이트 또는 다크 |
   | `ui.dock_icon` | `on`, `off` | `on` | macOS 전용: `off`면 Dock과 Cmd+Tab에서 앱이 사라집니다(메뉴 막대 아이콘이 있는 동안만) |
+  | `ui.close_to_tray` | `on`, `off` | `on` | 트레이 아이콘이 있는 동안 창을 닫으면 숨습니다. `off`면 닫을 때 창이 끝납니다(에이전트는 계속 실행) |
   | `ui.transparency` | 0-90 (%) | 5 | 포커스가 있는 동안의 창 투명도(0 = 불투명). 설정 창은 늘 이 값을 씁니다 |
   | `ui.transparency_blur` | 0-90 (%) | 10 | 다른 프로그램에 포커스가 있는 동안 주 창의 투명도 |
   | `ui.dialog_keeps_active` | `on`, `off` | `on` | 켜면 설정 창에 포커스가 있는 동안 주 창이 포커스 있을 때의 투명도를 유지 |

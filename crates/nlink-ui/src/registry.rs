@@ -92,6 +92,7 @@ pub(crate) enum Id {
     Lang,
     Theme,
     Dock,
+    CloseToTray,
     Transparency,
     TransparencyBlur,
     DialogKeepsActive,
@@ -221,6 +222,15 @@ pub(crate) const ENTRIES: &[Entry] = &[
             "on",
         )
     },
+    // 형제 nexa-clip · nexa-beep의 `ui.close_to_tray`와 같은 키(기본값은 nexa-clip과 같은 켬 — 사용자 확정 2026-12-31).
+    stored(
+        Id::CloseToTray,
+        "ui.close_to_tray",
+        Cat::Appearance,
+        (Msg::CloseToTray, Msg::CloseToTrayDesc),
+        Kind::Bool,
+        "on",
+    ),
     stored(
         Id::Transparency,
         "ui.transparency",
