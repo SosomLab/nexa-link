@@ -450,9 +450,16 @@ async fn a_second_program_with_the_same_identity_displaces_the_first_at_the_rela
 /// 수 있다 — 그러면 끝점이 그 릴레이에 곧바로 붙어 "릴레이가 사라짐"이 보이지 않는다(T-95: full 게이트에서 한 번 ·
 /// 한꺼번에 900개를 띄우면 18번 — 걸린 때의 상태가 모두 같은 주소에 Connected였다). 제품의 멈춤이 아니라 시험의
 /// 포트 고르기였다.
+///
+/// 시도 번호는 프로세스에 하나뿐인 셈에서 받는다 — 한 프로세스가 여러 스레드로 함께 부르면(측정 시험) 씨앗이
+/// pid뿐일 때 모두 같은 순서로 훑어 같은 포트를 받는다(bind로 확인한 뒤 곧바로 놓으므로). 7919는 10000과
+/// 서로소라 만 번까지 같은 포트가 다시 나오지 않는다.
 fn port_nobody_else_gets() -> u16 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let seed = u64::from(std::process::id());
-    (0..200u64)
+    (0..200)
+        .map(|_| NEXT.fetch_add(1, Ordering::Relaxed))
         .map(|n| 20_000 + u16::try_from((seed * 31 + n * 7919) % 10_000).unwrap())
         .find(|port| std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).is_ok())
         .expect("a free port outside the ephemeral range")
