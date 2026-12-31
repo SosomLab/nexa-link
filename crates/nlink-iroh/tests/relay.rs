@@ -474,58 +474,83 @@ async fn plain_relay(port: u16) -> (iroh_relay::server::Server, u16) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_net_watch_reports_a_relay_that_went_away_and_came_back() {
     use nlink_core::redial::{worth_redialing, NetView};
-    timeout(LIMIT, async {
-        let (server, port) = plain_relay(0).await;
-        let opts = BindOptions {
-            relay_urls: vec![format!("http://127.0.0.1:{port}")],
-            relay_quic_port: Some(0),
-            bind_addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0))],
-            ..BindOptions::default()
-        };
-        let t = IrohTransport::bind(generate_secret(), opts).await.unwrap();
-        let (tx, mut views) = tokio::sync::mpsc::unbounded_channel::<NetView>();
-        let watch = tokio::spawn(t.watch_net(move |view| {
-            let _ = tx.send(view.clone());
-        }));
-        // 조건이 될 때까지 받은 것을 넘긴다(고정 시간에 기대지 않는다) — 마지막으로 본 것을 돌려준다.
-        async fn until(
-            views: &mut tokio::sync::mpsc::UnboundedReceiver<NetView>,
-            relay_up: bool,
-        ) -> NetView {
+    // 단계마다 제한 시간과 이름을 따로 둔다 — 한 번(2027-01-01 full 게이트) 전체 제한 60초에 걸렸는데 어디서
+    // 멈췄는지 알 수 없었다(T-95). 릴레이에 다시 붙는 대기는 iroh가 최대 16초까지 늘린다.
+    const STAGE: Duration = Duration::from_secs(30);
+    async fn stage<T>(name: &str, work: impl std::future::Future<Output = T>) -> T {
+        match timeout(STAGE, work).await {
+            Ok(value) => value,
+            Err(_) => panic!("net watch test: '{name}' did not finish in {STAGE:?}"),
+        }
+    }
+    // 조건이 될 때까지 받은 것을 넘긴다(고정 시간에 기대지 않는다) — 마지막으로 본 것을 돌려준다.
+    // 제한 시간에 걸리면 그때까지 본 것을 찍는다.
+    async fn until(
+        name: &str,
+        views: &mut tokio::sync::mpsc::UnboundedReceiver<NetView>,
+        relay_up: bool,
+    ) -> NetView {
+        let mut seen: Vec<NetView> = Vec::new();
+        let found = timeout(STAGE, async {
             loop {
                 let view = views.recv().await.expect("the watch ended");
+                seen.push(view.clone());
                 if view.relay_up == relay_up {
                     return view;
                 }
             }
+        })
+        .await;
+        match found {
+            Ok(view) => view,
+            Err(_) => panic!(
+                "net watch test: '{name}' saw no view with relay_up={relay_up} in {STAGE:?}; seen = {seen:?}"
+            ),
         }
-        let up = until(&mut views, true).await;
-        assert!(
-            up.ips.iter().all(std::net::IpAddr::is_loopback),
-            "bound to loopback only: {up:?}"
-        );
+    }
 
-        server.shutdown().await.unwrap();
-        let down = until(&mut views, false).await;
-        assert!(
-            !worth_redialing(&up, &down),
-            "losing the relay is no reason to dial"
-        );
+    let (server, port) = stage("start the relay", plain_relay(0)).await;
+    let opts = BindOptions {
+        relay_urls: vec![format!("http://127.0.0.1:{port}")],
+        relay_quic_port: Some(0),
+        bind_addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0))],
+        ..BindOptions::default()
+    };
+    let t = stage("bind", IrohTransport::bind(generate_secret(), opts))
+        .await
+        .unwrap();
+    let (tx, mut views) = tokio::sync::mpsc::unbounded_channel::<NetView>();
+    let watch = tokio::spawn(t.watch_net(move |view| {
+        let _ = tx.send(view.clone());
+    }));
+    let up = until("first connect to the relay", &mut views, true).await;
+    assert!(
+        up.ips.iter().all(std::net::IpAddr::is_loopback),
+        "bound to loopback only: {up:?}"
+    );
 
-        let (again, same) = plain_relay(port).await;
-        assert_eq!(same, port);
-        let back = until(&mut views, true).await;
-        assert!(
-            worth_redialing(&down, &back),
-            "the relay came back: {down:?} -> {back:?}"
-        );
+    stage("shut the relay down", server.shutdown())
+        .await
+        .unwrap();
+    let down = until("see the relay gone", &mut views, false).await;
+    assert!(
+        !worth_redialing(&up, &down),
+        "losing the relay is no reason to dial"
+    );
 
-        watch.abort();
-        t.close().await;
-        again.shutdown().await.unwrap();
-    })
-    .await
-    .expect("net watch test timed out");
+    let (again, same) = stage("start the relay again on the same port", plain_relay(port)).await;
+    assert_eq!(same, port);
+    let back = until("see the relay back", &mut views, true).await;
+    assert!(
+        worth_redialing(&down, &back),
+        "the relay came back: {down:?} -> {back:?}"
+    );
+
+    watch.abort();
+    stage("close the endpoint", t.close()).await;
+    stage("shut the second relay down", again.shutdown())
+        .await
+        .unwrap();
 }
 
 /// 토큰을 가진 쪽만 받는 릴레이(시험용 접근 제어).
