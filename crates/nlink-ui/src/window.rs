@@ -253,6 +253,25 @@ fn copy_failure(e: &std::io::Error) -> String {
     }
 }
 
+/// 기기 더하기가 끝난 뒤의 맨 위 줄(순수). 안 됐으면 그 까닭을 올리고 기억해 둔다. 됐으면 **앞서 더하기가 남긴
+/// 실패 줄만** 거둔다 — 그새 다른 동작의 결과가 올라와 있으면(글이 다르다) 그대로 둔다.
+fn notice_after_add(
+    notice: Option<Row>,
+    add_failed: Option<String>,
+    result: &Result<String, String>,
+) -> (Option<Row>, Option<String>) {
+    match result {
+        Err(why) => (Some(Row::new(Tone::Bad, why.clone())), Some(why.clone())),
+        Ok(_) => {
+            let ours = notice
+                .as_ref()
+                .zip(add_failed.as_ref())
+                .is_some_and(|(row, text)| row.tone == Tone::Bad && row.text == *text);
+            (if ours { None } else { notice }, None)
+        }
+    }
+}
+
 /// 시킨 일의 결과를 한 줄로.
 fn notice(label: &str, result: Result<String, String>) -> Row {
     match result {
@@ -329,6 +348,8 @@ struct App {
     model: Model,
     /// 마지막으로 시킨 일의 결과.
     notice: Option<Row>,
+    /// 기기 더하기가 안 돼 맨 위 줄에 남긴 글 — 다음 더하기가 되면 그 줄만 거둔다(`notice_after_add`).
+    add_failed: Option<String>,
     /// 지금의 `notice`가 설정 파일(`ui.conf`)에서 쓰지 못한 값의 알림인가 — 저장이 되면 지운다.
     conf_noticed: bool,
     /// 지금 화면에 올라 있는 줄. 새 상태가 와도 이 줄들이 같으면 다시 그리지 않는다.
@@ -506,9 +527,12 @@ impl ApplicationHandler<Msg> for App {
             }
             Msg::Added(result) => {
                 self.controls.added(&result);
-                // 안 된 까닭은 맨 위 줄에도 남긴다 — 알림은 몇 초 뒤 사라진다.
-                if let Err(why) = &result {
-                    self.notice = Some(Row::new(Tone::Bad, why.clone()));
+                // 안 된 까닭은 맨 위 줄에도 남긴다(알림은 몇 초 뒤 사라진다) — 그 뒤 성공하면 그 줄만 거둔다.
+                let (notice, failed) =
+                    notice_after_add(self.notice.take(), self.add_failed.take(), &result);
+                self.notice = notice;
+                self.add_failed = failed;
+                if result.is_err() {
                     self.conf_noticed = false;
                 }
                 self.request_redraw();
@@ -2402,6 +2426,7 @@ pub(crate) fn run(
         rows: compose(&model, notice.as_ref()),
         model,
         notice,
+        add_failed: None,
         conf_noticed,
         controls: {
             apply_scrollbars(&prefs);
@@ -2629,6 +2654,27 @@ mod tests {
             pane_notes(&answer(Vec::new(), Some(Ok("restart".to_owned())))),
             [(Id::Relay, Some(("restart".to_owned(), CardTone::Ok)))]
         );
+    }
+
+    #[test]
+    fn a_successful_add_takes_back_only_the_failure_line_an_add_left() {
+        let ok: Result<String, String> = Ok("allowed rdp for x".into());
+        let bad: Result<String, String> = Err("not added: why".into());
+        // 실패는 줄을 올리고 기억한다.
+        let (row, kept) = notice_after_add(None, None, &bad);
+        assert_eq!(row, Some(Row::new(Tone::Bad, "not added: why")));
+        assert_eq!(kept.as_deref(), Some("not added: why"));
+        // 이어서 성공하면 그 줄을 거둔다.
+        assert_eq!(notice_after_add(row, kept.clone(), &ok), (None, None));
+        // 그새 다른 동작의 결과가 올라와 있으면 둔다(기억은 지운다).
+        let other = Some(notice("Revoke", Err("refused".to_owned())));
+        assert_eq!(
+            notice_after_add(other.clone(), kept, &ok),
+            (other.clone(), None)
+        );
+        // 더하기가 실패한 적이 없으면 성공이 아무 줄도 건드리지 않는다.
+        assert_eq!(notice_after_add(other.clone(), None, &ok), (other, None));
+        assert_eq!(notice_after_add(None, None, &ok), (None, None));
     }
 
     #[test]

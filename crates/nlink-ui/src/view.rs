@@ -743,6 +743,11 @@ pub(crate) fn paint(
             flash.clear();
         }
     }
+    // 더하는 줄이 그려지지 않았으면(굴려서 나감 · 에이전트가 꺼짐 · 창이 낮음) 기기 칸의 포커스를 놓는다 —
+    // 보이지 않는 칸이 키를 받지 않게. 적던 글은 남는다.
+    if add.button_rect().w == 0 {
+        add.blur();
+    }
     hidden
 }
 
@@ -1145,6 +1150,38 @@ mod tests {
             let text = result.clone().unwrap_or_else(|e| e);
             assert!(said(&dc, &text), "{text}");
         }
+        // 칸에 포커스를 주고 글을 적은 뒤 줄이 그려지지 않으면 포커스를 놓는다 — 적던 글은 그대로다.
+        let id = controls.add.id_rect();
+        controls.on_event(
+            &InputEvent::MouseDown {
+                x: id.x + 5,
+                y: id.y + 5,
+                shift: false,
+                primary: false,
+            },
+            Instant::now(),
+        );
+        assert!(controls.add().focused());
+        controls
+            .add()
+            .on_key(&InputEvent::Char { c: 'a', now_ms: 0 });
+        let gone: Vec<Row> = rows.iter().filter(|r| !r.add).cloned().collect();
+        super::paint(
+            &mut Recorder::default(),
+            &theme,
+            &gone,
+            &mut controls,
+            frame,
+        );
+        assert!(!controls.add().focused(), "an undrawn field holds no focus");
+        assert_eq!(controls.add().text(), "a");
+        super::paint(
+            &mut Recorder::default(),
+            &theme,
+            &rows,
+            &mut controls,
+            frame,
+        );
         // 줄이 그려지지 않으면(창이 낮다) 자리가 없어 누를 수 없고, 알림도 거둔다.
         let low = Frame { h: 60, ..frame };
         super::paint(&mut Recorder::default(), &theme, &rows, &mut controls, low);

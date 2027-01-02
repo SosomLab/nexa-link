@@ -285,6 +285,12 @@ impl AddRow {
         self.id.is_focused().then_some(&mut self.id)
     }
 
+    /// 기기 칸의 자리.
+    #[cfg(test)]
+    pub(crate) fn id_rect(&self) -> Rect {
+        self.id.bounds()
+    }
+
     /// Add 버튼의 자리(알림이 이 옆에 뜬다).
     pub(crate) fn button_rect(&self) -> Rect {
         self.add.bounds()
