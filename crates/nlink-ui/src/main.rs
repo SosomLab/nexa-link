@@ -904,6 +904,100 @@ mod tests {
         }
     }
 
+    /// 기기 더하기가 실제 `nexa-link`까지 이어진다: `allow` → `alias`(격리 폴더 · 지어낸 기기 ID).
+    /// 에이전트는 띄우지 않는다 — 꺼진 상태에서 파일에 적히는 길만 본다. 떠 있는 에이전트에 곧바로 반영되는 것
+    /// (제어 통로)은 이 시험의 범위 밖이다.
+    #[test]
+    #[ignore = "needs NLINK_BIN (scripts/gate.sh runs it)"]
+    fn adding_a_device_runs_allow_and_then_alias_through_the_real_program() {
+        use nlink_core::alias::PeerRef;
+        use nlink_core::id::PeerId;
+        use nlink_core::service::Service;
+        let bin = std::env::var("NLINK_BIN").expect("set NLINK_BIN to the nexa-link program");
+        let bin = Path::new(&bin);
+        let home = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/ui/tmp")
+            .join(format!("nlink-add-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("home");
+        let said = |command: &str| {
+            let out = platform::background_command(bin)
+                .arg(command)
+                .arg("--home")
+                .arg(&home)
+                .stdout(std::process::Stdio::piped())
+                .output()
+                .expect("run");
+            assert!(out.status.success(), "{command}: {out:?}");
+            String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
+        };
+        let (first, second) = (PeerId::from_bytes([7; 32]), PeerId::from_bytes([3; 32]));
+        let short = |id: &PeerId| model::short_id(&id.to_string()).to_owned();
+        let ask = |peer: PeerRef| adddev::Ask {
+            peer,
+            services: vec![Service::Rdp, Service::Ssh],
+            name: Some("office".to_owned()),
+        };
+        // ① 허용하고 이름을 붙인다 — 알림은 둘 다 됐다고 말한다.
+        assert_eq!(
+            add_device_with(bin, &home, &ask(PeerRef::Id(first))),
+            Ok(format!(
+                "allowed rdp,ssh for {}, named office",
+                short(&first)
+            ))
+        );
+        // ② 같은 프로그램이 보는 허용 목록과 이름에 그대로 있다.
+        let allowed = said("allowed");
+        assert!(
+            allowed
+                .lines()
+                .any(|l| l.contains(&first.to_string()) && l.contains("rdp,ssh")),
+            "{allowed}"
+        );
+        let names = said("aliases");
+        assert!(
+            names
+                .lines()
+                .any(|l| l.contains("office") && l.contains(&first.to_string())),
+            "{names}"
+        );
+        // ③ 같은 것을 다시 더하면 바뀐 것이 없다고 말한다(이름은 그대로 그 기기의 것).
+        assert_eq!(
+            add_device_with(bin, &home, &ask(PeerRef::Id(first))),
+            Ok(format!(
+                "{} was already allowed (nothing changed), named office",
+                short(&first)
+            ))
+        );
+        // ④ 다른 기기에 같은 이름을 주면 이름이 옮겨 가고, 어느 기기에 있었는지 알린다.
+        assert_eq!(
+            add_device_with(bin, &home, &ask(PeerRef::Id(second))),
+            Ok(format!(
+                "allowed rdp,ssh for {}, named office (the name was on {})",
+                short(&second),
+                short(&first)
+            ))
+        );
+        // 이름 줄은 이제 둘째 기기를 가리킨다(첫 기기는 이름 없는 아는 기기로만 남는다).
+        let names = said("aliases");
+        let named: Vec<&str> = names.lines().filter(|l| l.contains("office")).collect();
+        assert_eq!(named.len(), 1, "{names}");
+        assert!(
+            named[0].contains(&second.to_string()) && !named[0].contains(&first.to_string()),
+            "{names}"
+        );
+        // ⑤ 이 PC가 모르는 이름을 기기로 주면 되지 않고, 허용 목록은 그대로다.
+        let before = said("allowed");
+        let why = add_device_with(bin, &home, &ask(PeerRef::Word("nobody".to_owned())))
+            .expect_err("an unknown name");
+        assert!(
+            why.starts_with("not added: ") && why.contains("nobody"),
+            "{why}"
+        );
+        assert_eq!(said("allowed"), before);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// 실제 `nexa-link`로 릴레이를 읽고 고른다(격리 폴더 · 망을 쓰지 않는다 — 설정 파일만 고친다).
     #[test]
     #[ignore = "needs NLINK_BIN (scripts/gate.sh runs it)"]

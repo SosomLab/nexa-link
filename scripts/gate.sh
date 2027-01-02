@@ -55,10 +55,11 @@ ui_check() {
     out="$(NLINK_BIN="${bin}" cargo test --quiet --test dump -- --ignored 2>&1)"; rc=$?
     printf '%s\n' "${out}"
     [ "${rc}" -eq 0 ] && printf '%s\n' "${out}" | grep -q 'test result: ok. 1 passed' || exit 1
-    # 설정 창의 릴레이 고르기가 실제 `nexa-link config`를 거쳐 읽고 쓰는가(설정 파일만 고친다).
+    # 실제 `nexa-link`를 거치는 창의 두 길: 릴레이 고르기(`config`) · 기기 더하기(`allow` → `alias`). 격리 폴더의
+    # 파일만 고친다.
     out="$(NLINK_BIN="${bin}" cargo test --quiet --bin nexa-link-ui -- --ignored 2>&1)"; rc=$?
     printf '%s\n' "${out}"
-    [ "${rc}" -eq 0 ] && printf '%s\n' "${out}" | grep -q 'test result: ok. 1 passed'
+    [ "${rc}" -eq 0 ] && printf '%s\n' "${out}" | grep -q 'test result: ok. 2 passed'
   )
 }
 # 이 OS의 설치본을 만든다(도구가 없으면 SKIP). 설치는 하지 않는다 — 실제 설치 검증은 CI 러너의 몫.
