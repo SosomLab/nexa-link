@@ -843,8 +843,10 @@ async fn joining_a_relay_is_quick_when_the_discovery_port_matches_or_is_off() {
 /// 실제 실행 파일을 띄워 표준 출력과 표준 오류를 줄 단위로 한데 모은다(`two_real_programs_…` 시험용).
 struct Program {
     child: std::process::Child,
-    lines: std::sync::mpsc::Receiver<String>,
+    lines: std::sync::mpsc::Receiver<(Instant, String)>,
     seen: Vec<String>,
+    /// `seen`의 줄마다 그 줄을 받은 때(읽는 스레드가 찍는다 — 기다리지 않는 동안 나온 줄도 제때).
+    at: Vec<Instant>,
 }
 
 impl Program {
@@ -860,10 +862,11 @@ impl Program {
             .spawn()
             .expect("spawn nexa-link");
         let (tx, lines) = std::sync::mpsc::channel();
-        let pump = |from: Box<dyn std::io::Read + Send>, tx: std::sync::mpsc::Sender<String>| {
+        let pump = |from: Box<dyn std::io::Read + Send>,
+                    tx: std::sync::mpsc::Sender<(Instant, String)>| {
             std::thread::spawn(move || {
                 for line in std::io::BufReader::new(from).lines().map_while(Result::ok) {
-                    if tx.send(line).is_err() {
+                    if tx.send((Instant::now(), line)).is_err() {
                         break;
                     }
                 }
@@ -875,6 +878,7 @@ impl Program {
             child,
             lines,
             seen: Vec::new(),
+            at: Vec::new(),
         }
     }
 
@@ -883,11 +887,12 @@ impl Program {
         let until = Instant::now() + limit;
         loop {
             let left = until.saturating_duration_since(Instant::now());
-            let Ok(line) = self.lines.recv_timeout(left) else {
+            let Ok((at, line)) = self.lines.recv_timeout(left) else {
                 panic!("no line with '{needle}'; saw {:?}", self.seen);
             };
             let hit = line.contains(needle);
             self.seen.push(line);
+            self.at.push(at);
             if hit {
                 return;
             }
@@ -901,7 +906,8 @@ impl Drop for Program {
         let _ = self.child.wait();
         // 실패하면 이 프로그램이 낸 줄을 모두 보인다 — 기다리던 쪽이 아닌 상대의 출력에 까닭이 있을 때가 많다.
         if std::thread::panicking() {
-            self.seen.extend(self.lines.try_iter());
+            self.seen
+                .extend(self.lines.try_iter().map(|(_, line)| line));
             eprintln!("program output: {:#?}", self.seen);
         }
     }
@@ -1324,6 +1330,12 @@ fn redial_measure() {
             ],
         );
         c.wait_line("forward ", STEP);
+        // 묻는 쪽이 제 릴레이에 붙은 뒤에 끊는다(오래 떠 있던 프로그램의 모습) — 켜지 않으면 붙기 전에 끊길 때가 많다.
+        if std::env::var_os("NLINK_REDIAL_SETTLE").is_some()
+            && !c.seen.iter().any(|line| line.contains("relay ready"))
+        {
+            c.wait_line("relay ready", STEP);
+        }
         // 끊는다: 제공 측과 릴레이를 함께 내린다.
         drop(e);
         rt.block_on(server.shutdown()).unwrap();
@@ -1333,10 +1345,40 @@ fn redial_measure() {
         // 돌아온다: 같은 포트의 릴레이와 제공 측.
         let (again, same) = rt.block_on(plain_relay(port));
         assert_eq!(same, port);
+        let up = Instant::now();
         let _e = expose();
         let back = Instant::now();
         c.wait_line("reconnected", STEP);
         let took = back.elapsed();
+        if std::env::var_os("NLINK_REDIAL_TIMELINE").is_some() {
+            // 다시 이어진 직후의 줄(묻는 쪽 릴레이가 언제 붙었는지)도 시간표에 넣는다.
+            std::thread::sleep(Duration::from_millis(1500));
+            while let Ok((at, line)) = c.lines.try_recv() {
+                c.seen.push(line);
+                c.at.push(at);
+            }
+            // 회차별 시간표: 릴레이가 다시 뜬 때를 0으로 한 묻는 쪽의 줄.
+            let rel = |t: Instant| {
+                if t >= up {
+                    (t - up).as_secs_f64()
+                } else {
+                    -((up - t).as_secs_f64())
+                }
+            };
+            let mut text = format!(
+                "timeline {mode}-{run}: cut {:.1} · serving ready {:.1} · took {:.1}\n",
+                rel(cut),
+                rel(back),
+                took.as_secs_f64()
+            );
+            for (line, at) in c.seen.iter().zip(&c.at) {
+                if *at >= cut {
+                    let short: String = line.chars().take(110).collect();
+                    text.push_str(&format!("  {:+7.1}  {short}\n", rel(*at)));
+                }
+            }
+            print!("{text}");
+        }
         let tries = c
             .seen
             .iter()
@@ -1347,19 +1389,30 @@ fn redial_measure() {
         (took, tries)
     };
 
+    // 한꺼번에 돌리는 수(기본 = 전부) — 부하가 결과를 바꾸는지 볼 때 줄인다.
+    let batch = num("NLINK_REDIAL_BATCH", runs).max(1);
+    let modes = std::env::var("NLINK_REDIAL_MODES").unwrap_or_else(|_| "off,on".into());
     for mode in ["off", "on"] {
-        let mut results: Vec<(Duration, usize)> = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..runs)
-                .map(|run| {
-                    let one = &one;
-                    scope.spawn(move || one(mode, run))
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().expect("a run failed"))
-                .collect()
-        });
+        if !modes.split(',').any(|m| m == mode) {
+            continue;
+        }
+        let mut results: Vec<(Duration, usize)> = Vec::new();
+        let all: Vec<u64> = (0..runs).collect();
+        for group in all.chunks(batch as usize) {
+            results.extend(std::thread::scope(|scope| {
+                let handles: Vec<_> = group
+                    .iter()
+                    .map(|&run| {
+                        let one = &one;
+                        scope.spawn(move || one(mode, run))
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("a run failed"))
+                    .collect::<Vec<_>>()
+            }));
+        }
         results.sort();
         let secs: Vec<String> = results
             .iter()
