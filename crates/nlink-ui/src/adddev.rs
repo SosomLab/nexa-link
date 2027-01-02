@@ -75,8 +75,20 @@ pub(crate) fn alias_args(home: &Path, name: &str, peer: &PeerRef) -> Vec<OsStrin
 }
 
 /// 허용도 되고 이름도 붙었을 때 알릴 글(순수).
-pub(crate) fn named_remark(added: &str, name: &str) -> String {
-    tf(Msg::AddNamed, &[&added, &name])
+///
+/// `stdout` = `nexa-link alias`가 낸 글. 그 이름이 다른 기기에 붙어 있었으면 명령줄은 `<이름> = <ID> (was <옛 ID>)`를
+/// 낸다 — 그때는 이름이 어느 기기에서 옮겨 왔는지(앞 8글자)를 덧붙인다(묻지 않고 옮기므로 알려는 준다).
+pub(crate) fn named_remark(added: &str, name: &str, stdout: &str) -> String {
+    let moved_from = stdout.lines().find_map(|line| {
+        let old = line.trim().strip_suffix(')')?.rsplit_once(" (was ")?.1;
+        // 기기 ID로 읽히는 것만 믿는다(다른 글을 화면에 옮기지 않는다).
+        old.parse::<nlink_core::id::PeerId>().ok()?;
+        Some(crate::model::short_id(old).to_owned())
+    });
+    match moved_from {
+        Some(old) => tf(Msg::AddNamedMoved, &[&added, &name, &old]),
+        None => tf(Msg::AddNamed, &[&added, &name]),
+    }
 }
 
 /// 허용은 됐는데 이름을 붙이지 못했을 때 알릴 글(순수) — 기기는 더해졌다는 것과 이름이 안 된 까닭을 함께.
@@ -209,6 +221,11 @@ impl AddRow {
             .filter(|(_, c)| c.is_checked())
             .map(|(s, _)| *s)
             .collect()
+    }
+
+    /// 이름 칸에 자리가 있는가(줄이 좁으면 없다 — `field_widths`).
+    fn name_shown(&self) -> bool {
+        self.name.bounds().w > 0
     }
 
     fn ready(&self) -> bool {
@@ -354,7 +371,12 @@ impl AddRow {
             return;
         }
         // 둘 다 프로그램을 돌리기 전에 읽는다 — 이름이 틀리면 허용도 하지 않는다(반만 되는 일이 없게).
-        let name = read_name(&self.name.text());
+        // 줄이 좁아 이름 칸이 빠져 있으면(자리가 없다) 보이지 않는 글은 쓰지 않는다 — 글은 남는다.
+        let name = if self.name_shown() {
+            read_name(&self.name.text())
+        } else {
+            Ok(None)
+        };
         self.asked = Some(read_peer(&self.id.text()).and_then(|peer| {
             Ok(Ask {
                 peer,
@@ -376,7 +398,10 @@ impl AddRow {
         self.busy = false;
         if ok {
             self.id.set_text("");
-            self.name.set_text("");
+            // 쓰이지 않은 이름(칸이 빠져 있었다)은 그대로 둔다.
+            if self.name_shown() {
+                self.name.set_text("");
+            }
         }
     }
 
@@ -561,9 +586,32 @@ mod tests {
     #[test]
     fn the_remarks_tell_a_name_that_was_set_from_one_that_was_not() {
         assert_eq!(
-            named_remark("allowed rdp for nlabcdef", "office"),
+            named_remark("allowed rdp for nlabcdef", "office", "office = nlxyz\n"),
             "allowed rdp for nlabcdef, named office"
         );
+        // 이름이 다른 기기에서 옮겨 왔으면 그 기기(앞 8글자)를 덧붙인다 — 명령줄이 낸 줄에서 읽는다.
+        let (new, old) = (whole(), PeerId::from_bytes([3; 32]).to_string());
+        assert_eq!(
+            named_remark(
+                "allowed rdp for x",
+                "office",
+                &format!("office = {new} (was {old})\n")
+            ),
+            format!(
+                "allowed rdp for x, named office (the name was on {})",
+                &old[..8]
+            )
+        );
+        // 기기 ID로 읽히지 않는 글은 옮기지 않는다.
+        assert_eq!(
+            named_remark(
+                "allowed rdp for x",
+                "office",
+                "office = a (was something else)\n"
+            ),
+            "allowed rdp for x, named office"
+        );
+        assert_eq!(named_remark("a", "office", ""), "a, named office");
         let partly = unnamed_remark("allowed rdp for nlabcdef", "office", "names: locked");
         assert_eq!(
             partly,
@@ -640,6 +688,30 @@ mod tests {
         click(&mut row, id);
         row.on_key(&tab);
         assert!(row.id.is_focused());
+    }
+
+    /// 줄이 좁아 이름 칸이 빠져 있으면 거기 남은 글은 쓰지 않는다 — 글은 남는다(넓어지면 다시 보인다).
+    #[test]
+    fn a_name_left_in_a_field_that_is_not_shown_is_not_used() {
+        let mut row = placed();
+        type_in(&mut row, &whole());
+        row.name.set_text("office");
+        let mut inv = Invalidations::default();
+        row.name.set_bounds(Rect::default(), &mut inv);
+        let add = row.button_rect();
+        click(&mut row, add);
+        let ask = row.take_ask().expect("asked").expect("fine");
+        assert_eq!(ask.name, None);
+        row.done(true);
+        assert_eq!(
+            (row.text(), row.name.text()),
+            (String::new(), "office".to_owned())
+        );
+        // 틀린 글이 남아 있어도 더하기를 막지 않는다.
+        row.name.set_text("-");
+        type_in(&mut row, &whole());
+        click(&mut row, add);
+        assert!(matches!(row.take_ask(), Some(Ok(Ask { name: None, .. }))));
     }
 
     fn click(row: &mut AddRow, at: Rect) -> bool {

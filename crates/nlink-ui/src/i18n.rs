@@ -96,6 +96,7 @@ catalog! {
     AddNamePlaceholder => "Name", "이름";
     AddBadName => "not added - the name: {}", "추가하지 않았습니다 - 이름: {}";
     AddNamed => "{}, named {}", "{}, 이름 {}";
+    AddNamedMoved => "{}, named {} (the name was on {})", "{}, 이름 {} (이 이름은 {}에 붙어 있었습니다)";
     AddNotNamed => "{}, but the name {} was not set: {}", "{} - 그러나 이름 {}은(는) 붙이지 못했습니다: {}";
     AddPlaceholder => "Device ID or name", "기기 ID나 이름";
     AddNeedsDevice => "type a device ID or a name first", "먼저 기기 ID나 이름을 적으세요";

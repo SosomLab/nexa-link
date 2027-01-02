@@ -520,11 +520,15 @@ fn add_device_with(program: &Path, home: &Path, ask: &adddev::Ask) -> Result<Str
     // 기기는 더해졌다는 것과 그 까닭을 함께 알린다.
     let named = platform::background_command(program)
         .args(adddev::alias_args(home, name, &ask.peer))
-        .stdout(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .output();
     match named {
-        Ok(out) if out.status.success() => Ok(adddev::named_remark(&added, name)),
+        Ok(out) if out.status.success() => Ok(adddev::named_remark(
+            &added,
+            name,
+            &String::from_utf8_lossy(&out.stdout),
+        )),
         Ok(out) => Err(adddev::unnamed_remark(
             &added,
             name,
