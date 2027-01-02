@@ -622,6 +622,38 @@ fn doctor_reports_this_side_of_the_network() {
     );
 }
 
+/// `doctor` — `net.bind`의 포트를 다른 프로그램(떠 있는 `expose`)이 쓰고 있어도 같은 주소의 다른 포트로
+/// 점검한다(T-80 — 전에는 "Failed to bind sockets"로 끝났다). 그렇게 했다는 것을 알린다.
+#[test]
+fn doctor_checks_from_another_port_when_the_bind_port_is_taken() {
+    let home = TempHome::new("docb");
+    let held = std::net::UdpSocket::bind("127.0.0.1:0").expect("hold a port");
+    let taken = held.local_addr().expect("addr").to_string();
+    let out = Command::new(BIN)
+        .args(["doctor", "--home", home.path(), "--bind", &taken])
+        .env_remove("NLINK_HOME")
+        .output()
+        .expect("run");
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    );
+    // 점검까지 갔다: loopback뿐이라는 까닭으로 1 — 묶지 못했다는 까닭으로 끝나지 않는다.
+    assert_eq!(out.status.code(), Some(1), "{stdout}{stderr}");
+    assert!(
+        stdout.starts_with("note: could not bind the net.bind address")
+            && stdout.contains("\nid ")
+            && stdout.contains("\nlisten 127.0.0.1:"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains(&format!("listen {taken}\n")), "{stdout}");
+    assert!(
+        stderr.contains("cause: this device has no network address besides loopback"),
+        "{stderr}"
+    );
+    drop(held);
+}
+
 fn run_config(home: &TempHome, extra: &[&str]) -> std::process::Output {
     let mut args = vec!["config", "--home", home.path()];
     args.extend_from_slice(extra);

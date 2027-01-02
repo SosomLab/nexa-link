@@ -384,13 +384,31 @@ fn spawn_reclaim(secs: u64) {
 }
 
 async fn endpoint(home_dir: &Path, settings: &Settings) -> Result<IrohTransport, String> {
+    endpoint_at(home_dir, settings, settings.bind.clone()).await
+}
+
+/// `net.bind`에 포트를 못 박아 둔 채 그 포트를 이미 쓰는 프로그램(떠 있는 `expose`)이 있을 때 `doctor`가 대신
+/// 묶을 주소(순수) — 같은 IP에 아무 포트. 포트를 정한 주소가 하나도 없으면 다시 해 볼 것이 없다(`None`).
+fn any_port_binds(bind: &[std::net::SocketAddr]) -> Option<Vec<std::net::SocketAddr>> {
+    bind.iter().any(|addr| addr.port() != 0).then(|| {
+        bind.iter()
+            .map(|addr| std::net::SocketAddr::new(addr.ip(), 0))
+            .collect()
+    })
+}
+
+async fn endpoint_at(
+    home_dir: &Path,
+    settings: &Settings,
+    bind_addrs: Vec<std::net::SocketAddr>,
+) -> Result<IrohTransport, String> {
     spawn_reclaim(settings.mem_reclaim_idle_secs);
     let secret = identity(home_dir)?;
     let opts = BindOptions {
         relay_urls: settings.relay.clone(),
         relay_token: settings.relay_token.get().map(str::to_owned),
         relay_quic_port: Some(settings.relay_quic_port),
-        bind_addrs: settings.bind.clone(),
+        bind_addrs,
         dial_back_bind: settings.dial_back_bind.clone(),
         external_addrs: settings.external_addr.clone(),
         datagram_send_buffer: Some(settings.udp_send_buffer_bytes),
@@ -503,7 +521,23 @@ pub(crate) fn doctor(home_dir: &Path, common: &Common) -> Result<(), String> {
         if let Some(line) = shared_seat_notice(home_dir, &settings, true) {
             println!("{line}");
         }
-        let transport = endpoint(home_dir, &settings).await?;
+        // `net.bind`의 포트를 떠 있는 `expose`가 쓰고 있으면 같은 IP의 다른 포트로 본다(T-80) — 점검은 그
+        // 포트가 아니어도 할 수 있다. 다른 포트로도 묶이지 않으면 처음의 까닭을 그대로 알린다.
+        let transport = match endpoint(home_dir, &settings).await {
+            Ok(transport) => transport,
+            Err(why) => {
+                let Some(bind) = any_port_binds(&settings.bind) else {
+                    return Err(why);
+                };
+                let Ok(transport) = endpoint_at(home_dir, &settings, bind).await else {
+                    return Err(why);
+                };
+                println!(
+                    "note: could not bind the net.bind address ({why}) - a running agent may be using its port; checking from another port on the same address"
+                );
+                transport
+            }
+        };
         println!("id {}", transport.local_id());
         print_addrs(&transport, &settings);
         // 릴레이는 결과가 날 때까지만 기다린다(붙었다 · 거절 · 실패 — 길어도 RELAY_WAIT).
@@ -1838,6 +1872,19 @@ pub(crate) fn proxy(
 mod tests {
     use super::{control, Service};
     use super::{in_parts, routable};
+
+    /// `doctor`가 대신 묶을 주소 — 포트를 정한 주소가 있을 때만, 모든 주소를 같은 IP의 아무 포트로(T-80).
+    #[test]
+    fn doctor_falls_back_to_any_port_only_when_a_port_was_fixed() {
+        use super::any_port_binds;
+        let at = |s: &str| s.parse::<std::net::SocketAddr>().expect("addr");
+        assert_eq!(any_port_binds(&[]), None);
+        assert_eq!(any_port_binds(&[at("192.0.2.1:0"), at("[::]:0")]), None);
+        assert_eq!(
+            any_port_binds(&[at("192.0.2.1:4433"), at("[::]:0")]),
+            Some(vec![at("192.0.2.1:0"), at("[::]:0")])
+        );
+    }
 
     /// MC/DC — 조건 A(Windows인가) · B(시스템 서비스가 아닌가). 둘 다 참일 때만 뒤로 보낸다.
     #[test]
