@@ -447,9 +447,9 @@ async fn a_second_program_with_the_same_identity_displaces_the_first_at_the_rela
 
 /// 닫았다가 **같은 포트로 다시 띄울** 릴레이의 포트 — OS가 임시로 내주는 범위(Linux 32768~ · macOS/Windows
 /// 49152~) **밖에서** 고른다. 0으로 받은 포트는 닫는 순간 같은 범위에서 포트를 받는 다른 시험의 릴레이가 가져갈
-/// 수 있다 — 그러면 끝점이 그 릴레이에 곧바로 붙어 "릴레이가 사라짐"이 보이지 않는다(T-95: full 게이트에서 한 번 ·
-/// 한꺼번에 900개를 띄우면 18번 — 걸린 때의 상태가 모두 같은 주소에 Connected였다). 제품의 멈춤이 아니라 시험의
-/// 포트 고르기였다.
+/// 수 있다 — 그러면 끝점이 그 릴레이에 곧바로 붙어 "릴레이가 사라짐"이 보이지 않는다(한꺼번에 900개를 띄우면
+/// 18번 그랬다). T-95의 까닭 전부는 아니었다 — 함께 도는 시험이 없어도 걸렸고, 그것은 닫기 전에 릴레이가
+/// 연결을 등록하기를 기다리지 않은 탓이다(그 시험의 주석). 이 고르기는 해롭지 않아 둔다.
 ///
 /// 시도 번호는 프로세스에 하나뿐인 셈에서 받는다 — 한 프로세스가 여러 스레드로 함께 부르면(측정 시험) 씨앗이
 /// pid뿐일 때 모두 같은 순서로 훑어 같은 포트를 받는다(bind로 확인한 뒤 곧바로 놓으므로). 7919는 10000과
@@ -552,6 +552,17 @@ async fn the_net_watch_reports_a_relay_that_went_away_and_came_back() {
         "bound to loopback only: {up:?}"
     );
 
+    // 끝점이 붙었다고 본 것과 릴레이가 그 연결을 **목록에 올린 것** 사이에 틈이 있다(iroh-relay 1.7.0: 됐다고
+    // 답한 뒤에 등록하고, 닫을 때는 그 순간 목록에 있는 연결만 끊는다 · 연결은 따로 띄운 작업에서 돌아 닫기가
+    // 거두지도 못한다). 그 틈에 닫으면 닫힌 서버에 연결이 살아남아 "사라짐"이 영영 보이지 않는다(T-95).
+    // 등록 바로 곁에서 오르는 accepts를 기다린 뒤 조금 더 쉬고 닫는다.
+    stage("the relay registers the client", async {
+        while server.metrics().server.accepts.get() < 1 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    })
+    .await;
     stage("shut the relay down", server.shutdown())
         .await
         .unwrap();
