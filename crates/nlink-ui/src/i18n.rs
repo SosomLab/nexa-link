@@ -92,7 +92,11 @@ catalog! {
     Links => "Outgoing connections ({})", "나가는 연결 ({})";
     ConnectTo => "Connect to a device", "기기에 연결";
     Add => "Add", "추가";
-    AddLine => "add a device: ID or name, then rdp / vnc / ssh (nexa-link allow)", "기기 추가: ID나 이름, 그리고 rdp / vnc / ssh (nexa-link allow)";
+    AddLine => "add a device: ID or name, a name to give it (optional), then rdp / vnc / ssh (nexa-link allow, alias)", "기기 추가: ID나 이름, 붙일 이름(선택), 그리고 rdp / vnc / ssh (nexa-link allow, alias)";
+    AddNamePlaceholder => "Name", "이름";
+    AddBadName => "not added - the name: {}", "추가하지 않았습니다 - 이름: {}";
+    AddNamed => "{}, named {}", "{}, 이름 {}";
+    AddNotNamed => "{}, but the name {} was not set: {}", "{} - 그러나 이름 {}은(는) 붙이지 못했습니다: {}";
     AddPlaceholder => "Device ID or name", "기기 ID나 이름";
     AddNeedsDevice => "type a device ID or a name first", "먼저 기기 ID나 이름을 적으세요";
     AddNotADevice => "that is not a device ID or a name", "기기 ID나 이름이 아닙니다";

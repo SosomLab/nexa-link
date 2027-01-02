@@ -501,21 +501,45 @@ fn add_device_with(program: &Path, home: &Path, ask: &adddev::Ask) -> Result<Str
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .output()
-        .map_err(|e| tf(Msg::CouldNotRun, &[&program.display(), &e]))?;
-    if out.status.success() {
-        return Ok(adddev::added_remark(
-            &String::from_utf8_lossy(&out.stdout),
-            ask,
-        ));
+        .map_err(|e| {
+            tf(
+                Msg::AddFailed,
+                &[&tf(Msg::CouldNotRun, &[&program.display(), &e])],
+            )
+        })?;
+    if !out.status.success() {
+        let why = last_line(&String::from_utf8_lossy(&out.stderr))
+            .unwrap_or_else(|| out.status.to_string());
+        return Err(tf(Msg::AddFailed, &[&why]));
     }
-    Err(last_line(&String::from_utf8_lossy(&out.stderr)).unwrap_or_else(|| out.status.to_string()))
+    let added = adddev::added_remark(&String::from_utf8_lossy(&out.stdout), ask);
+    let Some(name) = &ask.name else {
+        return Ok(added);
+    };
+    // 허용이 된 뒤에 이름을 붙인다(`nexa-link alias` — 창은 이름 파일을 만지지 않는다). 이름만 안 됐으면
+    // 기기는 더해졌다는 것과 그 까닭을 함께 알린다.
+    let named = platform::background_command(program)
+        .args(adddev::alias_args(home, name, &ask.peer))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output();
+    match named {
+        Ok(out) if out.status.success() => Ok(adddev::named_remark(&added, name)),
+        Ok(out) => Err(adddev::unnamed_remark(
+            &added,
+            name,
+            &last_line(&String::from_utf8_lossy(&out.stderr))
+                .unwrap_or_else(|| out.status.to_string()),
+        )),
+        Err(e) => Err(adddev::unnamed_remark(&added, name, &e.to_string())),
+    }
 }
 
 /// 허용 목록에 기기를 더한다 — 명령줄 `nexa-link allow <기기> <서비스들>`과 같은 일이다(DR-18 · 창은 허용 목록
 /// 파일을 만지지 않는다). 이름과 ID 앞부분은 그 명령이 전체 ID로 푼다(DR-35). 에이전트가 떠 있으면 그 명령이
 /// 제어 통로로 알려 곧바로 반영되고, 꺼져 있으면 파일에 적힌다.
 pub(crate) fn add_device(home: &Path, ask: &adddev::Ask) -> Result<String, String> {
-    add_device_with(&agent_program(), home, ask).map_err(|why| tf(Msg::AddFailed, &[&why]))
+    add_device_with(&agent_program(), home, ask)
 }
 
 fn set_relay_with(program: &Path, home: &Path, pick: &RelayPick) -> Result<(), String> {
@@ -964,6 +988,7 @@ mod tests {
         let ask = adddev::Ask {
             peer: nlink_core::alias::PeerRef::Word("office".into()),
             services: vec![nlink_core::service::Service::Rdp],
+            name: Some("office".into()),
         };
         let missing = Path::new("/nonexistent/nlink-no-such-program");
         let why = add_device_with(missing, Path::new("/nonexistent/nlink-home"), &ask)
@@ -976,7 +1001,10 @@ mod tests {
         ] {
             let code = src.split("#[cfg(test)]").next().unwrap_or_default();
             assert!(
-                !code.contains("save_acl") && !code.contains("allowed.conf"),
+                !code.contains("save_acl")
+                    && !code.contains("allowed.conf")
+                    && !code.contains("save_aliases")
+                    && !code.contains("aliases.conf"),
                 "{name}"
             );
         }

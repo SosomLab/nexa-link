@@ -858,7 +858,7 @@ mod tests {
                 rules: Ok(rules),
             },
         };
-        let add = "add a device: ID or name, then rdp / vnc / ssh (nexa-link allow)  [Add]";
+        let add = "add a device: ID or name, a name to give it (optional), then rdp / vnc / ssh (nexa-link allow, alias)  [Add]";
         let empty = with(String::new());
         assert!(
             empty.dump_at(0).contains(&format!(

@@ -1115,6 +1115,7 @@ mod tests {
         let said = |dc: &Recorder, what: &str| dc.texts.iter().any(|(t, _, _)| t == what);
         assert!(!said(&dc, "add a device (dump only)"));
         for word in [
+            "Name",
             "rdp",
             "vnc",
             "ssh",
