@@ -81,6 +81,8 @@ jobs:
           PKG="$(sed -n 's/^★ PACKAGE OK //p' package.log)"
           test -n "$PKG"
           NLINK_CI_SYSTEM=1 NLINK_PKG="$PKG" bash scripts/system-service-windows.sh
+          # 내보낼 실행 파일의 아이콘 · 버전 정보(ci.yml과 같다 · 판정하지 않는다 — 없으면 경고 줄).
+          bash scripts/ci/win-version.sh target/release/nexa-link.exe
           bash packaging/portable/build-portable.sh
       - uses: actions/upload-artifact@v4
         with:
