@@ -298,6 +298,9 @@ pub(crate) struct Row {
     pub(crate) action: Option<Action>,
     /// 이 줄이 줄여 보이는 기기 — 있으면 복사 버튼 둘(별칭 · 전체)이 붙는다.
     pub(crate) copy: Option<CopyOf>,
+    /// 허용 목록에 기기를 더하는 줄 — 창에서는 글 대신 기기 칸 · 서비스 상자 · Add 버튼이 놓인다
+    /// (`adddev.rs` · 명령줄 `nexa-link allow`와 같은 일).
+    pub(crate) add: bool,
 }
 
 /// 줄에 보이는 기기의 두 표기. 다른 기기의 줄이면 둘 다 이 PC의 명령줄 `<peer>` 자리에 그대로 넣을 수 있다(DR-35).
@@ -327,6 +330,7 @@ impl Row {
             text: text.into(),
             action: None,
             copy: None,
+            add: false,
         }
     }
 }
@@ -367,6 +371,7 @@ fn rule_row(line: &str, now: u64, shown: &Aliases) -> Row {
         text,
         copy: Some(CopyOf::of(shown, &peer)),
         action: Some(Action::Revoke { peer, services }),
+        add: false,
     }
 }
 
@@ -415,7 +420,7 @@ impl Model {
 
     /// `now`(유닉스 초) 기준의 줄 목록 — 기한의 남은 시간이 여기에 달렸다.
     pub(crate) fn rows_at(&self, now: u64) -> Vec<Row> {
-        let (lines, actions, copies) = self.build(now);
+        let (lines, actions, copies, add_at) = self.build(now);
         let mut copies = copies.into_iter().peekable();
         let total = lines.len();
         // 동작은 줄 번호가 커지는 차례로 쌓인다 — 줄마다 처음부터 찾지 않는다.
@@ -430,6 +435,7 @@ impl Model {
                     .next_if(|(at, _)| *at == i)
                     .map(|(_, action)| action),
                 copy: copies.next_if(|(at, _)| *at == i).map(|(_, id)| id),
+                add: add_at == Some(i),
             })
             .take(MAX_ROWS)
             .collect();
@@ -443,7 +449,8 @@ impl Model {
     }
 
     /// 줄 목록과, 동작이 붙는 줄(줄 번호 · 동작).
-    fn build(&self, now: u64) -> (Vec<(Tone, String)>, Marks, Copies) {
+    fn build(&self, now: u64) -> (Vec<(Tone, String)>, Marks, Copies, Option<usize>) {
+        let mut add_at = None;
         let mut actions = Vec::new();
         let mut copies = Copies::new();
         let mut out = vec![
@@ -609,6 +616,9 @@ impl Model {
                             }
                             out.push((row.tone, row.text));
                         }
+                        // 기기를 더하는 줄 — 목록이 비어 있어도 있다(명령줄 `nexa-link allow`와 같은 일).
+                        add_at = Some(out.len());
+                        out.push((Tone::Dim, t(Msg::AddLine).to_owned()));
                         // 연결할 수 있는 곳 — 허용 목록의 기기들(내 기기끼리는 서로 허용해 둔다). 이미 맡긴
                         // 것은 위 "나가는 연결"에 있으므로 뺀다. 목록에 없는 기기 · 다른 서비스는 명령줄
                         // `nexa-link link`로 건다.
@@ -648,7 +658,7 @@ impl Model {
                 }
             }
         }
-        (out, actions, copies)
+        (out, actions, copies, add_at)
     }
 
     /// 글 덤프 — 줄마다 성격 글자 하나 + 내용(시험과 `--dump`가 본다). 버튼이 붙는 줄은 끝에
@@ -664,9 +674,15 @@ impl Model {
             .into_iter()
             .map(
                 |Row {
-                     tone, text, action, ..
+                     tone,
+                     text,
+                     action,
+                     add,
+                     ..
                  }| {
                     let text = match action {
+                        // 더하는 줄의 버튼은 차례가 없다 — 적을 것이 있어야 하므로 `--press`로 누르지 않는다.
+                        None if add => format!("{text}  [{}]", t(Msg::Add)),
                         None => text,
                         Some(action) => {
                             nth += 1;
@@ -829,6 +845,58 @@ mod tests {
         );
     }
 
+    /// 허용 목록 구획에는 기기를 더하는 줄이 늘 있다 — 목록이 비어 있어도, 줄이 있어도 그 끝에 하나.
+    /// 덤프에는 `[Add]`로 보인다(차례가 없다 — `--press`로 누르는 버튼이 아니다).
+    #[test]
+    fn the_allow_list_ends_with_the_line_that_adds_a_device_even_when_it_is_empty() {
+        let peer = PeerId::from_bytes([5; 32]);
+        let with = |rules: String| Model {
+            names: Default::default(),
+            home: PathBuf::from("/x"),
+            agent: Agent::Running {
+                status: status(),
+                rules: Ok(rules),
+            },
+        };
+        let add = "add a device: ID or name, then rdp / vnc / ssh (nexa-link allow)  [Add]";
+        let empty = with(String::new());
+        assert!(
+            empty.dump_at(0).contains(&format!(
+                "# Allowed devices (0)\n. no device is allowed yet (nexa-link allow <id> <service>)\n. {add}\n"
+            )),
+            "{}",
+            empty.dump_at(0)
+        );
+        let one = with(format!("allow {peer} ssh\n"));
+        let dump = one.dump_at(0);
+        let list = dump.find("# Allowed devices (1)").expect("the list");
+        let line = dump.find(add).expect("the add line");
+        let offers = dump.find("# Connect to a device").expect("the offers");
+        assert!(list < line && line < offers, "{dump}");
+        // 줄 하나만 더하는 줄이고, 버튼(동작)은 붙지 않는다.
+        for model in [&empty, &one] {
+            let adds: Vec<Row> = model.rows_at(0).into_iter().filter(|r| r.add).collect();
+            assert_eq!(adds.len(), 1);
+            assert!(adds[0].action.is_none() && adds[0].copy.is_none());
+        }
+        // 허용 목록을 읽지 못했거나 에이전트가 없으면 그 줄도 없다(보일 목록이 없다).
+        let unread = Model {
+            names: Default::default(),
+            home: PathBuf::from("/x"),
+            agent: Agent::Running {
+                status: status(),
+                rules: Err("no".into()),
+            },
+        };
+        let off = Model {
+            names: Default::default(),
+            home: PathBuf::from("/x"),
+            agent: Agent::NotRunning("no".into()),
+        };
+        assert!(unread.rows_at(0).iter().all(|r| !r.add));
+        assert!(off.rows_at(0).iter().all(|r| !r.add));
+    }
+
     /// 이름을 붙인 기기는 이름과 ID 앞부분으로 보인다 — 보이는 글만 바뀌고, 버튼이 내는 요청은 전체 ID다.
     #[test]
     fn a_named_device_is_shown_by_its_name_and_acted_on_by_its_whole_id() {
@@ -876,7 +944,7 @@ mod tests {
         }));
         // 이름 붙인 기기의 전체 ID는 화면에 없지만, 줄에 붙은 동작은 그 전체 ID를 쥐고 있다.
         assert!(!dump.contains(&named.to_string()), "{dump}");
-        let (_, actions, _) = model.build(0);
+        let (_, actions, _, _) = model.build(0);
         assert!(actions
             .iter()
             .any(|(_, a)| matches!(a, Action::Unlink { peer, .. } if *peer == named)));

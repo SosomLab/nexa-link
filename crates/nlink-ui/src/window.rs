@@ -43,6 +43,8 @@ pub(crate) enum Msg {
     Model(u64, Model),
     /// 버튼이 시킨 일의 결과(버튼 글 · 결과).
     Done(&'static str, Result<String, String>),
+    /// 허용 목록에 기기를 더한 결과(알릴 글 · 안 된 까닭) — Add 버튼 옆의 알림으로 보인다.
+    Added(Result<String, String>),
     /// 트레이 아이콘에서 온 것(아이콘 누름 · 메뉴).
     Tray(nexa_tray::TrayEvent),
     /// 설정 화면이 시킨 일의 답과, 시킬 때의 차례.
@@ -502,6 +504,15 @@ impl ApplicationHandler<Msg> for App {
                 self.redraw_settings();
                 return;
             }
+            Msg::Added(result) => {
+                self.controls.added(&result);
+                // 안 된 까닭은 맨 위 줄에도 남긴다 — 알림은 몇 초 뒤 사라진다.
+                if let Err(why) = &result {
+                    self.notice = Some(Row::new(Tone::Bad, why.clone()));
+                    self.conf_noticed = false;
+                }
+                self.request_redraw();
+            }
             Msg::Done(label, result) => {
                 self.notice = Some(notice(label, result));
                 self.conf_noticed = false;
@@ -617,6 +628,15 @@ impl ApplicationHandler<Msg> for App {
                 }
                 self.request_redraw();
             }
+            WindowEvent::ModifiersChanged(mods) => self.mods = mods.state(),
+            // 기기 칸에 포커스가 있으면 키는 그리로 간다(Esc는 포커스만 놓는다 — 창을 닫지 않는다).
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } if event.state == ElementState::Pressed && self.controls.add().focused() => {
+                self.add_key(&event);
+            }
             // 누르고 있어 되풀이되는 키와, 창이 포커스를 얻을 때 OS가 지어내는 누름은 받지 않는다 — Esc를 누르고
             // 있으면 설정 화면을 닫고 이어서 창까지 닫는다(형제 저장소에서 겪은 것).
             WindowEvent::KeyboardInput {
@@ -676,7 +696,8 @@ impl ApplicationHandler<Msg> for App {
             }
             // 창을 떠나면 확인을 물린다(돌아와서 한 번 누른 것이 동작하지 않게).
             WindowEvent::Focused(false) => {
-                if self.controls.disarm() {
+                // 기기 칸의 포커스도 놓는다(보지 않는 창에서 커서가 깜박이느라 깨어나지 않게).
+                if self.controls.disarm() | self.controls.add().blur() {
                     self.request_redraw();
                 }
             }
@@ -956,6 +977,116 @@ impl App {
         if let Some(action) = fire {
             self.start(action);
         }
+        // 기기를 더하는 줄의 Add(또는 Enter) — 읽지 못한 글은 보내지 않고 그 자리에서 알린다.
+        match self.controls.add().take_ask() {
+            Some(Ok(ask)) => self.add_device(ask),
+            Some(Err(why)) => {
+                self.controls.added(&Err(why));
+                self.request_redraw();
+            }
+            None => {}
+        }
+    }
+
+    /// 허용 목록에 기기를 더한다 — 따로 도는 스레드에서 `nexa-link allow`를 돌리고(그동안 창이 멈추지 않게),
+    /// 결과와 그 뒤의 상태를 화면 스레드로 넘긴다.
+    fn add_device(&self, ask: crate::adddev::Ask) {
+        let (home, proxy) = (self.home.clone(), self.proxy.clone());
+        let epoch = Epoch::clone(&self.epoch);
+        std::thread::spawn(move || {
+            let result = crate::add_device(&home, &ask);
+            // 일이 끝났다 — 이보다 먼저 묻기 시작한 답은 이제 옛 모습이다.
+            let asked = epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            // 목록을 먼저 올리고 알린다(알림이 뜰 때 새 줄이 이미 보이게).
+            let _ = proxy.send_event(Msg::Model(asked, crate::load(&home)));
+            let _ = proxy.send_event(Msg::Added(result));
+        });
+    }
+
+    /// 기기 칸에 포커스가 있을 때의 키 — 글자 · 편집 키 · 붙여넣기 · Enter(= Add) · Esc(포커스를 놓는다).
+    fn add_key(&mut self, event: &winit::event::KeyEvent) {
+        let primary = if cfg!(target_os = "macos") {
+            self.mods.super_key()
+        } else {
+            self.mods.control_key()
+        };
+        let shift = self.mods.shift_key();
+        let now_ms = view::clock_ms(Instant::now());
+        let mut inv = Invalidations::default();
+        // 한글 자판에서는 ⌘V가 글자로 온다 — 물리 키로 읽는다(설정 창과 같다).
+        if primary {
+            let letter = shortcut_letter(&event.logical_key, event.physical_key);
+            let add = self.controls.add();
+            match letter {
+                Some('c') => {
+                    if let Some(text) = add.input().and_then(|t| t.copy_selection()) {
+                        let _ = nlink_plat::clipboard::set_text(&text);
+                    }
+                }
+                // 먼저 클립보드에 올리고, 올라갔을 때만 잘라 낸다.
+                Some('x') => {
+                    if let Some(target) = add.input() {
+                        if let Some(text) = target.copy_selection() {
+                            if nlink_plat::clipboard::set_text(&text).is_ok() {
+                                let _ = target.cut_selection(&mut inv);
+                            }
+                        }
+                    }
+                }
+                // 사용자가 붙여넣기를 눌렀을 때만 클립보드를 읽는다. 앞뒤 빈칸 · 줄바꿈은 뗀다.
+                Some('v') => {
+                    if let (Ok(text), Some(target)) =
+                        (nlink_plat::clipboard::get_text(), add.input())
+                    {
+                        target.paste(text.trim(), &mut inv);
+                    }
+                }
+                Some('a') => {
+                    add.on_key(&InputEvent::SelectAll);
+                }
+                Some('z') if shift => {
+                    add.on_key(&InputEvent::Redo);
+                }
+                Some('z') => {
+                    add.on_key(&InputEvent::Undo);
+                }
+                _ => return,
+            }
+            return self.request_redraw();
+        }
+        let ev = match &event.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                if !event.repeat {
+                    self.controls.add().blur();
+                    self.request_redraw();
+                }
+                return;
+            }
+            Key::Named(named) => match text_key(*named) {
+                Some(TextKey::Key(key)) => InputEvent::Key {
+                    key,
+                    shift,
+                    primary,
+                },
+                Some(TextKey::Char(c)) => InputEvent::Char { c, now_ms },
+                None => return,
+            },
+            Key::Character(text) if !self.mods.alt_key() || cfg!(target_os = "macos") => {
+                for c in text.chars() {
+                    self.controls.add().on_key(&InputEvent::Char { c, now_ms });
+                }
+                return self.request_redraw();
+            }
+            _ => return,
+        };
+        self.controls.add().on_key(&ev);
+        // Enter가 Add를 눌렀을 수 있다.
+        match self.controls.add().take_ask() {
+            Some(Ok(ask)) => self.add_device(ask),
+            Some(Err(why)) => self.controls.added(&Err(why)),
+            None => {}
+        }
+        self.request_redraw();
     }
 
     /// 설정 화면의 일꾼에게 일을 맡긴다(답은 `Msg::Pane`으로 온다).
@@ -1028,7 +1159,12 @@ impl App {
             nexa_sys::locale::ui_language().as_deref(),
         ));
         // 글이 바뀌었을 수 있다 — 버튼을 새 언어로 다시 만든다.
-        self.controls = view::Controls::with_confirm_ms(self.prefs.confirm_ms);
+        let mut old = std::mem::replace(
+            &mut self.controls,
+            view::Controls::with_confirm_ms(self.prefs.confirm_ms),
+        );
+        // 기기를 더하는 줄은 넘겨받는다(적던 글 · 고른 서비스 · 돌고 있는 일의 표시).
+        self.controls.keep_add(&mut old);
         self.controls.set_copy_timing(
             self.prefs.copy_ms,
             self.prefs.flash_hold_ms,

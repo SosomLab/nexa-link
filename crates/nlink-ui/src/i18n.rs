@@ -91,6 +91,15 @@ catalog! {
     RelayDisplaced => "displaced", "자리 내줌 · 같은 신원을 쓰는 다른 프로그램";
     Links => "Outgoing connections ({})", "나가는 연결 ({})";
     ConnectTo => "Connect to a device", "기기에 연결";
+    Add => "Add", "추가";
+    AddLine => "add a device: ID or name, then rdp / vnc / ssh (nexa-link allow)", "기기 추가: ID나 이름, 그리고 rdp / vnc / ssh (nexa-link allow)";
+    AddPlaceholder => "Device ID or name", "기기 ID나 이름";
+    AddNeedsDevice => "type a device ID or a name first", "먼저 기기 ID나 이름을 적으세요";
+    AddNotADevice => "that is not a device ID or a name", "기기 ID나 이름이 아닙니다";
+    AddBadDevice => "not added: {}", "추가하지 않았습니다: {}";
+    AddDone => "allowed {} for {}", "{} 허용: {}";
+    AddAlready => "{} was already allowed (nothing changed)", "{}은(는) 이미 허용돼 있습니다(바뀐 것 없음)";
+    AddFailed => "not added: {}", "추가하지 못했습니다: {}";
     // 시킨 일의 결과.
     LastAction => "Last action - {}: {}", "마지막 동작 - {}: {}";
     WhereStatus => "status", "상태";

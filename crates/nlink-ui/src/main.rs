@@ -12,6 +12,7 @@
 // Windows에서 까만 콘솔 창을 함께 띄우지 않는다(표준 출력을 다른 곳으로 돌리면 `--dump`는 그대로 찍힌다).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod adddev;
 mod alpha;
 mod i18n;
 mod model;
@@ -494,6 +495,29 @@ fn config_set_with(program: &Path, home: &Path, pair: &str) -> Result<(), String
     Err(last_line(&String::from_utf8_lossy(&out.stderr)).unwrap_or_else(|| out.status.to_string()))
 }
 
+fn add_device_with(program: &Path, home: &Path, ask: &adddev::Ask) -> Result<String, String> {
+    let out = platform::background_command(program)
+        .args(adddev::allow_args(home, ask))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .map_err(|e| tf(Msg::CouldNotRun, &[&program.display(), &e]))?;
+    if out.status.success() {
+        return Ok(adddev::added_remark(
+            &String::from_utf8_lossy(&out.stdout),
+            ask,
+        ));
+    }
+    Err(last_line(&String::from_utf8_lossy(&out.stderr)).unwrap_or_else(|| out.status.to_string()))
+}
+
+/// 허용 목록에 기기를 더한다 — 명령줄 `nexa-link allow <기기> <서비스들>`과 같은 일이다(DR-18 · 창은 허용 목록
+/// 파일을 만지지 않는다). 이름과 ID 앞부분은 그 명령이 전체 ID로 푼다(DR-35). 에이전트가 떠 있으면 그 명령이
+/// 제어 통로로 알려 곧바로 반영되고, 꺼져 있으면 파일에 적힌다.
+pub(crate) fn add_device(home: &Path, ask: &adddev::Ask) -> Result<String, String> {
+    add_device_with(&agent_program(), home, ask).map_err(|why| tf(Msg::AddFailed, &[&why]))
+}
+
 fn set_relay_with(program: &Path, home: &Path, pick: &RelayPick) -> Result<(), String> {
     relay_sets(pick)
         .iter()
@@ -931,6 +955,31 @@ mod tests {
             assert!(help.contains(key), "{key}");
         }
         assert!(help.contains("a number from 1000 to 30000 (default 3000)"));
+    }
+
+    /// 기기 더하기는 `nexa-link allow`를 돌린다 — 프로그램을 띄우지 못하면 그 까닭을 돌려준다(없는 경로로 본다 ·
+    /// 실제 프로그램 · 실제 설정 폴더는 건드리지 않는다).
+    #[test]
+    fn adding_a_device_reports_a_program_that_cannot_be_run() {
+        let ask = adddev::Ask {
+            peer: nlink_core::alias::PeerRef::Word("office".into()),
+            services: vec![nlink_core::service::Service::Rdp],
+        };
+        let missing = Path::new("/nonexistent/nlink-no-such-program");
+        let why = add_device_with(missing, Path::new("/nonexistent/nlink-home"), &ask)
+            .expect_err("nothing to run");
+        assert!(why.contains("nlink-no-such-program"), "{why}");
+        // 창의 소스에는 허용 목록 파일을 직접 쓰는 길이 없다(DR-18 — 명령줄을 거친다).
+        for (name, src) in [
+            ("adddev.rs", include_str!("adddev.rs")),
+            ("window.rs", include_str!("window.rs")),
+        ] {
+            let code = src.split("#[cfg(test)]").next().unwrap_or_default();
+            assert!(
+                !code.contains("save_acl") && !code.contains("allowed.conf"),
+                "{name}"
+            );
+        }
     }
 
     /// 창은 자식 프로세스를 직접 띄우지 않는다 — `nlink_plat::platform::background_command`로만

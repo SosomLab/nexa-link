@@ -74,6 +74,8 @@ pub(crate) struct Controls {
     flash_ms: Option<(u64, u64)>,
     /// 알림의 배경 상자 모양(`ui.flash_shape`).
     flash_shape: crate::prefs::FlashShape,
+    /// 허용 목록에 기기를 더하는 줄의 컨트롤(기기 칸 · 서비스 상자 · Add) — 그 줄이 그려질 때만 자리가 있다.
+    add: crate::adddev::AddRow,
 }
 
 /// 한 줄의 복사 버튼 둘 — `[0]` = 약어 · `[1]` = 전체.
@@ -114,6 +116,7 @@ impl Default for Controls {
             flash_at: Rect::default(),
             flash_ms: None,
             flash_shape: crate::prefs::FlashShape::default(),
+            add: crate::adddev::AddRow::default(),
         }
     }
 }
@@ -123,6 +126,33 @@ impl Controls {
     /// 창이 그것을 옮기려고 계속 깨어난다.
     pub(crate) fn hush(&mut self) {
         self.flash.clear();
+        // 숨은 창에서 커서가 깜박이느라 깨어나지 않게.
+        self.add.blur();
+    }
+
+    /// 기기를 더하는 줄.
+    pub(crate) fn add(&mut self) -> &mut crate::adddev::AddRow {
+        &mut self.add
+    }
+
+    /// 컨트롤을 새로 만들 때(설정이 바뀌었다) 더하는 줄은 넘겨받는다 — 적던 글과 고른 서비스를 잃지 않게.
+    pub(crate) fn keep_add(&mut self, old: &mut Self) {
+        std::mem::swap(&mut self.add, &mut old.add);
+    }
+
+    /// 더하기가 끝났다 — Add 버튼 옆에 알림을 띄우고, 됐으면 칸을 비운다. 보내기 전에 거절한 것도 여기로 온다.
+    pub(crate) fn added(&mut self, result: &Result<String, String>) {
+        self.add.done(result.is_ok());
+        self.flash_at = self.add.button_rect();
+        let (hold, fade) = self.flash_ms.unwrap_or((
+            crate::prefs::FLASH_HOLD_MS_DEFAULT,
+            crate::prefs::FLASH_MS_DEFAULT,
+        ));
+        let (text, tone) = match result {
+            Ok(what) => (what, FlashTone::Ok),
+            Err(why) => (why, FlashTone::Warn),
+        };
+        self.flash.show(text.clone(), tone, hold, fade);
     }
 
     /// 줄 목록의 동작에 버튼을 맞춘다(동작과 줄 번호가 그대로면 아무것도 하지 않는다).
@@ -307,6 +337,7 @@ impl Controls {
     /// 확인을 기다리는 버튼이 있는가 — 있으면 창이 게이지를 움직이려고 자주 깨어난다.
     pub(crate) fn waiting(&self) -> bool {
         self.armed.is_some()
+            || self.add.moving()
             || self.slots.iter().any(|s| s.button.is_animating())
             || self.copy_moving(Instant::now())
     }
@@ -319,6 +350,7 @@ impl Controls {
         let _ = self.flash.strength_at(now);
         // 복사 버튼의 체크 · 알림이 보이는 동안은 다시 그린다(되돌아오는 때 · 사라지는 것을 놓치지 않게).
         let mut faded = self.copy_moving(now);
+        faded |= self.add.tick(at);
         for slot in &mut self.slots {
             faded |= slot.button.tick(at);
         }
@@ -394,6 +426,8 @@ impl Controls {
             }
             _ => {}
         }
+        // 기기를 더하는 줄(칸의 포커스 · 서비스 상자 · Add) — 누른 결과는 창이 `add().take_ask()`로 가져간다.
+        redraw |= self.add.on_event(ev);
         let mut inv = Invalidations::default();
         let mut clicked = None;
         for slot in &mut self.slots {
@@ -562,7 +596,9 @@ pub(crate) fn paint(
     for b in controls.copies.iter_mut().flat_map(|s| &mut s.buttons) {
         b.set_rect(Rect::default());
     }
+    controls.add.hide();
     let Controls {
+        add,
         slots,
         armed,
         gauge,
@@ -587,6 +623,8 @@ pub(crate) fn paint(
         let gap = if *tone == Tone::Head { px(8.0) } else { 0 };
         // 구역의 밑줄과 그 아래 첫 줄 사이 — 줄과 줄 사이만큼 띄운다(밑줄에 첫 줄이 붙어 보이지 않게).
         let after = if *tone == Tone::Head { px(6.0) } else { 0 };
+        // 기기를 더하는 줄은 입력 칸이 들어가게 조금 높다.
+        let after = after + if row.add { px(10.0) } else { 0 };
         let last_slot = y + gap + after + 2 * line_h > h;
         if last_slot && i + 1 < rows.len() {
             hidden = rows.len() - i;
@@ -613,6 +651,18 @@ pub(crate) fn paint(
             Tone::Good => (theme.ok, px(10.0)),
             Tone::Bad => (theme.danger, px(10.0)),
         };
+        if row.add {
+            // 글 대신 컨트롤을 놓는다(글은 `--dump`가 보인다): [기기 칸] [rdp] [vnc] [ssh] [Add].
+            let at = Rect::new(
+                pad + indent,
+                y + px(3.0),
+                w - 2 * pad - indent,
+                line_h + px(4.0),
+            );
+            add.paint(dc, theme, at, button_w, frame.scale);
+            y += line_h + after;
+            continue;
+        }
         let waiting = row.action.is_some() && row.action.as_ref() == armed;
         let button = row
             .action
@@ -684,7 +734,8 @@ pub(crate) fn paint(
         let still = copies
             .iter()
             .flat_map(|s| &s.buttons)
-            .any(|b| b.rect() == *flash_at);
+            .any(|b| b.rect() == *flash_at)
+            || add.button_rect() == *flash_at;
         if flash_at.w > 0 && still {
             flash.paint(dc, theme, *flash_at, full);
             dc.select_font(FontSlot::Base, false);
@@ -842,6 +893,7 @@ mod tests {
                 services: vec![nlink_core::service::Service::Ssh],
             }),
             copy: Some(of),
+            add: false,
         };
         let rows = vec![Row::new(Tone::Head, "Agent"), own, allowed];
         let mut controls = Controls::default();
@@ -1029,6 +1081,118 @@ mod tests {
         nlink_core::id::PeerId::from_bytes([7; 32])
     }
 
+    fn rows_with_add() -> Vec<Row> {
+        let mut add = Row::new(Tone::Dim, "add a device (dump only)");
+        add.add = true;
+        let mut rows = rows_with_buttons();
+        rows.push(Row::new(Tone::Head, "Allowed devices (0)"));
+        rows.push(add);
+        rows.push(Row::new(Tone::Dim, "after the add line"));
+        rows
+    }
+
+    /// 더하는 줄에는 글 대신 컨트롤이 놓인다 — 기기 칸 · 서비스 상자 셋 · Add(다른 줄의 버튼과 같은 자리).
+    /// 그 줄이 그려지지 않으면 자리가 없고, 결과는 Add 버튼 옆의 알림으로 뜬다.
+    #[test]
+    fn the_add_line_draws_its_controls_instead_of_its_text_and_flashes_the_result() {
+        let theme = Theme::light();
+        let rows = rows_with_add();
+        let mut controls = Controls::default();
+        controls.sync(&rows, Instant::now());
+        let frame = Frame {
+            w: 560,
+            h: 400,
+            scale: 1.0,
+            skip: 0,
+        };
+        let mut dc = Recorder::default();
+        super::paint(&mut dc, &theme, &rows, &mut controls, frame);
+        let said = |dc: &Recorder, what: &str| dc.texts.iter().any(|(t, _, _)| t == what);
+        assert!(!said(&dc, "add a device (dump only)"));
+        for word in [
+            "rdp",
+            "vnc",
+            "ssh",
+            "Add",
+            "Device ID or name",
+            "after the add line",
+        ] {
+            assert!(said(&dc, word), "{word}");
+        }
+        let add = controls.add().button_rect();
+        let revoke = controls.slots[1].button.bounds();
+        assert_eq!(
+            (add.x, add.w),
+            (revoke.x, revoke.w),
+            "in line with the other buttons"
+        );
+        // 다음 줄은 컨트롤 아래에 온다(겹치지 않는다).
+        let next_y = dc
+            .texts
+            .iter()
+            .find(|(t, _, _)| t == "after the add line")
+            .map(|(_, _, y)| *y)
+            .expect("the next line");
+        assert!(next_y >= add.bottom(), "{next_y} < {}", add.bottom());
+        // 결과: 됐으면 그 글이, 안 됐으면 까닭이 알림으로 뜬다(Add 버튼이 그려져 있는 동안).
+        for result in [
+            Ok("allowed rdp for nlabcdef".to_owned()),
+            Err("not added: why".to_owned()),
+        ] {
+            controls.added(&result);
+            let mut dc = Recorder::default();
+            super::paint(&mut dc, &theme, &rows, &mut controls, frame);
+            let text = result.clone().unwrap_or_else(|e| e);
+            assert!(said(&dc, &text), "{text}");
+        }
+        // 줄이 그려지지 않으면(창이 낮다) 자리가 없어 누를 수 없고, 알림도 거둔다.
+        let low = Frame { h: 60, ..frame };
+        super::paint(&mut Recorder::default(), &theme, &rows, &mut controls, low);
+        assert_eq!(controls.add().button_rect().w, 0);
+        assert!(!controls.flash.active());
+    }
+
+    /// 화면 밖 버퍼에 더하는 줄이 있는 창을 그려 PPM으로 남긴다 — `NLINK_UI_SHOT=<폴더> cargo test shot`
+    /// (그 변수가 없으면 아무것도 하지 않는다 · 설정 창의 같은 시험과 같은 방식).
+    #[test]
+    fn shot_the_main_window_with_the_add_line() {
+        let Some(dir) = std::env::var_os("NLINK_UI_SHOT") else {
+            return;
+        };
+        use nexa_ctl::raster::RasterCtx;
+        let found = nexa_font::system_ui_font().expect("a system font");
+        let font = nexa_gfx::Font::from_static(found.data, found.index).expect("font");
+        let (w, h, scale) = (1120_usize, 640_usize, 2.0_f32);
+        let rows = rows_with_add();
+        for (theme, name) in [
+            (Theme::light(), "main-add-light"),
+            (Theme::dark(), "main-add-dark"),
+        ] {
+            let mut controls = Controls::default();
+            controls.sync(&rows, Instant::now());
+            let mut buf = vec![0_u32; w * h];
+            {
+                let mut gfx = nexa_gfx::Surface::new(&mut buf, w, h);
+                let mut dc = RasterCtx::new(&mut gfx, &font, scale);
+                let frame = Frame {
+                    w: w as i32,
+                    h: h as i32,
+                    scale,
+                    skip: 0,
+                };
+                super::paint(&mut dc, &theme, &rows, &mut controls, frame);
+                controls.added(&Ok("allowed rdp for nlabcdef".to_owned()));
+                super::paint(&mut dc, &theme, &rows, &mut controls, frame);
+            }
+            let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+            for px in &buf {
+                out.extend_from_slice(&[(px >> 16) as u8, (px >> 8) as u8, *px as u8]);
+            }
+            std::fs::write(std::path::Path::new(&dir).join(format!("{name}.ppm")), out)
+                .expect("write");
+        }
+    }
+
     fn rows_with_buttons() -> Vec<Row> {
         vec![
             Row {
@@ -1036,6 +1200,7 @@ mod tests {
                 text: "running  1m".into(),
                 action: Some(Action::Stop),
                 copy: None,
+                add: false,
             },
             Row::new(Tone::Dim, "no button here"),
             Row {
@@ -1046,6 +1211,7 @@ mod tests {
                     services: vec![nlink_core::service::Service::Ssh],
                 }),
                 copy: None,
+                add: false,
             },
         ]
     }
